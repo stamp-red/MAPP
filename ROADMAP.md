@@ -4,13 +4,13 @@
 
 MAPP should make one question unusually easy to answer. **What changed, and how do we know?** A developer should be able to open two saved records, find the difference that matters, see where the comparison is ambiguous, and hand a teammate a small file that reproduces the conclusion offline.
 
-> **Project status** · Early research · Proposal for discussion\
+> **Project status** · Early research · [First release scope approved](#first-release-decision)\
 > **Starting point** · [The MAPP research question](README.md) at `f0feb35`, two illustrations, no application code yet\
 > **Implementation language** · C++ for the engine, native desktop application, CLI, verifier and test tools\
 > **First release** · A local C++ command-line comparison tool with a public example anyone can verify\
 > **First desktop milestone** · A private workspace for saved HTTP history, comparison and review
 
-C++ is the implementation language. The proposed baseline is C++20 with CMake, CTest and Qt 6 Widgets. Versions, libraries, effort estimates and performance budgets are open for review. Checkboxes track work to be done. A milestone closes when its demonstration works on a clean machine and the evidence is available for review.
+The first CLI targets C++20. We plan to use CMake and CTest for the build and tests. Qt 6 Widgets is a candidate for the desktop application. Tool versions, libraries, effort estimates and performance budgets remain open for review. A milestone closes when its demonstration works on a clean machine and the evidence is available for review.
 
 [Agent workflow](#working-on-github) · [Vision](#what-better-means) · [First demo](#the-first-five-minutes) · [Releases](#release-plan) · [Research](#six-stamp-contracts) · [Design](#desktop-experience) · [Architecture](#architecture) · [Benchmarks](#how-we-measure-progress) · [Open source](#open-source-project) · [Backlog](#first-implementation-backlog) · [Decisions](#decisions-and-risks)
 
@@ -94,7 +94,7 @@ The initial estimate is **31–51 person-weeks** of engineering and documentatio
 
 **Decision to make** — Can a new contributor reproduce the first result using only public material?
 
-- [ ] [MAP-001] Approve the project scope, code license, contribution rules and ownership of the first release.
+- [x] [MAP-001] Approve the project scope, code license, contribution rules and ownership of the [first release](#first-release-decision).
 - [ ] [MAP-002] Publish a one-page comparison specification with inputs, allowed operations, tie behavior, missing data and output states.
 - [ ] [MAP-003] Write the delivery example, an empty-file case, a missing-file case and a text pair with no common lines. Record the expected answers by hand.
 - [ ] [MAP-004] Create a C++20 project with a static comparison library, a CLI and a CTest target. Pin tools and run formatting and tests with MSVC on Windows and GCC on Linux.
@@ -670,7 +670,7 @@ The [contribution guide](CONTRIBUTING.md) explains the current research phase. O
 
 - [x] [MAP-001] Publish the [MIT License](LICENSE) for MAPP’s software and accompanying software documentation. The research collection, artwork and STAMP branding are excluded.
 - [ ] [MAP-022] Confirm redistribution rights separately for the existing artwork, documentation, examples and any future research releases.
-- [ ] [MAP-021] Add `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md` and a short governance document with decision owners and a private reporting channel.
+- [ ] [MAP-021] Complete [CONTRIBUTING.md](CONTRIBUTING.md) and add `CODE_OF_CONDUCT.md`, `SECURITY.md` and a short governance document with decision owners and a verified private reporting channel.
 - [ ] [MAP-024] Provide contributor setup on supported operating systems, a single local test command and a guide to adding a fixture without installing the desktop stack.
 - [ ] [MAP-023] Use issue templates that request synthetic reproductions and explicitly discourage uploading customer archives, private projects or unreviewed diagnostics.
 
@@ -786,14 +786,24 @@ After these merge, the exact engine, terminal design and HTTP field mapping can 
 
 ## Decisions and risks
 
+### First release decision
+
+On 29 December 2026, [@niklasxi](https://github.com/niklasxi) approved [MAP-001] and took ownership of release 0.1.
+
+MAPP will compare saved data offline. The first release is a C++20 command-line tool that compares two local UTF-8 text files. In [the delivery example](#the-first-five-minutes), it must show why either copy of `standard` could have survived and why the `express` match is required. Saved HTTP history and the desktop interface come later.
+
+We apply the [MIT License](LICENSE) to MAPP’s software and accompanying software documentation. The research collection, artwork and STAMP branding remain outside that grant.
+
+We welcome research feedback now and outside pull requests after the first usable release. The [contribution guide](CONTRIBUTING.md) lists the current rules and [build prerequisites](CONTRIBUTING.md#build-prerequisites). [MAP-021] covers the remaining governance and reporting policies.
+
 ### Decisions to record
 
 | Decision | Working proposal | Decide by | Revisit when |
 | --- | --- | --- | --- |
 | Code license | [MIT](LICENSE) for software and accompanying software documentation | Approved in M0 | Distribution or contributor requirements change. |
 | First supported platforms | Windows and Linux for development, macOS included in beta validation | M0 | Maintainers lack reliable testing on a platform. |
-| First data source | User-selected text, followed by sanitized HAR | M1 | Early users cannot complete the core exercise with these formats. |
-| C++ standard and desktop toolkit | C++20 baseline and Qt 6 Widgets | M0 for standard, M3 for UI | Compiler support or the UI prototype falls short of published requirements. |
+| First data source | User-selected text, followed by sanitized HAR | Text approved in M0, HAR planned for M2 | Early users cannot complete the core exercise with these formats. |
+| C++ standard and desktop toolkit | C++20 for the CLI and Qt 6 Widgets proposed for the desktop | CLI standard approved in M0, toolkit decision in M3 | Compiler support or the UI prototype falls short of published requirements. |
 | Retention | Immutable approved snapshots by default, bounded history by choice | M2 | Disk usage or expected query behavior conflicts with the model. |
 | Sharing | Explicit offline bundles, no mandatory service | M4 | Reviewers demonstrate a need for managed access and a viable privacy model. |
 | Extensions | Declarative mappings and profiles only through 1.0 | M6 | A recurring use case cannot be represented safely. |
