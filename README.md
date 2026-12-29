@@ -30,4 +30,10 @@ Pick a result and read its assumptions beside the linked audit. A useful correct
 
 The papers describe models. Their examples do not establish the behavior or performance of a deployed product.
 
+### Contributing
+
+MAPP is still in research. We welcome feedback on the papers now and will welcome outside pull requests once we have a working release. See [Contributing](./CONTRIBUTING.md) for details.
+
+The [MIT License](./LICENSE) covers MAPP’s software and accompanying software documentation. The research collection, artwork and STAMP branding are excluded.
+
 [STAMP](https://github.com/stamp-red) · Mani + Niklas · Early research

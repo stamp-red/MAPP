@@ -666,7 +666,9 @@ Record completion, time to a correct answer, incorrect certainty, help requests 
 
 ### Before accepting outside code
 
-- [ ] [MAP-001] Have the maintainers choose a code license and add a real `LICENSE` file. [Apache-2.0](https://opensource.org/license/apache-2.0) is the initial candidate for discussion. This roadmap does not grant a license.
+The [contribution guide](CONTRIBUTING.md) explains the current research phase. Outside pull requests open with the first usable release. Until then, the issue claim workflow is for the project team.
+
+- [x] [MAP-001] Publish the [MIT License](LICENSE) for MAPP’s software and accompanying software documentation. The research collection, artwork and STAMP branding are excluded.
 - [ ] [MAP-022] Confirm redistribution rights separately for the existing artwork, documentation, examples and any future research releases.
 - [ ] [MAP-021] Add `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md` and a short governance document with decision owners and a private reporting channel.
 - [ ] [MAP-024] Provide contributor setup on supported operating systems, a single local test command and a guide to adding a fixture without installing the desktop stack.
@@ -684,7 +686,7 @@ Record completion, time to a correct answer, incorrect certainty, help requests 
 
 These are roles, not staffing commitments. One person may cover several areas. For changes to comparison meaning, data disclosure or stored project formats, seek a second reviewer and record the reason for the decision.
 
-### Contribution paths
+### Contribution paths after the first usable release
 
 - **First contribution** — Improve a confusing explanation, add a small synthetic example or document a platform-specific setup issue.
 - **Format contributor** — Supply a public sample, field map, handling of missing data, privacy defaults and expected output.
@@ -788,7 +790,7 @@ After these merge, the exact engine, terminal design and HTTP field mapping can 
 
 | Decision | Working proposal | Decide by | Revisit when |
 | --- | --- | --- | --- |
-| Code license | Apache-2.0 candidate, pending maintainer approval | M0 | Distribution or contributor requirements change. |
+| Code license | [MIT](LICENSE) for software and accompanying software documentation | Approved in M0 | Distribution or contributor requirements change. |
 | First supported platforms | Windows and Linux for development, macOS included in beta validation | M0 | Maintainers lack reliable testing on a platform. |
 | First data source | User-selected text, followed by sanitized HAR | M1 | Early users cannot complete the core exercise with these formats. |
 | C++ standard and desktop toolkit | C++20 baseline and Qt 6 Widgets | M0 for standard, M3 for UI | Compiler support or the UI prototype falls short of published requirements. |
