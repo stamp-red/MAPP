@@ -200,18 +200,20 @@ Use a documented subset of [HTTP Archive (HAR)](https://webperfwg.org/specs/HAR/
 
 ## Desktop workflow coverage
 
+[Archives](#saved-archives-and-case-identity) · [Inspector](#inspection-and-comparison) · [Settings](#settings-and-preferences) · [Search](#search-and-filters) · [Workspace](#workspace-and-review-notes) · [Recovery](#privacy-backups-and-recovery) · [Reports](#evidence-exports-and-reports) · [CLI and CI](#command-line-and-continuous-integration) · [Packages](#native-packages-and-compatibility) · [Agent review](#agent-delivery-and-review) · [Coverage](#coverage-migration-and-release-claims)
+
 Measure parity one user task at a time. A task passes when a reader can reproduce the expected outcome on a named build and platform. Matching a menu name or closing an issue is insufficient. These tests cover the offline workflows in this plan. They do not establish full Burp Suite parity.
 
 Use **The missing delivery option** above for the single-record exercise. Use a separate **seven-case release comparison** for the whole workspace. In that fixture the changed list has the same members in a different order. A comparison that treats each list as an unordered set would miss the change.
 
-| Exercise | Required result | Evidence |
-| --- | --- | --- |
-| Open both saved archives in a clean project | Pair `delivery-01` through `delivery-07` by approved case ID, even after reordering the input rows. | The pairing view lists both source positions for every case. |
-| Compare status and the ordered delivery options | Seven statuses agree. Six lists agree. One list changed order. | The same profile revision produces the same result in the desktop app, CLI and CI. |
-| Remove a case, duplicate an ID or omit a required field in separate runs | Each run is incomplete. Preserve differences that can still be established. | A reader can see which observations are unavailable and why. |
-| Switch projects, restore a backup and clear a saved filter | Keep settings and notes in their proper scope. Recover the selected revision and its original counts. | Repeat with keyboard navigation and a second read-only window. |
-| Share a selection with a colleague | Reproduce the result offline using the reviewed bundle alone. | The recipient can trace each total to the included records and identify omissions. |
-| Exchange bundles across platforms | Test Windows x64, Linux x64 and macOS arm64 as both senders and recipients. | Record all six directed handoffs, including any unsupported combination. |
+| Exercise | Required result | Evidence | Acceptance tasks |
+| --- | --- | --- | --- |
+| Open both saved archives in a clean project | Pair `delivery-01` through `delivery-07` by approved case ID, even after reordering the input rows. | The pairing view lists both source positions for every case. | [MAP-101] · [MAP-110] |
+| Compare status and the ordered delivery options | Seven statuses agree. Six lists agree. One list changed order. | The same profile revision produces the same result in the desktop app, CLI and CI. | [MAP-118] · [MAP-150] |
+| Remove a case, duplicate an ID or omit a required field in separate runs | Each run is incomplete. Preserve differences that can still be established. | A reader can see which observations are unavailable and why. | [MAP-117] · [MAP-150] |
+| Switch projects, restore a backup and clear a saved filter | Keep settings and notes in their proper scope. Recover the selected revision and its original counts. | Repeat with keyboard navigation and a second read-only window. | [MAP-120] · [MAP-132] · [MAP-141] |
+| Share a selection with a colleague | Reproduce the result offline using the reviewed bundle alone. | The recipient can trace each total to the included records and identify omissions. | [MAP-146] · [MAP-149] |
+| Exchange bundles across platforms | Test Windows x64, Linux x64 and macOS arm64 as both senders and recipients. | Record all six directed handoffs, including any unsupported combination. | [MAP-160] · [MAP-174] |
 
 Record the reference version, test data, platforms, expected result and observed result for each workflow. Distinguish **planned**, **untested**, **partial**, **verified** and **unsupported**. Only publish a comparison for the exact versions and cases tested. The milestone beside each task identifies its release parent.
 
@@ -1072,3 +1074,77 @@ Protect the exact CLI, the privacy boundary, the count reconciliation and the ab
 [MAP-098]: https://github.com/stamp-red/MAPP/issues/98
 [MAP-099]: https://github.com/stamp-red/MAPP/issues/99
 [MAP-100]: https://github.com/stamp-red/MAPP/issues/100
+[MAP-101]: https://github.com/stamp-red/MAPP/issues/149
+[MAP-102]: https://github.com/stamp-red/MAPP/issues/150
+[MAP-103]: https://github.com/stamp-red/MAPP/issues/160
+[MAP-104]: https://github.com/stamp-red/MAPP/issues/161
+[MAP-105]: https://github.com/stamp-red/MAPP/issues/156
+[MAP-106]: https://github.com/stamp-red/MAPP/issues/151
+[MAP-107]: https://github.com/stamp-red/MAPP/issues/154
+[MAP-108]: https://github.com/stamp-red/MAPP/issues/157
+[MAP-109]: https://github.com/stamp-red/MAPP/issues/152
+[MAP-110]: https://github.com/stamp-red/MAPP/issues/162
+[MAP-111]: https://github.com/stamp-red/MAPP/issues/163
+[MAP-112]: https://github.com/stamp-red/MAPP/issues/153
+[MAP-113]: https://github.com/stamp-red/MAPP/issues/164
+[MAP-114]: https://github.com/stamp-red/MAPP/issues/158
+[MAP-115]: https://github.com/stamp-red/MAPP/issues/155
+[MAP-116]: https://github.com/stamp-red/MAPP/issues/159
+[MAP-117]: https://github.com/stamp-red/MAPP/issues/165
+[MAP-118]: https://github.com/stamp-red/MAPP/issues/166
+[MAP-119]: https://github.com/stamp-red/MAPP/issues/117
+[MAP-120]: https://github.com/stamp-red/MAPP/issues/118
+[MAP-121]: https://github.com/stamp-red/MAPP/issues/135
+[MAP-122]: https://github.com/stamp-red/MAPP/issues/136
+[MAP-123]: https://github.com/stamp-red/MAPP/issues/137
+[MAP-124]: https://github.com/stamp-red/MAPP/issues/138
+[MAP-125]: https://github.com/stamp-red/MAPP/issues/125
+[MAP-126]: https://github.com/stamp-red/MAPP/issues/126
+[MAP-127]: https://github.com/stamp-red/MAPP/issues/127
+[MAP-128]: https://github.com/stamp-red/MAPP/issues/128
+[MAP-129]: https://github.com/stamp-red/MAPP/issues/130
+[MAP-130]: https://github.com/stamp-red/MAPP/issues/139
+[MAP-131]: https://github.com/stamp-red/MAPP/issues/140
+[MAP-132]: https://github.com/stamp-red/MAPP/issues/146
+[MAP-133]: https://github.com/stamp-red/MAPP/issues/141
+[MAP-134]: https://github.com/stamp-red/MAPP/issues/129
+[MAP-135]: https://github.com/stamp-red/MAPP/issues/131
+[MAP-136]: https://github.com/stamp-red/MAPP/issues/132
+[MAP-137]: https://github.com/stamp-red/MAPP/issues/119
+[MAP-138]: https://github.com/stamp-red/MAPP/issues/120
+[MAP-139]: https://github.com/stamp-red/MAPP/issues/121
+[MAP-140]: https://github.com/stamp-red/MAPP/issues/122
+[MAP-141]: https://github.com/stamp-red/MAPP/issues/123
+[MAP-142]: https://github.com/stamp-red/MAPP/issues/147
+[MAP-143]: https://github.com/stamp-red/MAPP/issues/124
+[MAP-144]: https://github.com/stamp-red/MAPP/issues/148
+[MAP-145]: https://github.com/stamp-red/MAPP/issues/133
+[MAP-146]: https://github.com/stamp-red/MAPP/issues/167
+[MAP-147]: https://github.com/stamp-red/MAPP/issues/134
+[MAP-148]: https://github.com/stamp-red/MAPP/issues/168
+[MAP-149]: https://github.com/stamp-red/MAPP/issues/169
+[MAP-150]: https://github.com/stamp-red/MAPP/issues/170
+[MAP-151]: https://github.com/stamp-red/MAPP/issues/171
+[MAP-152]: https://github.com/stamp-red/MAPP/issues/172
+[MAP-153]: https://github.com/stamp-red/MAPP/issues/114
+[MAP-154]: https://github.com/stamp-red/MAPP/issues/115
+[MAP-155]: https://github.com/stamp-red/MAPP/issues/142
+[MAP-156]: https://github.com/stamp-red/MAPP/issues/143
+[MAP-157]: https://github.com/stamp-red/MAPP/issues/144
+[MAP-158]: https://github.com/stamp-red/MAPP/issues/145
+[MAP-159]: https://github.com/stamp-red/MAPP/issues/182
+[MAP-160]: https://github.com/stamp-red/MAPP/issues/183
+[MAP-161]: https://github.com/stamp-red/MAPP/issues/184
+[MAP-162]: https://github.com/stamp-red/MAPP/issues/186
+[MAP-163]: https://github.com/stamp-red/MAPP/issues/187
+[MAP-164]: https://github.com/stamp-red/MAPP/issues/116
+[MAP-165]: https://github.com/stamp-red/MAPP/issues/173
+[MAP-166]: https://github.com/stamp-red/MAPP/issues/174
+[MAP-167]: https://github.com/stamp-red/MAPP/issues/175
+[MAP-168]: https://github.com/stamp-red/MAPP/issues/176
+[MAP-169]: https://github.com/stamp-red/MAPP/issues/177
+[MAP-170]: https://github.com/stamp-red/MAPP/issues/178
+[MAP-171]: https://github.com/stamp-red/MAPP/issues/179
+[MAP-172]: https://github.com/stamp-red/MAPP/issues/180
+[MAP-173]: https://github.com/stamp-red/MAPP/issues/181
+[MAP-174]: https://github.com/stamp-red/MAPP/issues/185
