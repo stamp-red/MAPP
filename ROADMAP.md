@@ -125,7 +125,7 @@ Use a documented subset of [HTTP Archive (HAR)](https://webperfwg.org/specs/HAR/
 - [x] [MAP-014] Stream entries through input limits and a privacy policy before storage or indexing. Keep original files unchanged. [Bounded import](docs/har-v1.md#bounded-import)
 - [ ] [MAP-031] Preserve source order and occurrence identity. Let timestamp sorting change only the view.
 - [ ] [MAP-032] Distinguish an empty response, an absent body, a removed body, an unsupported encoding and a truncated body.
-- [ ] [MAP-015] Add a lossless-within-policy snapshot mode and an explicitly bounded oldest-first history mode. Make snapshot mode the default.
+- [x] [MAP-015] Add a lossless-within-policy snapshot mode and an explicitly bounded oldest-first history mode. Make snapshot mode the default. [History modes](docs/retention.md#history-modes)
 - [ ] [MAP-033] Explain skipped entries, eviction, retained rows and filtered rows in a single accounting view.
 - [ ] [MAP-017] Offer a local import summary and a comparison of two explicitly selected records. Keep all URLs inert.
 
@@ -428,7 +428,7 @@ Applying the tag filter before retention would incorrectly leave A and C. Trimmi
 - [x] [MAP-030] Use a simple ordered queue as the reference. Compare every prefix of a generated stream against it. [Reference traces](docs/retention.md)
 - [x] [MAP-014] Define how oversize records are rejected before admission. Keep the rejection visible in the import summary.
 - [ ] [MAP-034] Require any compact summary to specify the queries and future operations it supports. Keep original permitted rows when arbitrary future predicates are part of the promise.
-- [ ] [MAP-015] Disable chunk merging until every tested split point agrees with processing in order.
+- [x] [MAP-015] Disable chunk merging until every tested split point agrees with processing in order.
 
 ### II. Explain repeated text
 
