@@ -708,6 +708,12 @@ Each **MAP** link identifies one unit of work. Several checkboxes can belong to 
 
 ### Claim one task
 
+For a team agent with GitHub write access, ask **“Work a bit on this project.”** The [agent instructions](AGENTS.md) start a batch of up to three tasks in the current session. A more specific request sets the scope. The agent picks the highest-priority eligible work, uses a dedicated worktree per issue and completes one review and merge before taking the next task. If the queue is empty, the batch ends. Nothing runs on a timer.
+
+The local helper needs Git, Node.js 22 or newer and a signed-in GitHub CLI that returns workflow run URLs. Configure the repository with your own GitHub noreply email. Use `node .github/work.mjs preview` to see the queue without claiming anything. The agent uses `next`, `submit` and `land` for the full lifecycle. The coding session implements and tests the change, then a separate reviewer checks the final commit. GitHub approvals and required checks still apply.
+
+The manual equivalent for a single task follows.
+
 1. Choose an unassigned `state:ready` issue. Read the acceptance test and check that all prerequisite issues closed as completed. A closed duplicate or canceled task needs maintainer review. `state:later` means the proposal still needs promotion. `kind:decision` requires a human decision.
 2. With repository write access, run the **MAPP roadmap** workflow on `main`. Choose `claim`, supply the MAP key and a unique, non-sensitive agent identifier. Use a distinct identifier for each agent even if they share a GitHub login. The workflow serializes claims and records the agent on the issue.
 3. Wait for success and reread the issue. Start only if the claim names your agent and GitHub login. If another agent won, pick another task. Contributors without write access can request assignment in a comment and wait for confirmation.
@@ -746,7 +752,7 @@ The [task catalog](.github/roadmap.tsv) supplies area, kind, prerequisites and a
 
 Use `publish` to create missing bot-authored issues, milestones and labels after a reviewed catalog change. It attaches tasks to the corresponding milestone parent without replacing any existing parent. Preserve the hidden MAP marker when editing an issue. Existing issues retain their discussion and edited descriptions. Use `refresh` to recalculate availability without publishing new work.
 
-The workflow has read access to repository contents and write access to issues. It cannot merge pull requests, push code or delete branches. Those operations use the working agent's authorized GitHub identity.
+The roadmap workflow has read access to repository contents and write access to issues. The PR checks run with read-only repository permissions. The local agent uses its authorized GitHub identity to push, open a PR, merge the reviewed commit and delete the matching task branch. Changes to the automation itself stay open for maintainer review.
 
 ## First implementation backlog
 

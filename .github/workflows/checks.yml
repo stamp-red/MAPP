@@ -1,0 +1,51 @@
+name: MAPP checks
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: MAPP checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the proposed merge and its parents
+        id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Validate the roadmap
+        run: node .github/roadmap.mjs check
+
+      - name: Test the agent workflow
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        run: node --test .github/work.test.mjs
+
+      - name: Check the proposed changes for whitespace errors
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git diff --check "$BASE_SHA" HEAD --
+
+      - name: Build and test the native core
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        shell: bash
+        run: |
+          if [[ -f CMakePresets.json ]]; then
+            cmake --workflow --preset check-core
+          else
+            native=$(git ls-files -- 'CMakeLists.txt' '*/CMakeLists.txt' '*.cmake' \
+              '*.c' '*.cc' '*.cpp' '*.cxx' '*.C' '*.cppm' '*.ixx' '*.mm' \
+              '*.h' '*.hh' '*.hpp' '*.hxx' '*.inl' '*.ipp' '*.tpp')
+            if [[ -n "$native" ]]; then
+              echo '::error::Native files require a root CMakePresets.json with the check-core workflow.'
+              exit 1
+            fi
+            echo 'No native sources or CMake build files yet.'
+          fi
