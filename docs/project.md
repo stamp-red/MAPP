@@ -1,0 +1,11 @@
+# Project storage
+
+Open one trusted local SQLite file per project with `mapp::Project`. The library initializes an empty database with application ID MAPP and schema version 1 inside a transaction. It refuses unknown versions. The random 128-bit project ID lives in the database, so moving a file preserves its identity. A copy is a copy of the same project. Use a new file to start an independent project.
+
+Pass an approved, frozen `har::Snapshot` to `save`. Supply a policy identifier without private details. The writer stores the policy, approved fields and skipped ordinals with reason codes in one transaction. Each successful save returns a fresh project-qualified revision, including when a policy changes. Cancellation before commit returns no revision. Failures throw `ProjectError` without paths or source text. Both leave the last committed revision intact.
+
+Use `latest()` to find the newest revision and `load(revision)` to read a detached copy. Loading rebuilds the route index from saved rows in source order. The API has no update or delete operation for saved observations. Freeze any bounded history before saving. Keep each connection on one thread at a time.
+
+The database and SQLite journal rely on host file permissions. They contain approved content in clear text. This format is for local projects. It provides neither a private export mechanism nor protection from external edits.
+
+Run `ctest --preset core-debug -R '^project$' -V` to exercise rollback after a conflicting ordinal, cancellation, policy changes, embedded NULs, index reconstruction and project separation.
