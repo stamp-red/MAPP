@@ -110,7 +110,7 @@ Deliver the smallest useful part of MAPP as a CLI. Publish a machine-readable re
 - [ ] [MAP-026] Read two UTF-8 files with explicit policies for line endings, final line terminators, empty input and invalid encoding.
 - [x] [MAP-005] Assign each line an occurrence number and preserve its original location in the permitted input. [Result schema and reader rules](docs/lines-v1.md#reading-a-version-1-result)
 - [x] [MAP-007] Implement the bounded exact C++ comparison engine and check it against the independent enumerator from MAP-006. Keep their algorithms and build targets separate. [Exhaustive check](docs/lines-v1.md#checking-the-exact-engine)
-- [ ] [MAP-008] Show the chosen alignment, required pairs, optional pairs and one alternative where a second optimum exists.
+- [x] [MAP-008] Show the chosen alignment, required pairs, optional pairs and one alternative where a second optimum exists. [Explanation walkthrough](docs/lines-v1.md#explaining-a-match)
 - [ ] [MAP-009] Put an explicit ceiling on work. Return an incomplete result if an exact decision exceeds the budget. Keep any preview visibly separate.
 - [ ] [MAP-010] Publish a versioned JSON result, stable exit behavior and a terminal view that works without color.
 - [ ] [MAP-011] Package a downloadable CLI with the two example files and a five-minute walkthrough.
@@ -439,7 +439,7 @@ For the first exact profile, a match pairs equal tokens in increasing order on b
 **DIFF-01** · In the delivery example the two possible links for `standard` are (1,1) and (2,1). The link (3,2) for `express` is forced. The common sequence of labels is unique even though the occurrence correspondence is ambiguous.
 
 - [x] [MAP-006] For short sequences enumerate all maximum alignments. Use their intersection and union to check the engine's classifications. [Standalone reference](fixtures/lines-v1/README.md#run-the-reference)
-- [ ] [MAP-008] Explain a forced pair by showing that excluding it lowers the best attainable length. Explain an optional one with an equally good alternative.
+- [x] [MAP-008] Explain a forced pair by showing that excluding it lowers the best attainable length. Explain an optional one with an equally good alternative.
 - [ ] [MAP-035] Recompute classifications when tokenization or equality changes. A looser comparison can invalidate previously forced pairs.
 - [x] [MAP-002] Keep shortest edit paths, distinct common sequences and distinct positional alignments separate in documentation and statistics.
 - [x] [MAP-002] Reserve the word “forced” for exact results under the displayed model. Never infer historical authorship or origin from alignment alone.

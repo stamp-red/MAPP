@@ -37,6 +37,11 @@ if(BUILD_TESTING)
     add_test(NAME alignment COMMAND test_alignment binary.txt)
     set_tests_properties(alignment PROPERTIES FIXTURES_REQUIRED binary_corpus)
 
+    add_executable(test_explain tests/explain.cpp)
+    target_include_directories(test_explain PRIVATE apps/cli)
+    target_link_libraries(test_explain PRIVATE mapp_compare)
+    add_test(NAME explain COMMAND test_explain)
+
     add_executable(test_model tests/model.cpp)
     target_include_directories(test_model PRIVATE apps/cli)
     target_link_libraries(test_model PRIVATE mapp_model)
