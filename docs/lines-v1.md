@@ -8,6 +8,8 @@ Split at LF or CRLF, consuming the longest terminator. Each terminator ends one 
 
 Identify an occurrence by the input side and its one-based ordinal. Keep its original zero-based byte range `[begin,end)` excluding the terminator and separately record LF, CRLF or none. These details explain source differences even when the profile considers the lines equal.
 
+The [CLI reader](../apps/cli/input.hpp) opens regular files in binary mode. An absent path gives a missing source. Failure to open or read an existing file is a storage error. The [parser](../libs/compare/src/input.cpp) checks the byte and line limits before creating occurrences. It rejects malformed or truncated UTF-8, including overlong encodings, surrogates and values beyond U+10FFFF. It reports the starting byte of the invalid sequence and returns no partial source. Embedded NUL is valid content. Run `ctest --preset core-debug -R input` after building to exercise the byte fixtures.
+
 ## Reading a version 1 result
 
 The [JSON schema](../schemas/lines-result-v1.schema.json) and [C++ model](../libs/model/include/mapp/result.hpp) describe one permitted file pair. The [DIFF-01 example](../fixtures/lines-v1/result-v1.json) contains invented source text. Only include content approved for the recipient.
@@ -18,7 +20,7 @@ The [JSON schema](../schemas/lines-result-v1.schema.json) and [C++ model](../lib
 4. Require the longest terminator. Text cannot include LF or end in CR immediately before an `lf` ending. Only a nonempty last occurrence can use `none`. Reject inconsistent layouts. If original input is available, check the reconstructed bytes against it.
 5. For `exact` completion both sides must be present. The `retained` count is the optimum defined below and cannot exceed either length. Use `agree` only when both lengths equal the optimum, otherwise use `different`. For `incomplete`, use `unknown` and a null count. This single-pair schema makes no claim about other comparisons.
 
-Schema validation checks the field shapes. The reader still needs to check source consistency and comparison evidence. For validated UTF-8 input, `mapp::locate_lines` creates owned occurrences and `mapp::restore_lines` checks the layout while reassembling the bytes. UTF-8 validation belongs to [MAP-026](https://github.com/stamp-red/MAPP/issues/10). CLI output belongs to [MAP-010](https://github.com/stamp-red/MAPP/issues/12).
+Schema validation checks the field shapes. The reader still needs to check source consistency and comparison evidence. `mapp::parse_lines` validates UTF-8 and uses `mapp::locate_lines` to create owned occurrences. `mapp::restore_lines` checks the layout while reassembling the bytes. CLI output belongs to [MAP-010](https://github.com/stamp-red/MAPP/issues/12).
 
 The [CLI coordinate helper](../apps/cli/coordinates.hpp) counts Unicode scalar values from column 1, with an exclusive end. The two scalars `e` and U+0301 occupy three UTF-8 bytes and span columns `[1,3)` even if rendered as one glyph. Terminal cell widths depend on the renderer.
 
