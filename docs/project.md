@@ -11,3 +11,9 @@ The database and SQLite journal rely on host file permissions. They contain appr
 Use ordinary filenames. The special name `:memory:` and SQLite `file:` URIs are refused because they can select temporary storage.
 
 Run `ctest --preset core-debug -R '^project$' -V` to exercise rollback after a conflicting ordinal, cancellation, policy changes, embedded NULs, index reconstruction and project separation.
+
+## Saved views
+
+`SavedView(project, revision).select()` returns a project-qualified revision and the original ordinals of its admitted rows. An excluded position leaves a gap. A predicate can hide rows without renumbering them.
+
+For oldest-first order, pass a `ViewTimes` map for this exact revision as the second argument. Equal times retain source order. Rows without a timestamp come last in source order. These optional, separately approved times stay in memory. The review-v1 importer still omits absolute times. Omit the map to restore source order and omit the predicate to reveal every saved row.
