@@ -112,7 +112,7 @@ Deliver the smallest useful part of MAPP as a CLI. Publish a machine-readable re
 - [x] [MAP-007] Implement the bounded exact C++ comparison engine and check it against the independent enumerator from MAP-006. Keep their algorithms and build targets separate. [Exhaustive check](docs/lines-v1.md#checking-the-exact-engine)
 - [x] [MAP-008] Show the chosen alignment, required pairs, optional pairs and one alternative where a second optimum exists. [Explanation walkthrough](docs/lines-v1.md#explaining-a-match)
 - [x] [MAP-009] Put an explicit ceiling on work. Return an incomplete result if an exact decision exceeds the budget. Keep any preview visibly separate. [Limits and cancellation](docs/lines-v1.md#limits-and-cancellation)
-- [ ] [MAP-010] Publish a versioned JSON result, stable exit behavior and a terminal view that works without color.
+- [x] [MAP-010] Publish a versioned JSON result, stable exit behavior and a terminal view that works without color. [Compare files](docs/lines-v1.md#compare-files)
 - [ ] [MAP-011] Package a downloadable CLI with the two example files and a five-minute walkthrough.
 
 **Exit demonstration** — The exact engine agrees with independent enumeration on every pair of binary sequences of length 0 through 6. Changing tie-breaking leaves the required pairs unchanged. A missing file never produces an agreement.
@@ -775,15 +775,17 @@ Keep stable comparison data separate from run metadata such as machine paths, lo
 
 ### CLI contract
 
-The following commands describe the proposed interface. They become runnable as the corresponding milestones ship.
+The profile and comparison commands are available in the [headless build](docs/toolchain.md). Import and bundle verification remain planned.
 
 ```console
 $ mapp compare before.txt after.txt --profile lines-v1 --explain
 Different under lines-v1
 3 lines before, 2 after, 2 retained
-Required match     3 → 2
-Possible matches   1 → 1 or 2 → 1
-One occurrence was removed. Its original position is ambiguous.
+Chosen (1,1) (3,2)
+Required (3,2)
+Optional (1,1) (2,1)
+Alternative (2,1) (3,2)
+Forbidding any one required pair reduces the optimum from 2 to 1.
 
 $ mapp import release.har --policy review-v1 --project delivery
 $ mapp compare before.txt after.txt --profile lines-v1 --format json

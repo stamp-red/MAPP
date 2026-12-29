@@ -2,6 +2,21 @@
 
 The `lines-v1` profile asks whether two **present UTF-8 files have the same ordered line values**. It records how many occurrences can be retained when they differ.
 
+## Compare files
+
+After the [headless build](toolchain.md), run these commands from the repository root.
+
+```sh
+build/core-debug/mapp compare fixtures/lines-v1/before.txt fixtures/lines-v1/after.txt --explain
+build/core-debug/mapp compare fixtures/lines-v1/before.txt fixtures/lines-v1/after.txt --format json
+```
+
+Both commands return 1 because the files differ. The first shows [both possible alignments](#explaining-a-match). The second prints the [version 1 result](#reading-a-version-1-result). **JSON includes the full text of every available line.** Check the inputs before sharing it. Plain text omits file contents and paths.
+
+Use `mapp compare LEFT RIGHT [--profile lines-v1] [--format text|json] [--explain]`. The defaults are Lines v1 and text. Use `--explain` only with text. Prefix paths starting with two hyphens with `./`.
+
+Agreement (0), difference (1), missing input or a comparison cell limit (3) produce a result on stdout. Missing input and exhausted work have an unknown conclusion and a null retained count. When a result cannot be built, invalid arguments or UTF-8 (2), a file exceeding byte or line limits (3), and storage or internal errors (4) produce a diagnostic on stderr. In JSON mode this separate object has `version` 1, `exit` and `error`, plus `side` and a zero-based byte `offset` when available. Discard partial output on a write failure.
+
 ## From bytes to lines
 
 Split at LF or CRLF, consuming the longest terminator. Each terminator ends one line, including an empty one. Emit any remaining nonempty suffix as the last line. Never add a line just because the file ends in a terminator. A lone CR is content. Preserve spaces, case, a leading BOM and Unicode composition. Compare content byte for byte, excluding the terminator.
@@ -20,7 +35,7 @@ The [JSON schema](../schemas/lines-result-v1.schema.json) and [C++ model](../lib
 4. Require the longest terminator. Text cannot include LF or end in CR immediately before an `lf` ending. Only a nonempty last occurrence can use `none`. Reject inconsistent layouts. If original input is available, check the reconstructed bytes against it.
 5. For `exact` completion both sides must be present. The `retained` count is the optimum defined below and cannot exceed either length. Use `agree` only when both lengths equal the optimum, otherwise use `different`. For `incomplete`, use `unknown` and a null count. This single-pair schema makes no claim about other comparisons.
 
-Schema validation checks the field shapes. The reader still needs to check source consistency and comparison evidence. `mapp::parse_lines` validates UTF-8 and uses `mapp::locate_lines` to create owned occurrences. `mapp::restore_lines` checks the layout while reassembling the bytes. CLI output belongs to [MAP-010](https://github.com/stamp-red/MAPP/issues/12).
+Schema validation checks the field shapes. The reader still needs to check source consistency and comparison evidence. `mapp::parse_lines` validates UTF-8 and uses `mapp::locate_lines` to create owned occurrences. `mapp::restore_lines` checks the layout while reassembling the bytes.
 
 The [CLI coordinate helper](../apps/cli/coordinates.hpp) counts Unicode scalar values from column 1, with an exclusive end. The two scalars `e` and U+0301 occupy three UTF-8 bytes and span columns `[1,3)` even if rendered as one glyph. Terminal cell widths depend on the renderer.
 
