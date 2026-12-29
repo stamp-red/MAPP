@@ -25,6 +25,10 @@ add_library(mapp_import STATIC libs/import/src/har.cpp)
 target_include_directories(mapp_import PUBLIC libs/import/include)
 target_link_libraries(mapp_import PUBLIC mapp_model)
 
+add_library(mapp_history STATIC libs/history/src/history.cpp)
+target_include_directories(mapp_history PUBLIC libs/history/include)
+target_link_libraries(mapp_history PUBLIC mapp_import)
+
 add_executable(mapp apps/cli/main.cpp)
 target_link_libraries(mapp PRIVATE mapp_compare)
 
@@ -47,6 +51,11 @@ if(BUILD_TESTING)
     add_test(NAME retention_reference COMMAND ${CMAKE_COMMAND}
         "-DREFERENCE=$<TARGET_FILE:mapp_retention_reference>"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/retention-reference.cmake")
+    set_tests_properties(retention_reference PROPERTIES FIXTURES_SETUP retention_data)
+    add_executable(test_history tests/history.cpp)
+    target_link_libraries(test_history PRIVATE mapp_history)
+    add_test(NAME history COMMAND test_history retention.txt)
+    set_tests_properties(history PROPERTIES FIXTURES_REQUIRED retention_data)
 
     add_executable(mapp_reference reference/lines.cpp)
     add_test(NAME reference COMMAND ${CMAKE_COMMAND}
