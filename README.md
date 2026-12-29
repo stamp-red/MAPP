@@ -30,4 +30,4 @@ Pick a result and read its assumptions beside the linked audit. A useful correct
 
 The papers describe models. Their examples do not establish the behavior or performance of a deployed product.
 
-[STAMP](https://github.com/stamp-red) · Mani + PingPlus · Early research
+[STAMP](https://github.com/stamp-red) · Mani + Niklas · Early research
