@@ -438,7 +438,7 @@ For the first exact profile, a match pairs equal tokens in increasing order on b
 
 **DIFF-01** · In the delivery example the two possible links for `standard` are (1,1) and (2,1). The link (3,2) for `express` is forced. The common sequence of labels is unique even though the occurrence correspondence is ambiguous.
 
-- [ ] [MAP-006] For short sequences enumerate all maximum alignments. Use their intersection and union to check the engine's classifications.
+- [x] [MAP-006] For short sequences enumerate all maximum alignments. Use their intersection and union to check the engine's classifications. [Standalone reference](fixtures/lines-v1/README.md#run-the-reference)
 - [ ] [MAP-008] Explain a forced pair by showing that excluding it lowers the best attainable length. Explain an optional one with an equally good alternative.
 - [ ] [MAP-035] Recompute classifications when tokenization or equality changes. A looser comparison can invalidate previously forced pairs.
 - [x] [MAP-002] Keep shortest edit paths, distinct common sequences and distinct positional alignments separate in documentation and statistics.
