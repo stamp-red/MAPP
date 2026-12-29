@@ -43,7 +43,7 @@ The repeated line has **one** longest common value sequence and **two** position
 
 The [engine](../libs/compare/src/alignment.cpp) computes longest common subsequence lengths for suffixes, then scans the prefixes one row at a time. For an equal pair, let `p` and `s` be the optimum lengths strictly before and after the pair. It can occur exactly when `p + 1 + s` equals the overall optimum. Every optimum using it must place it at position `p + 1`. A position with only one possible pair therefore identifies a forced pair.
 
-To display an optimum, choose the first compatible pair at each position. Each such pair has a suffix that finishes the alignment. Taking the last compatible pair instead gives the lexicographically last optimum. Both use the same classification. Missing input or more than 1,048,576 table cells, including the empty boundaries, yields no exact result.
+To display an optimum, choose the first compatible pair at each position. Each such pair has a suffix that finishes the alignment. Taking the last compatible pair instead gives the lexicographically last optimum. Both use the same classification.
 
 After the [headless build](toolchain.md), run `ctest --preset core-debug -R alignment -V`. CTest runs the independent reference to write `binary.txt` in the build directory, then runs the engine test. The 127 sequences over 0 and 1 of lengths zero through six give 16,129 ordered pairs. The test expands the possible pairs in increasing order and compares every optimum, their union, their intersection and both tie choices with the file. Only the test expands complete paths.
 
@@ -62,6 +62,12 @@ Forbidding any one required pair reduces the optimum from 2 to 1.
 The two choices preserve different copies of `standard`. Both retain `express`. Every optimum includes (3,2), so forbidding it costs at least one match. Removing that pair alone leaves a valid alignment of length one, proving the new optimum.
 
 For any pair, `ExactAlignment::explain` supplies the best alignment without it and an optimum containing it when possible. For an optional pair both have the same length. The engine can construct these examples even if the pair appears in neither displayed choice.
+
+## Limits and cancellation
+
+`compare_lines` takes two in-memory sources, optional `ComparisonLimits` and a C++20 stop token. The defaults allow 16 MiB and 100,000 lines per input and 1,048,576 cells per comparison. Bytes include terminators. For line counts `m` and `n`, the cell charge is `(m + 1) × (n + 1)`, including empty boundaries. The two passes each visit at most that many cells. These are inclusive work limits. Elapsed time and total process memory also depend on line lengths and the number of possible pairs.
+
+The engine checks sizes before allocating the table. It checks for cancellation before work, during both passes and before returning an optimum. Missing input, an exceeded limit or cancellation yields only an `Incomplete` reason, with no count, classification or preview. Run `ctest --preset core-debug -R limits` to check the boundaries and cancellation after an earlier success.
 
 ## Outcomes
 

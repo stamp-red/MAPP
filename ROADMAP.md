@@ -111,7 +111,7 @@ Deliver the smallest useful part of MAPP as a CLI. Publish a machine-readable re
 - [x] [MAP-005] Assign each line an occurrence number and preserve its original location in the permitted input. [Result schema and reader rules](docs/lines-v1.md#reading-a-version-1-result)
 - [x] [MAP-007] Implement the bounded exact C++ comparison engine and check it against the independent enumerator from MAP-006. Keep their algorithms and build targets separate. [Exhaustive check](docs/lines-v1.md#checking-the-exact-engine)
 - [x] [MAP-008] Show the chosen alignment, required pairs, optional pairs and one alternative where a second optimum exists. [Explanation walkthrough](docs/lines-v1.md#explaining-a-match)
-- [ ] [MAP-009] Put an explicit ceiling on work. Return an incomplete result if an exact decision exceeds the budget. Keep any preview visibly separate.
+- [x] [MAP-009] Put an explicit ceiling on work. Return an incomplete result if an exact decision exceeds the budget. Keep any preview visibly separate. [Limits and cancellation](docs/lines-v1.md#limits-and-cancellation)
 - [ ] [MAP-010] Publish a versioned JSON result, stable exit behavior and a terminal view that works without color.
 - [ ] [MAP-011] Package a downloadable CLI with the two example files and a five-minute walkthrough.
 
@@ -646,7 +646,7 @@ Keep Qt types inside the desktop client. If the Qt prototype fails keyboard navi
 
 Use ordinary value types for results, RAII for owned resources and read-only views for synchronous operations. Any job that can outlive a call must own or share an immutable snapshot. A worker must never keep a view into a released UI buffer.
 
-- [ ] [MAP-009] Make input size, token count and comparison work explicit budgets. Check products and sums before allocating dynamic-programming tables.
+- [x] [MAP-009] Make input size, token count and comparison work explicit budgets. Check products and sums before allocating dynamic-programming tables.
 - [x] [MAP-005] Define source locations in bytes and token ordinals. Translate to display coordinates in the client and test non-ASCII text, combining marks and mixed line endings.
 - [ ] [MAP-036] Use cancellable workers with `std::jthread` and `std::stop_token` where suitable. Return immutable result objects to the UI thread and discard work for closed project revisions.
 - [ ] [MAP-027] Use typed results for missing data, unsupported profiles, cancellation and limit errors. Map them to CLI exit codes and desktop explanations in one place.
