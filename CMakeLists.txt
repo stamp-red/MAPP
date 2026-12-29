@@ -64,6 +64,8 @@ if(BUILD_TESTING)
     add_executable(test_lines tests/lines.cpp)
     target_link_libraries(test_lines PRIVATE mapp_compare)
     add_test(NAME lines COMMAND test_lines)
+    add_test(NAME cli COMMAND ${CMAKE_COMMAND}
+        "-DMAPP=$<TARGET_FILE:mapp>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli.cmake")
     add_test(NAME describe COMMAND mapp profile describe lines-v1)
     set_tests_properties(describe PROPERTIES PASS_REGULAR_EXPRESSION "lines-v1.*LF or CRLF")
     add_test(NAME unknown_profile COMMAND mapp profile describe unknown)
