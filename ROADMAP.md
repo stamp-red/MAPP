@@ -1,18 +1,18 @@
 # MAPP Roadmap
 
-**Build an open-source C++ alternative to Burp Suite for developers who review saved HTTP data, compare application releases and share reproducible results.**
+**Build an open-source C++ alternative to Burp Suite with a live intercepting proxy, HTTP and WebSocket inspection, request and response editing, and reproducible comparisons.**
 
-MAPP should make one question unusually easy to answer. **What changed, and how do we know?** A developer should be able to open two saved records, find the difference that matters, see where the comparison is ambiguous, and hand a teammate a small file that reproduces the conclusion offline.
+The proxy is the main entry point for capturing and inspecting live application traffic. MAPP should also make one question unusually easy to answer. **What changed, and how do we know?** A developer should be able to open two saved records, find the difference that matters, see where the comparison is ambiguous, and hand a teammate a small file that reproduces the conclusion offline.
 
 > **Project status** · Early research · [First release scope approved](#first-release-decision)\
 > **Starting point** · [The MAPP research question](README.md) at `f0feb35`, two illustrations, no application code yet\
 > **Implementation language** · C++ for the engine, native desktop application, CLI, verifier and test tools\
 > **First release** · A local C++ command-line comparison tool with a public example anyone can verify\
-> **First desktop milestone** · A private workspace for saved HTTP history, comparison and review
+> **Core desktop milestone** · A live HTTP/HTTPS proxy with interception, editing, history and comparison
 
 The first CLI targets C++20. We plan to use CMake and CTest for the build and tests. Qt 6 Widgets is a candidate for the desktop application. Tool versions, libraries, effort estimates and performance budgets remain open for review. A milestone closes when its demonstration works on a clean machine and the evidence is available for review.
 
-[Agent workflow](#working-on-github) · [Vision](#what-better-means) · [First demo](#the-first-five-minutes) · [Releases](#release-plan) · [Desktop coverage](#desktop-workflow-coverage) · [Research](#six-stamp-contracts) · [Design](#desktop-experience) · [Architecture](#architecture) · [Benchmarks](#how-we-measure-progress) · [Open source](#open-source-project) · [Backlog](#first-implementation-backlog) · [Decisions](#decisions-and-risks)
+[Agent workflow](#working-on-github) · [Vision](#what-better-means) · [First demo](#the-first-five-minutes) · [Releases](#release-plan) · [Proxy](#live-intercepting-proxy) · [Desktop coverage](#desktop-workflow-coverage) · [Research](#six-stamp-contracts) · [Design](#desktop-experience) · [Architecture](#architecture) · [Benchmarks](#how-we-measure-progress) · [Open source](#open-source-project) · [Backlog](#first-implementation-backlog) · [Decisions](#decisions-and-risks)
 
 ## What better means
 
@@ -36,7 +36,7 @@ Use [HTTP history](https://portswigger.net/burp/documentation/desktop/tools/prox
 3. **Privacy reviewers** deciding which fields can leave a workspace and what an export still reveals.
 4. **Researchers and tool maintainers** testing whether two implementations agree on a declared set of observations.
 
-Through 1.0, MAPP works offline with user-selected local files, synthetic examples and application-generated diagnostics. Live traffic interception, active testing and vulnerability discovery are outside this roadmap. A hosted service and cloud AI are outside the 1.0 release. **The extension ecosystem is deferred** and has no implementation tasks in this backlog.
+**The live intercepting proxy is a required part of MAPP through 1.0.** Capture HTTP and HTTPS traffic, pause and edit requests and responses, forward or drop messages, inspect WebSockets and replay selected requests. Saved-file import, offline comparison and portable evidence remain supported alongside live work. A hosted service and cloud AI are outside this release. **The extension ecosystem is deferred** and has no implementation tasks in this backlog.
 
 ### The research question becomes a product rule
 
@@ -78,17 +78,17 @@ The CLI delivers steps 2 and 3 first using two plain text files. The full exerci
 
 | Milestone | Outcome | Depends on | Evidence needed to close |
 | --- | --- | --- | --- |
-| [M0 · Foundation](https://github.com/stamp-red/MAPP/issues/101) · 12 tasks | A public contract and a buildable repository | Maintainer decisions | Review the specification, task graph and coverage register. |
+| [M0 · Foundation](https://github.com/stamp-red/MAPP/issues/101) · 14 tasks | A public contract and a buildable repository | Maintainer decisions | Review the specification, task graph and coverage register. |
 | [M1 · 0.1](https://github.com/stamp-red/MAPP/issues/102) · 11 tasks | Compare two local files and explain ambiguity | M0 | Reproduce the example with native core tests on three platforms. |
-| [M2 · 0.2](https://github.com/stamp-red/MAPP/issues/103) · 23 tasks | Open a saved HTTP archive and account for every entry | M1 | Reconcile counts and pair all seven saved cases. |
-| [M3 · 0.3](https://github.com/stamp-red/MAPP/issues/104) · 49 tasks | Navigate history and compare records in a desktop project | M2 | Reopen the workspace and recover the same selection, settings and search. |
-| [M4 · 0.4](https://github.com/stamp-red/MAPP/issues/105) · 22 tasks | Exchange a reviewed, reproducible evidence bundle | M3 | Verify a reviewed bundle offline on a clean installation. |
+| [M2 · 0.2](https://github.com/stamp-red/MAPP/issues/103) · 30 tasks | Capture live HTTP/HTTPS traffic and import saved archives | M1 | Relay fixture traffic, record complete history and reopen the saved capture. |
+| [M3 · 0.3](https://github.com/stamp-red/MAPP/issues/104) · 60 tasks | Intercept, edit and replay traffic in the desktop workspace | M2 | Forward or drop queued messages, inspect HTTP/2 and WebSockets, and compare responses. |
+| [M4 · 0.4](https://github.com/stamp-red/MAPP/issues/105) · 23 tasks | Exchange a reviewed, reproducible evidence bundle | M3 | Verify a reviewed bundle offline on a clean installation. |
 | [M5 · 0.5](https://github.com/stamp-red/MAPP/issues/106) · 10 tasks | Compare reports when row identities are incomplete | M1, M4 for integration | Trace each report total to its rows and assumptions. |
-| [M6 · 0.6](https://github.com/stamp-red/MAPP/issues/107) · 17 tasks | Use the same comparison profiles in CI and the desktop app | M4, M5 | Reproduce CI output locally and build the native packages. |
+| [M6 · 0.6](https://github.com/stamp-red/MAPP/issues/107) · 20 tasks | Verify live proxy and comparison workflows across platforms | M3–M5 | Run browser and protocol tests, measure proxy performance and build native packages. |
 | [M7 · 0.9](https://github.com/stamp-red/MAPP/issues/108) · 10 tasks | Run a public beta with measured usability and recovery tests | M3–M6 | Test all six cross-platform handoffs and rollback. |
 | [M8 · 1.0](https://github.com/stamp-red/MAPP/issues/109) · 10 tasks | Ship a stable file format, upgrade path and supported application | M7 | Publish the verified coverage register, including gaps. |
 
-The milestone summaries below and the [desktop workflow tasks](#desktop-workflow-coverage) form one release plan. [MAP-090] depends on all 163 other tasks through 1.0, directly or through their prerequisites. Ten [later proposals](#after-10) stay outside that release. Re-estimate delivery after measuring the first CLI release and desktop prototype.
+The milestone summaries, [proxy tasks](#live-intercepting-proxy) and [desktop workflow tasks](#desktop-workflow-coverage) form one release plan. [MAP-090] depends on all 187 other tasks through 1.0, directly or through their prerequisites. Ten [later proposals](#after-10) stay outside that release. Re-estimate delivery after measuring the first CLI release and desktop prototype.
 
 ### M0 · Foundation
 
@@ -129,7 +129,7 @@ Use a documented subset of [HTTP Archive (HAR)](https://webperfwg.org/specs/HAR/
 - [ ] [MAP-033] Explain skipped entries, eviction, retained rows and filtered rows in a single accounting view.
 - [ ] [MAP-017] Offer a local import summary and a comparison of two explicitly selected records. Keep all URLs inert.
 
-**Exit demonstration** — Import a fixture with 100 entries. Reject 4 invalid entries and exclude 6 by policy. In bounded mode evict 15 of the 90 admitted entries. A filter hides 55 of the remaining 75. The view shows 20 and clearing it restores 75. Reopening the snapshot preserves these counts.
+**Exit demonstration** — Forward the local HTTP and HTTPS fixtures through MAPP and reopen their captured history offline. Import a fixture with 100 entries. Reject 4 invalid entries and exclude 6 by policy. In bounded mode evict 15 of the 90 admitted entries. A filter hides 55 of the remaining 75. The view shows 20 and clearing it restores 75. Reopening the snapshot preserves these counts.
 
 ### M3 · 0.3 · Make the workbench usable every day
 
@@ -141,7 +141,7 @@ Use a documented subset of [HTTP Archive (HAR)](https://webperfwg.org/specs/HAR/
 - [ ] [MAP-044] Test project switching, incomplete imports, interrupted writes, stale background jobs and rebuildable indexes.
 - [ ] [MAP-045] Support system appearance, high contrast, zoom, reduced motion and a single-column reading order.
 
-**Exit demonstration** — A new user opens the delivery exercise, finds the repeated line, explains the alternative pairing, saves a note and reopens the project using only the keyboard. Switching projects removes the prior project's visible state.
+**Exit demonstration** — A user routes the fixture browser through Proxy, edits and forwards a request, edits a response and drops a queued message. They can then compare captured responses, explain an ambiguous match, save a note and reopen the project using only the keyboard. Switching projects removes the prior project’s visible state and connections.
 
 ### M4 · 0.4 · Share the smallest useful evidence
 
@@ -198,11 +198,81 @@ Use a documented subset of [HTTP Archive (HAR)](https://webperfwg.org/specs/HAR/
 
 **Exit demonstration** — Two independent users can go from saved files to a verified review on different supported systems. Both can explain the conclusion, the omitted fields and the remaining uncertainty.
 
+## Live intercepting proxy
+
+**Proxy is a first-class MAPP tool and a release requirement.** The 0.1 comparison CLI remains an initial deliverable. M2 adds the network engine and live capture, M3 adds interactive desktop workflows, and M4–M6 integrate privacy checks, cross-platform verification and documentation.
+
+Use [Burp Proxy](https://portswigger.net/burp/documentation/desktop/tools/proxy), its [interception controls](https://portswigger.net/burp/documentation/desktop/tools/proxy/intercept-messages) and [proxy settings](https://portswigger.net/burp/documentation/desktop/settings/tools/proxy) as workflow references. MAPP needs bidirectional inspection, message editing, queue controls, protocol support and usable connection settings. Feature names alone do not satisfy the acceptance tests.
+
+The default listener uses loopback. A user can configure another address and port for their clients. HTTPS inspection uses an explicitly trusted local CA and established TLS libraries, with origin certificate verification and per-host passthrough. This is normal TLS termination at a configured proxy. MAPP does not need new cryptography. Imported files, saved snapshots and received evidence remain readable with the proxy stopped and networking unavailable.
+
+| User workflow | Required behavior | Tasks |
+| --- | --- | --- |
+| Connect a browser or client | Show the listener address, browser profile, trust setup and connection result. | [MAP-177] · [MAP-180] · [MAP-181] · [MAP-188] |
+| Inspect live HTTP and HTTPS | Capture paired requests and responses with source, protocol, timestamps and body availability. | [MAP-178] · [MAP-179] · [MAP-182] · [MAP-183] |
+| Pause and change an exchange | Toggle interception, select queued messages, edit either direction, forward or drop, and inspect original and sent revisions. | [MAP-184] · [MAP-185] · [MAP-186] · [MAP-187] |
+| Work with modern application traffic | Keep concurrent HTTP/2 streams independent, inspect WebSocket conversations and stream server-sent events. | [MAP-183] · [MAP-189] · [MAP-190] |
+| Configure connections and repeatable edits | Configure scope, upstream routing and credentials, client certificates, match-and-replace rules and startup state. | [MAP-191] · [MAP-192] · [MAP-194] |
+| Revisit a captured request | Open a manual replay editor, change the request, send it and compare the linked new response. | [MAP-193] |
+| Share evidence and close the project | Freeze approved history, verify the exported comparison offline and stop all project connections. | [MAP-195] · [MAP-196] · [MAP-198] |
+
+### Proxy implementation backlog
+
+Every task below receives an `area:proxy` label, a kind, priority, availability state and native sub-issue relationship to its release parent. Prerequisites and concrete acceptance tests live in the [task catalog](.github/roadmap.tsv). All 24 tasks are required before the beta package gate [MAP-077], and consequently before 1.0.
+
+#### Contract and fixtures
+
+- [ ] [MAP-175] **M0** · Design the C++20 proxy as a core product component. Evaluate maintained HTTP, TLS and HTTP/2 libraries, define client and upstream connection ownership, and separate network operations from comparison and storage.
+- [ ] [MAP-176] **M0** · Build the synthetic origin, test client and project-isolated fixtures used by every proxy task. Include uploads, cookies, repeated fields, binary bodies, streaming events and controlled disconnects.
+
+#### Transport and live capture
+
+- [ ] [MAP-177] **M2** · Implement configurable listeners, active connection counts, per-project ownership, graceful stop and emergency stop. Surface the effective bind address and port.
+- [ ] [MAP-178] **M2** · Implement bidirectional HTTP/1.1 forwarding with correct authority handling, message boundaries and hop-by-hop fields. Preserve duplicate field values where the protocol permits them.
+- [ ] [MAP-179] **M2** · Add CONNECT tunneling and explicit host-based TLS passthrough. Distinguish tunnel metadata from readable HTTP history.
+- [ ] [MAP-180] **M2** · Implement local CA lifecycle and explicit trust installation and removal instructions for supported systems and browsers. Use established TLS libraries and supported trust mechanisms.
+- [ ] [MAP-181] **M2** · Add HTTPS termination for configured clients, origin TLS verification, SNI, connection diagnostics and explicit private test trust stores. Report clients that do not accept local trust without bypassing their protections.
+- [ ] [MAP-182] **M2** · Feed live HTTP and HTTPS exchanges into the shared history model. Retain original and transmitted revisions separately, account for dropped or incomplete messages, and mark omitted body ranges.
+- [ ] [MAP-183] **M2** · Support incremental transfer, binary content, content-encoding metadata and bounded capture for long-running streams. Distinguish a display or capture limit from a network transfer failure.
+
+#### Interception and desktop integration
+
+- [ ] [MAP-184] **M3** · Add project scope and separate routing, capture and interception rules with an effective-rule preview. Keep passthrough and capture exclusions visible.
+- [ ] [MAP-185] **M3** · Build the interception queue with on/off state, selected and bulk forward/drop actions, cancellation and a documented timeout policy. Changing interception state explains what happens to queued messages.
+- [ ] [MAP-186] **M3** · Provide raw, structured field and byte editors for intercepted messages with revert, validation and a before/after diff. Keep source bytes and the sent representation distinguishable.
+- [ ] [MAP-187] **M3** · Add a first-class Proxy tab with Intercept, HTTP history, WebSocket history and Settings views. Use STAMP typography and restrained monochrome controls with explicit state labels.
+- [ ] [MAP-188] **M3** · Provide an Open browser workflow using a dedicated supported browser profile, plus external browser and client setup. Document per-browser trust differences and profile cleanup.
+- [ ] [MAP-189] **M3** · Integrate a maintained HTTP/2 library and ordinary ALPN negotiation. Preserve stream identity in history and make editing and cancellation work per stream.
+- [ ] [MAP-190] **M3** · Add ws and wss relay, live conversation history and message interception. Retain direction, connection, message order, original and transmitted content, and transport limitations.
+- [ ] [MAP-191] **M3** · Add per-project upstream routing, DNS overrides, timeouts, upstream authentication and client certificate selection using established libraries and platform credential storage.
+- [ ] [MAP-192] **M3** · Provide project-local match-and-replace rules for requests, responses and WebSocket messages with explicit scope, validation, preview and undoable configuration.
+- [ ] [MAP-193] **M3** · Connect Proxy history to a manual request editor with send, cancel, protocol selection and response comparison. Preserve the selected cookies and headers and make repeat submissions deliberate.
+- [ ] [MAP-194] **M3** · Integrate proxy controls with the settings registry. Show stopped, forwarding and intercepting states, define startup defaults and preserve an actionable recovery path for invalid settings.
+
+#### Verification and distribution readiness
+
+- [ ] [MAP-195] **M4** · Extend privacy and project lifecycle tests through live connections, temporary bodies and edits. Keep capture redaction separate from transmitted content and verify explicit shutdown and trust-removal documentation.
+- [ ] [MAP-196] **M6** · Run installed-build proxy acceptance tests on Windows x64, macOS arm64 and Linux x64. Exercise dedicated and external browser setup, live history, editing, replay and offline handoff.
+- [ ] [MAP-197] **M6** · Add repeatable proxy benchmarks and recovery tests for connection limits, disk pressure, queue pressure and interrupted network transfers.
+- [ ] [MAP-198] **M6** · Document Proxy setup and daily use, listener and interception settings, upstream routing, certificate lifecycle and troubleshooting. Cover live operation and offline review as separate supported workflows.
+
+### Proxy acceptance walkthrough
+
+1. Open a clean project and start its listener. Connect the fixture browser using the documented proxy and certificate settings.
+2. Browse the local test application over HTTP and HTTPS. Confirm the origin receives each exchange and History records the expected pair.
+3. Enable interception, edit a request and forward it. Edit its response before delivery. Drop a second request and confirm it never reaches the origin.
+4. Exercise simultaneous HTTP/2 streams, a WebSocket conversation and a streaming response. Pause one message while unrelated traffic continues.
+5. Apply a scoped replacement rule and send a selected request from the manual replay editor. Confirm the changed and original revisions remain separately inspectable.
+6. Stop the proxy, save the selected observations, and reproduce their comparison from a reviewed evidence bundle with networking disabled.
+7. Repeat on Windows x64, macOS arm64 and Linux x64. Record actual browser, OS, protocol and library versions, performance results and any unsupported case.
+
+The proxy protocol matrix must explicitly report unimplemented transports such as HTTP/3. Keep these limitations visible when assessing product parity. The extension ecosystem remains deferred.
+
 ## Desktop workflow coverage
 
 [Archives](#saved-archives-and-case-identity) · [Inspector](#inspection-and-comparison) · [Settings](#settings-and-preferences) · [Search](#search-and-filters) · [Workspace](#workspace-and-review-notes) · [Recovery](#privacy-backups-and-recovery) · [Reports](#evidence-exports-and-reports) · [CLI and CI](#command-line-and-continuous-integration) · [Packages](#native-packages-and-compatibility) · [Agent review](#agent-delivery-and-review) · [Coverage](#coverage-migration-and-release-claims)
 
-Measure parity one user task at a time. A task passes when a reader can reproduce the expected outcome on a named build and platform. Matching a menu name or closing an issue is insufficient. These tests cover the offline workflows in this plan. They do not establish full Burp Suite parity.
+Measure parity one user task at a time. A task passes when a reader can reproduce the expected outcome on a named build and platform. Matching a menu name or closing an issue is insufficient. These tests cover saved-data workflows and complement the [live proxy acceptance test](#live-intercepting-proxy). Publish product parity claims only for workflows that have been implemented and verified.
 
 Use **The missing delivery option** above for the single-record exercise. Use a separate **seven-case release comparison** for the whole workspace. In that fixture the changed list has the same members in a different order. A comparison that treats each list as an unordered set would miss the change.
 
@@ -320,7 +390,7 @@ Record the reference version, test data, platforms, expected result and observed
 
 ### Coverage, migration and release claims
 
-- [ ] [MAP-153] **M0** · Maintain a public register of covered offline workflows and settings. Track task outcomes separately from claims about features or performance.
+- [ ] [MAP-153] **M0** · Maintain a public register of covered live proxy and offline workflows and settings. Track task outcomes separately from claims about features or performance.
 - [ ] [MAP-173] **M6** · Document moving approved records into and out of MAPP using public formats. Include a short example for each reader and representative unsupported cases.
 - [ ] [MAP-163] **M8** · Replace planning statuses in the coverage register with measured results. Require maintainer review before making public equivalence or performance claims.
 
@@ -484,7 +554,9 @@ Use the platform UI typeface for labels, a single bold heading for the current q
 
 | Area | Primary action | Detail that makes the answer trustworthy |
 | --- | --- | --- |
-| Home | Open a project or try the built-in exercise | A local-only indicator and a way to clear recent projects |
+| Home | Open a project or try the built-in exercise | A visible stopped or running proxy state and a way to clear recent projects |
+| Proxy | Start a listener and intercept, edit, forward or drop traffic | Live queue counts, connection state and explicit original and transmitted revisions |
+| Replay | Edit and resend a selected request | Visible destination, deliberate send action and a linked new response |
 | History | Find a saved exchange | Separate counts for admitted, retained, hidden and visible entries |
 | Inspector | Read one permitted request or response | Field-level source, transformation and absence markers |
 | Compare | Pin two occurrences and step through changes | Profile selector, optional links and a way to inspect another alignment |
@@ -538,12 +610,13 @@ Every profile has a stable name, version and published examples. Applying an opt
 
 ## Architecture
 
-Start with one local application, one shared engine and two clients. Keep the algorithms independent of the desktop framework. A contributor should be able to reproduce a reported comparison bug from a tiny fixture without starting the GUI.
+Start with one local application, a C++ proxy service, one shared comparison engine and two clients. Keep the algorithms independent of the desktop framework. A contributor should be able to reproduce a reported comparison bug from a tiny fixture without starting the GUI.
 
 ### C++ implementation plan
 
 | Layer | First choice | Decision test |
 | --- | --- | --- |
+| Network transport | C++20 with maintained asynchronous I/O, HTTP, TLS and HTTP/2 libraries selected in [MAP-175] | Forward the local protocol fixture on all three platforms without Qt. |
 | Comparison and import engine | C++20 libraries with narrow public headers | Build a streaming importer and exact small-input comparator. Measure build time, memory and contributor setup. |
 | CLI | Native C++ executable linked to the shared engine | Run the complete public comparison corpus on a machine without Qt. |
 | Desktop | C++ and Qt 6 Widgets using [Qt model/view](https://doc.qt.io/qt-6/model-view-programming.html) | Prototype a 100,000-row list, accessible diff and cancellable background job on each target platform. |
@@ -558,6 +631,8 @@ Keep Qt types inside the desktop client. If the Qt prototype fails keyboard navi
 
 | CMake target | Responsibility | Dependency rule |
 | --- | --- | --- |
+| `mapp_proxy` | Listener, connection, protocol, interception and forwarding lifecycles | Owns network I/O. Emits typed exchanges and accepts explicit commands. No Qt dependency. |
+| `mapp_capture` | Project exchanges into history and retain original and sent revisions | Uses `mapp_model` and the history writer. Capture projection never silently changes traffic sent to an endpoint. |
 | `mapp_model` | Value types for occurrences, profiles, statuses and evidence | C++ standard library only |
 | `mapp_compare` | Deterministic sequence and field comparisons | Depends on `mapp_model`. Takes inputs from memory. |
 | `mapp_import` and `mapp_history` | Parse approved file formats and account for retained rows | Keep format-specific code in the importer. |
@@ -595,6 +670,22 @@ The equivalent single command should be `cmake --workflow --preset check-core`. 
 | macOS arm64 | Apple Clang and CMake | M1 core CI, M3 desktop smoke test, M6 application bundle and DMG, M7 upgrade tests |
 
 Set the language standard per target and disable compiler-specific language extensions in portable code. Run `clang-format` and focused `clang-tidy` checks on project sources. Keep compiler warnings from vendored dependencies separate from the project's own warning policy.
+
+### Live traffic flow
+
+```text
+Configured browser or client
+  -> project listener
+  -> HTTP forwarding / CONNECT / configured HTTPS termination
+  -> scope and interception rules
+  -> queued inspection and explicit edits
+  -> upstream connection
+  <- response through interception and capture
+  -> immutable original and transmitted revisions
+  -> project history -> saved snapshot -> comparison -> reviewed evidence
+```
+
+[MAP-175] defines the network boundary. [MAP-182] integrates capture with the existing history model. Disk retention, redaction and view filters must remain independent of forwarding decisions. Closing the project cancels its network work as well as comparison jobs.
 
 ### Data flow
 
@@ -640,6 +731,8 @@ MAPP/
 ├── CMakePresets.json
 ├── libs/                 # C++ targets with include/mapp/ and src/
 │   ├── model/            # occurrences, profiles, observations and results
+│   ├── proxy/            # listeners, protocols, interception and forwarding
+│   ├── capture/          # live exchange projection and revision tracking
 │   ├── import/           # local formats, validation and policy projection
 │   ├── history/          # admission, FIFO retention and accounting
 │   ├── compare/          # exact alignments and structured comparisons
@@ -728,7 +821,7 @@ A `.mappbundle` is a proposed self-contained package. The minimum reproducible b
 | Diagnostics | Local counts, version and error codes. No automatic uploads. | Give users a complete preview before they save a diagnostic file. |
 | Upgrade | Check compatibility and create a recoverable copy before migration. | Keep the prior project readable if migration fails. |
 
-Before the first public desktop release, publish exactly where MAPP stores data, how long each category remains, what deletion does, and what remains in source files, backups and exports. Include a warning for project directories managed by external sync software. An offline application cannot control what the host does with a file.
+Before the first public desktop release, publish exactly where MAPP stores data, how long each category remains, what deletion does, and what remains in source files, backups and exports. Include a warning for project directories managed by external sync software. MAPP cannot control what the host does with an exported file.
 
 ## How we measure progress
 
@@ -788,7 +881,7 @@ Record completion, time to a correct answer, incorrect certainty, help requests 
 
 ## Open source project
 
-**Proposed commitment** — Everything needed to build, use, inspect, extend and verify the local workbench is available under an open-source license. The CLI, desktop, evidence verifier, importers, schemas, test data and migration utilities ship together. Core privacy and comparison features stay available to everyone.
+**Proposed commitment** — Everything needed to build, use, inspect, extend and verify the local workbench is available under an open-source license. The proxy, CLI, desktop, evidence verifier, importers, schemas, test data and migration utilities ship together. Core privacy and comparison features stay available to everyone.
 
 ### Before accepting outside code
 
@@ -826,7 +919,7 @@ Review the roadmap after each milestone. Link completed items to the pull reques
 
 [All roadmap issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Aroadmap) · [Ready for an agent](https://github.com/stamp-red/MAPP/issues?q=is%3Aopen+label%3Astate%3Aready+no%3Aassignee) · [Waiting for a maintainer](https://github.com/stamp-red/MAPP/issues?q=is%3Aopen+label%3Astate%3Amaintainer) · [Milestones](https://github.com/stamp-red/MAPP/milestones) · [Task workflow](https://github.com/stamp-red/MAPP/actions/workflows/roadmap.yml)
 
-The [10 tracking issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Akind%3Atracking) group 174 native sub-issues. Of these, 164 cover M0 through 1.0 and 10 cover future proposals. Keep parents unassigned. Claim individual sub-issues and use the parent's progress indicator to review the milestone.
+The [10 tracking issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Akind%3Atracking) group 198 native sub-issues. Of these, 188 cover M0 through 1.0 and 10 cover future proposals. Keep parents unassigned. Claim individual sub-issues and use the parent's progress indicator to review the milestone.
 
 Each **MAP** link identifies one unit of work. Several checkboxes can belong to the same issue. The MAP key is stable even if the GitHub issue number differs. GitHub tracks current ownership and progress. Check a roadmap box in the pull request that delivers its evidence. Keep the key in place.
 
@@ -896,7 +989,7 @@ The first twenty issues establish the core workflows. Each link opens its GitHub
 | [MAP-008] | P0 | Add alternative alignment explanations | 007 | The delivery example shows both valid choices and the same required pair. |
 | [MAP-009] | P0 | Add computation limits and cancellation | 007 | A stopped comparison yields an incomplete result and no stale conclusion. |
 | [MAP-010] | P0 | Implement terminal and JSON output | 005, 008, 009, 026, 027 | Exit status and structured result match for all documented cases. |
-| [MAP-011] | P0 | Publish a CLI walkthrough and packages | 010, 022, 023, 024, 025, 028, 029, 153, 154, 164 | A new user reproduces the example from the release download. |
+| [MAP-011] | P0 | Publish a CLI walkthrough and packages | 010, 022, 023, 024, 025, 028, 029, 153, 154, 164, 176 | A new user reproduces the example from the release download. |
 | [MAP-012] | P1 | Document HAR subset and privacy policy | 005 | Every known field has a retention or omission decision. |
 | [MAP-013] | P1 | Generate the synthetic HTTP datasets | 012 | Entry counts, marker positions and expected outcomes are reproducible. |
 | [MAP-014] | P1 | Implement bounded import and exclusion reporting | 012, 013 | The 100-entry accounting example reconciles before retention. |
@@ -922,7 +1015,7 @@ After these merge, the exact engine, terminal design and HTTP field mapping can 
 
 On 29 December 2026, [@niklasxi](https://github.com/niklasxi) approved [MAP-001] and took ownership of release 0.1.
 
-MAPP will compare saved data offline. The first release is a C++20 command-line tool that compares two local UTF-8 text files. In [the delivery example](#the-first-five-minutes), it must show why either copy of `standard` could have survived and why the `express` match is required. Saved HTTP history and the desktop interface come later.
+The 0.1 release remains a C++20 command-line tool that compares two local UTF-8 text files. The product scope also includes a live intercepting proxy, required by the maintainer and developed from M2 with desktop controls in M3. In [the delivery example](#the-first-five-minutes), it must show why either copy of `standard` could have survived and why the `express` match is required. Live capture, HTTPS interception, saved HTTP history and the desktop interface follow in M2 and M3.
 
 We apply the [MIT License](LICENSE) to MAPP’s software and accompanying software documentation. The research collection, artwork and STAMP branding remain outside that grant.
 
@@ -934,7 +1027,7 @@ We welcome research feedback now and outside pull requests after the first usabl
 | --- | --- | --- | --- |
 | Code license | [MIT](LICENSE) for software and accompanying software documentation | Approved in M0 | Distribution or contributor requirements change. |
 | First supported platforms | Windows x64, Linux x64 and macOS arm64 for the first CLI and desktop releases | M0 | Maintainers lack reliable testing on a platform. |
-| First data source | User-selected text, followed by sanitized HAR | Text approved in M0, HAR planned for M2 | Early users cannot complete the core exercise with these formats. |
+| First data source | Local text in M1, live proxy capture and HAR in M2 | Proxy contract and fixtures in M0, transport in M2 | Early users cannot complete the core exercise with these formats. |
 | C++ standard and desktop toolkit | C++20 for the CLI and Qt 6 Widgets proposed for the desktop | CLI standard approved in M0, toolkit decision in M3 | Compiler support or the UI prototype falls short of published requirements. |
 | Retention | Immutable approved snapshots by default, bounded history by choice | M2 | Disk usage or expected query behavior conflicts with the model. |
 | Sharing | Explicit offline bundles, no mandatory service | M4 | Reviewers demonstrate a need for managed access and a viable privacy model. |
@@ -953,7 +1046,7 @@ We welcome research feedback now and outside pull requests after the first usabl
 
 ### If capacity is limited
 
-Protect the exact CLI, the privacy boundary, the count reconciliation and the ability to reopen evidence. Defer advanced timelines, additional import formats, visual customization and multi-date report statistics first. If the team has only one active developer, publish M1 as a complete standalone tool and gather feedback before committing to desktop packaging.
+Protect the proxy, the exact CLI, the privacy boundary, count reconciliation and the ability to reopen evidence. Defer advanced timelines, additional import formats, visual customization and multi-date report statistics first. If the team has only one active developer, publish M1 as a complete standalone tool and gather feedback before committing to desktop packaging.
 
 ### After 1.0
 
