@@ -889,7 +889,7 @@ The [contribution guide](CONTRIBUTING.md) explains the current research phase. O
 
 - [x] [MAP-001] Publish the [MIT License](LICENSE) for MAPP’s software and accompanying software documentation. The research collection, artwork and STAMP branding are excluded.
 - [ ] [MAP-022] Confirm redistribution rights separately for the existing artwork, documentation, examples and any future research releases.
-- [ ] [MAP-021] Complete [CONTRIBUTING.md](CONTRIBUTING.md) and add `CODE_OF_CONDUCT.md`, `SECURITY.md` and a short governance document with decision owners and a verified private reporting channel.
+- [x] [MAP-021] Complete [CONTRIBUTING.md](CONTRIBUTING.md) and add `CODE_OF_CONDUCT.md`, `SECURITY.md` and a short governance document with decision owners and a verified private reporting channel. [Governance](GOVERNANCE.md) · [Conduct](CODE_OF_CONDUCT.md) · [Private reporting](SECURITY.md)
 - [ ] [MAP-024] Provide contributor setup on supported operating systems, a single local test command and a guide to adding a fixture without installing the desktop stack.
 - [ ] [MAP-023] Use issue templates that request synthetic reproductions and explicitly discourage uploading customer archives, private projects or unreviewed diagnostics.
 
@@ -1019,7 +1019,7 @@ The 0.1 release remains a C++20 command-line tool that compares two local UTF-8 
 
 We apply the [MIT License](LICENSE) to MAPP’s software and accompanying software documentation. The research collection, artwork and STAMP branding remain outside that grant.
 
-We welcome research feedback now and outside pull requests after the first usable release. The [contribution guide](CONTRIBUTING.md) lists the current rules and [build prerequisites](CONTRIBUTING.md#build-prerequisites). [MAP-021] covers the remaining governance and reporting policies.
+We welcome research feedback now and outside pull requests after the first usable release. The [contribution guide](CONTRIBUTING.md) lists the current rules and [build prerequisites](CONTRIBUTING.md#build-prerequisites). See [governance](GOVERNANCE.md) for decision owners and [security reporting](SECURITY.md) for the private channel.
 
 ### Decisions to record
 

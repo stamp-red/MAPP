@@ -2,6 +2,10 @@
 
 MAPP is still in the research stage. We don’t have a working product yet, so **we’re holding off on outside pull requests until the first usable release**.
 
+Please follow our [code of conduct](CODE_OF_CONDUCT.md). The [governance guide](GOVERNANCE.md) explains how we decide scope, review changes and approve releases.
+
+For suspected security or privacy issues, [report privately](SECURITY.md). Keep sensitive details out of public issues, comments and pull requests.
+
 ## What you can do now
 
 Feedback on the [research](research/README.md) is welcome. If you spot a mistake, [open an issue](https://github.com/stamp-red/MAPP/issues/new) with the paper and result number, a small example using invented data, and the conclusion you expected. Please keep private reports, credentials and real project data out of public issues.
@@ -21,6 +25,7 @@ We’d love your help. Once the first usable version is on the [releases page](h
 1. Find an [open issue](https://github.com/stamp-red/MAPP/issues) and comment before starting so we can avoid duplicate work. For a new idea, open an issue first.
 2. Keep the change focused. Include a small example or test that shows what changed.
 3. Open a pull request against `main`. Link the issue, explain how you checked the change and mention anything you couldn’t test.
+4. Ask for independent review. Address feedback and run the checks again after changes. Include the rationale and a small public example when changing a comparison result or file format.
 
 ## License
 
