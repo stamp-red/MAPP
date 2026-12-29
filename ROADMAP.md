@@ -650,7 +650,7 @@ Use ordinary value types for results, RAII for owned resources and read-only vie
 - [x] [MAP-005] Define source locations in bytes and token ordinals. Translate to display coordinates in the client and test non-ASCII text, combining marks and mixed line endings.
 - [ ] [MAP-036] Use cancellable workers with `std::jthread` and `std::stop_token` where suitable. Return immutable result objects to the UI thread and discard work for closed project revisions.
 - [x] [MAP-027] Use typed results for missing data, unsupported profiles, cancellation and limit errors. Map them to CLI exit codes and desktop explanations in one place. [Outcome rules](docs/lines-v1.md#outcomes)
-- [ ] [MAP-028] Add a debug CI configuration with AddressSanitizer and UndefinedBehaviorSanitizer on a supported Clang toolchain. Check parsing, cancellation, project close and migration tests.
+- [x] [MAP-028] Add a debug CI configuration with AddressSanitizer and UndefinedBehaviorSanitizer on a supported Clang toolchain. Check parsing, cancellation, project close and migration tests. [Sanitizer preset and current coverage](docs/toolchain.md#linux-clang-sanitizers)
 - [ ] [MAP-038] Pin dependencies, inventory each license and review [Qt distribution options](https://doc.qt.io/qt-6/licensing.html) for the selected modules before shipping binaries.
 
 ### Native build and test workflow
