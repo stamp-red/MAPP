@@ -25,7 +25,8 @@ add_library(mapp_import STATIC libs/import/src/har.cpp)
 target_include_directories(mapp_import PUBLIC libs/import/include)
 target_link_libraries(mapp_import PUBLIC mapp_model)
 
-add_library(mapp_history STATIC libs/history/src/history.cpp libs/history/src/saved_view.cpp)
+add_library(mapp_history STATIC
+    libs/history/src/history.cpp libs/history/src/saved_view.cpp libs/history/src/accounting.cpp)
 target_include_directories(mapp_history PUBLIC libs/history/include)
 target_link_libraries(mapp_history PUBLIC mapp_import mapp_project)
 
@@ -44,6 +45,11 @@ target_link_libraries(mapp PRIVATE mapp_compare)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(test_accounting tests/accounting.cpp)
+    target_link_libraries(test_accounting PRIVATE mapp_history)
+    add_test(NAME accounting COMMAND test_accounting accounting.har)
+    set_tests_properties(accounting PROPERTIES FIXTURES_REQUIRED har_data)
+
     add_executable(test_body tests/body.cpp)
     target_link_libraries(test_body PRIVATE mapp_history)
     add_test(NAME body COMMAND test_body "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/har-v1/bodies.har")

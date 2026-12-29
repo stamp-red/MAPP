@@ -126,7 +126,7 @@ Use a documented subset of [HTTP Archive (HAR)](https://webperfwg.org/specs/HAR/
 - [x] [MAP-031] Preserve source order and occurrence identity. Let timestamp sorting change only the [view](docs/project.md#saved-views).
 - [x] [MAP-032] Distinguish an empty response, an absent body, a removed body, an unsupported encoding and a truncated body. [Comparison fixture](fixtures/har-v1/bodies.har)
 - [x] [MAP-015] Add a lossless-within-policy snapshot mode and an explicitly bounded oldest-first history mode. Make snapshot mode the default. [History modes](docs/retention.md#history-modes)
-- [ ] [MAP-033] Explain skipped entries, eviction, retained rows and filtered rows in a single accounting view.
+- [x] [MAP-033] Explain skipped entries, eviction, retained rows and filtered rows in a single [accounting view](docs/retention.md#accounting-for-a-frozen-history).
 - [ ] [MAP-017] Offer a local import summary and a comparison of two explicitly selected records. Keep all URLs inert.
 
 **Exit demonstration** — Forward the local HTTP and HTTPS fixtures through MAPP and reopen their captured history offline. Import a fixture with 100 entries. Reject 4 invalid entries and exclude 6 by policy. In bounded mode evict 15 of the 90 admitted entries. A filter hides 55 of the remaining 75. The view shows 20 and clearing it restores 75. Reopening the snapshot preserves these counts.
