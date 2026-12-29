@@ -1,37 +1,27 @@
-<p>
-<a href="https://github.com/stamp-red/MAPP" title="MAPP on GitHub"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./mapp-still.webp"><img src="./mapp.webp" width="100%" align="top" alt="MAPP — A flock passes across an eclipse. Open the project repository."></picture></a>
-<picture><source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/stamp-red/.github/main/profile/glide-still.svg?v=993a1ec973"><img src="https://raw.githubusercontent.com/stamp-red/.github/main/profile/glide.svg?v=262678fb9a" width="100%" height="4" alt="" align="right"></picture>
-<a href="https://github.com/stamp-red/MAPP/tree/main/research" title="Mathematical foundations"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./research/art/foundations-still.webp"><img src="./research/art/foundations.webp" width="100%" align="top" alt="Research — A moth rises from an open book. Open the collection."></picture></a>
+<p dir="ltr">
+<a href="https://github.com/stamp-red"><picture><source media="(max-width: 637px) and (max-resolution: 1.49dppx) and (prefers-reduced-motion: no-preference), (min-width: 768px) and (max-width: 901px) and (max-resolution: 1.49dppx) and (prefers-reduced-motion: no-preference)" srcset="./.github/art/eclipse-compact-phone.webp"><source media="(max-width: 637px) and (prefers-reduced-motion: no-preference), (min-width: 768px) and (max-width: 901px) and (prefers-reduced-motion: no-preference)" srcset="./.github/art/eclipse-loop-phone.webp"><source media="(max-width: 637px), (min-width: 768px) and (max-width: 901px)" srcset="./.github/art/eclipse-phone.webp"><source media="(prefers-reduced-motion: no-preference)" srcset="./.github/art/eclipse-loop.webp"><img src="./.github/art/eclipse.webp" width="100%" align="top" alt="MAPP. We’re building an open-source tool to compare saved HTTP responses offline. A STAMP project in research. Visit STAMP."></picture></a>
+<a href="./ROADMAP.md"><picture><source media="(max-width: 637px) and (prefers-reduced-motion: no-preference), (min-width: 768px) and (max-width: 901px) and (prefers-reduced-motion: no-preference)" srcset="./.github/art/roadmap-loop-phone.webp"><source media="(max-width: 637px), (min-width: 768px) and (max-width: 901px)" srcset="./.github/art/roadmap-phone.webp"><source media="(prefers-reduced-motion: no-preference)" srcset="./.github/art/roadmap-loop.webp"><img src="./.github/art/roadmap.webp" width="33%" align="top" alt="Roadmap"></picture></a><a href="https://github.com/stamp-red/MAPP/tree/main/research#choose-a-paper"><picture><source media="(max-width: 637px) and (prefers-reduced-motion: no-preference), (min-width: 768px) and (max-width: 901px) and (prefers-reduced-motion: no-preference)" srcset="./.github/art/research-loop-phone.webp"><source media="(max-width: 637px), (min-width: 768px) and (max-width: 901px)" srcset="./.github/art/research-phone.webp"><source media="(prefers-reduced-motion: no-preference)" srcset="./.github/art/research-loop.webp"><img src="./.github/art/research.webp" width="34%" align="top" alt="Research"></picture></a><a href="https://github.com/stamp-red/.github/blob/main/DOWNLOADS.md"><picture><source media="(max-width: 637px) and (prefers-reduced-motion: no-preference), (min-width: 768px) and (max-width: 901px) and (prefers-reduced-motion: no-preference)" srcset="./.github/art/downloads-loop-phone.webp"><source media="(max-width: 637px), (min-width: 768px) and (max-width: 901px)" srcset="./.github/art/downloads-phone.webp"><source media="(prefers-reduced-motion: no-preference)" srcset="./.github/art/downloads-loop.webp"><img src="./.github/art/downloads.webp" width="33%" align="top" alt="Download"></picture></a>
 </p>
 
-**When do two security analysis tools give equivalent results?**
-
-We’re starting with the mathematics. For each comparison, we’ll spell out the assumptions, show what we can prove and publish the evidence for what we have to measure.
+<details>
+<summary>Project notes and feedback</summary>
 
 ### MAPP · Mani + PingPlus
 
-Our goal is an open-source workspace where a tester can hand a finding to a defender with enough context to check it. The first question is what that handoff needs to preserve.
+We’re designing an open-source tool for comparing saved HTTP responses offline. You should be able to share a finding with a teammate who can check it without seeing the rest of your traffic.
 
-Imagine two full logs, each with one marked entry. In one log the mark is on the oldest entry. In the other it is on the newest. The same unmarked arrival evicts the oldest entry in each log. One counter now reads zero. The other still reads one. Yesterday’s correct count was too little information for today’s question.
+MAPP is in research. The [first planned release](./ROADMAP.md#release-plan) is a command-line tool for comparing two local text files. You can [download the six papers and their proof audits](https://github.com/stamp-red/.github/blob/main/DOWNLOADS.md) today.
 
-[See the log model](./research/Papers/STAMP-I-Log-Retention.pdf#page=8) · [Check Theorem 3.2](./research/Proof-Audits/STAMP-I-Log-Retention-Audit.pdf#page=5)
+### When do two security analysis tools give equivalent results?
 
-### [The research collection](./research/README.md)
+The answer depends on what you ask the tools to compare and which details they keep. Our [research collection](./research/README.md#choose-a-paper) covers log retention, text comparison, link expiry, site permissions, report changes and project isolation. The papers describe mathematical models. We haven’t measured a working application yet.
 
-- **What must we keep?** [Log retention](./research/Papers/STAMP-I-Log-Retention.pdf) and [text comparison](./research/Papers/STAMP-II-Text-Comparison.pdf) ask which facts we can still infer from a summary or an ambiguous match.
-- **Who still has access?** [Link expiry](./research/Papers/STAMP-III-Link-Expiry.pdf) and [site permissions](./research/Papers/STAMP-IV-Site-Permissions.pdf) separate access to a link from possession of a copy, and current grants from future defaults.
-- **What can we conclude?** [Report changes](./research/Papers/STAMP-V-Report-Changes.pdf) and [project isolation](./research/Papers/STAMP-VI-Project-Isolation.pdf) study uncertain identities and the information revealed by a sequence of observations.
+### Feedback
 
-### How to review a result
+To report a mistake, [open an issue](https://github.com/stamp-red/MAPP/issues/new) with the paper and result number, a small invented example and the conclusion you expected. Keep private data and credentials out of public issues. We’ll welcome outside pull requests after the first usable release. See [Contributing](./CONTRIBUTING.md).
 
-Pick a result and read its assumptions beside the linked audit. A useful correction names the paper and result number, gives a small synthetic example, and shows where the expected and actual conclusions diverge. Please keep real project data and credentials out of public examples.
+The [MIT License](./LICENSE) covers MAPP’s software and accompanying software documentation. It excludes the research collection, artwork and STAMP branding.
 
-The papers describe models. Their examples do not establish the behavior or performance of a deployed product.
+[STAMP](https://github.com/stamp-red) · [Original eclipse animation](./mapp.webp) · [Still image](./mapp-still.webp)
 
-### Contributing
-
-MAPP is still in research. We welcome feedback on the papers now and will welcome outside pull requests once we have a working release. See [Contributing](./CONTRIBUTING.md) for details.
-
-The [MIT License](./LICENSE) covers MAPP’s software and accompanying software documentation. The research collection, artwork and STAMP branding are excluded.
-
-[STAMP](https://github.com/stamp-red) · Mani + Niklas · Early research
+</details>
