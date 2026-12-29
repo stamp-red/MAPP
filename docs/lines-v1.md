@@ -39,6 +39,14 @@ Display one optimum, choosing the lexicographically first list of (left, right) 
 
 The repeated line has **one** longest common value sequence and **two** positional alignments. The disjoint lines have **one** empty alignment and **two** shortest edit paths because the insertion or deletion can come first. Count these quantities separately.
 
+## Checking the exact engine
+
+The [engine](../libs/compare/src/alignment.cpp) computes longest common subsequence lengths for suffixes, then scans the prefixes one row at a time. For an equal pair, let `p` and `s` be the optimum lengths strictly before and after the pair. It can occur exactly when `p + 1 + s` equals the overall optimum. Every optimum using it must place it at position `p + 1`. A position with only one possible pair therefore identifies a forced pair.
+
+To display an optimum, choose the first compatible pair at each position. Each such pair has a suffix that finishes the alignment. Taking the last compatible pair instead gives the lexicographically last optimum. Both use the same classification. Missing input or more than 1,048,576 table cells, including the empty boundaries, yields no exact result.
+
+After the [headless build](toolchain.md), run `ctest --preset core-debug -R alignment -V`. CTest runs the independent reference to write `binary.txt` in the build directory, then runs the engine test. The 127 sequences over 0 and 1 of lengths zero through six give 16,129 ordered pairs. The test expands the possible pairs in increasing order and compares every optimum, their union, their intersection and both tie choices with the file. Only the test expands complete paths.
+
 ## Outcomes
 
 Report completion separately from the conclusion. Exact agreement requires `m = n = k` (exit 0). Any other exact result differs (1). Invalid UTF-8, invocation or profile is an input error (2). Missing required data, cancellation or exhausted budgets leave the comparison incomplete (3), with no inferred optimum. Preserve independently known differences if another required comparison is incomplete. Report internal or storage failure separately (4). See the [CLI contract](../ROADMAP.md#cli-contract).
