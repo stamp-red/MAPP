@@ -1,4 +1,4 @@
-<img src="./valley.svg" alt="MAPP — Mani + PingPlus" width="100%">
+<p><picture><source media="(prefers-reduced-motion: reduce)" srcset="./mapp-still.webp"><img src="./mapp.webp" width="100%" align="top" alt="MAPP — White moths circle the dark disc of a solar eclipse."></picture></p>
 
 **When do two security analysis tools give equivalent results?**
 
