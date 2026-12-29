@@ -762,7 +762,7 @@ Create directories when their first working feature lands. M0 needs the build fi
 
 | Object | Identity | Invariant |
 | --- | --- | --- |
-| [MAP-016] Project | Local opaque identifier | Every read, write and background job has an explicit project context. |
+| [MAP-016] Project | Local opaque identifier | Every read, write and background job has an explicit [project context](docs/project.md). |
 | [MAP-016] Snapshot | Project and immutable revision | Changing admission or redaction creates a new revision. A bounded history must be frozen before comparison. |
 | Occurrence | Snapshot and source ordinal | Identical records remain independently addressable. Sorting cannot change identity. |
 | Observation | Occurrence and field path | A value has a declared representation or an explicit absence reason. |

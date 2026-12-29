@@ -29,11 +29,25 @@ add_library(mapp_history STATIC libs/history/src/history.cpp)
 target_include_directories(mapp_history PUBLIC libs/history/include)
 target_link_libraries(mapp_history PUBLIC mapp_import)
 
+add_library(mapp_project STATIC libs/project/src/project.cpp)
+target_include_directories(mapp_project PUBLIC libs/project/include)
+target_link_libraries(mapp_project PUBLIC mapp_import)
+if(MSVC)
+    target_link_libraries(mapp_project PRIVATE winsqlite3)
+else()
+    find_package(SQLite3 REQUIRED)
+    target_link_libraries(mapp_project PRIVATE SQLite::SQLite3)
+endif()
+
 add_executable(mapp apps/cli/main.cpp)
 target_link_libraries(mapp PRIVATE mapp_compare)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(test_project tests/project.cpp)
+    target_link_libraries(test_project PRIVATE mapp_project)
+    add_test(NAME project COMMAND test_project)
+
     add_test(NAME har_policy COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/har-policy.cmake")
 
     add_executable(mapp_fixtures fixtures/har-v1/generate.cpp)
