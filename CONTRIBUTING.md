@@ -14,7 +14,7 @@ For now, the [roadmap](ROADMAP.md) and its task labels help the project team coo
 
 ## Build prerequisites
 
-The [0.1 CLI](ROADMAP.md#first-release-decision) will use C++20. The planned core build needs CMake with CTest and a C++20 compiler. On Windows x64, use MSVC and Ninja. On Linux x64, use GCC. The CLI and core tests will run without Qt.
+The headless CLI and tests use C++20, CMake 3.25 or newer and Ninja. Start with the [contributor quickstart](docs/guides/quickstart.md) for platform setup, a clean build and a small fixture exercise.
 
 Run `cmake --workflow --preset check-core` from the repository root. See the [reference tools and build instructions](docs/toolchain.md).
 
