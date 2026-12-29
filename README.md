@@ -1,7 +1,7 @@
 <p>
 <a href="https://github.com/stamp-red/MAPP" title="MAPP on GitHub"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./mapp-still.webp"><img src="./mapp.webp" width="100%" align="top" alt="MAPP — A flock passes across an eclipse. Open the project repository."></picture></a>
 <picture><source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/stamp-red/.github/main/profile/glide-still.svg?v=993a1ec973"><img src="https://raw.githubusercontent.com/stamp-red/.github/main/profile/glide.svg?v=262678fb9a" width="100%" height="4" alt="" align="right"></picture>
-<a href="https://github.com/stamp-red/MAPP/tree/main/research" title="Mathematical foundations"><picture><source media="(max-width: 719px) and (prefers-reduced-motion: reduce)" srcset="./research/art/foundations-mobile-still.webp"><source media="(prefers-reduced-motion: reduce)" srcset="./research/art/foundations-still.webp"><source media="(max-width: 719px)" srcset="./research/art/foundations-mobile.webp"><img src="./research/art/foundations.webp" width="100%" align="top" alt="Research — A moth rises from an open book. Open the collection."></picture></a>
+<a href="https://github.com/stamp-red/MAPP/tree/main/research" title="Mathematical foundations"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./research/art/foundations-still.webp"><img src="./research/art/foundations.webp" width="100%" align="top" alt="Research — A moth rises from an open book. Open the collection."></picture></a>
 </p>
 
 **When do two security analysis tools give equivalent results?**
