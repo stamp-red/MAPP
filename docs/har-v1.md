@@ -49,6 +49,8 @@ Apply the same exclusions to storage, indexes, caches, previews and diagnostics.
 
 Only present text participates in a required body comparison. Any other state leaves that comparison incomplete, even when both sides have the same reason.
 
+The [six-row comparison fixture](../fixtures/har-v1/bodies.har) uses the minimal review-v1 subset. Its local review approves GET and the label `delivery-options` on all six rows. Withhold text on row 3, mark row 5 truncated and approve text elsewhere. The expected results in order are present empty, unavailable, removed, unsupported, truncated and present `express`. The two present values differ. Each agrees with itself. All 32 other ordered pairs are incomplete. `compare_body_text` tests exact saved text without normalizing line endings.
+
 ## Hand-checked example
 
 For this exact fixture the local reviewer approves all four rows with the label `delivery-options`, and body text on rows 1, 3 and 4 only. Each retained row has method GET, status 200, duration 12 ms and media type text/plain. The source ordinals distinguish otherwise identical metadata.
