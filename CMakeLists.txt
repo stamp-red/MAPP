@@ -1,0 +1,30 @@
+cmake_minimum_required(VERSION 3.25)
+project(MAPP VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(MSVC)
+    add_compile_options(/W4 /permissive- /utf-8)
+else()
+    add_compile_options(-Wall -Wextra -Wpedantic)
+endif()
+
+add_library(mapp_compare STATIC libs/compare/src/lines.cpp)
+target_include_directories(mapp_compare PUBLIC libs/compare/include)
+target_compile_features(mapp_compare PUBLIC cxx_std_20)
+
+add_executable(mapp apps/cli/main.cpp)
+target_link_libraries(mapp PRIVATE mapp_compare)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(test_lines tests/lines.cpp)
+    target_link_libraries(test_lines PRIVATE mapp_compare)
+    add_test(NAME lines COMMAND test_lines)
+    add_test(NAME describe COMMAND mapp profile describe lines-v1)
+    set_tests_properties(describe PROPERTIES PASS_REGULAR_EXPRESSION "lines-v1.*LF or CRLF")
+    add_test(NAME unknown_profile COMMAND mapp profile describe unknown)
+    set_tests_properties(unknown_profile PROPERTIES WILL_FAIL TRUE)
+endif()

@@ -5,12 +5,12 @@
 The proxy is the main entry point for capturing and inspecting live application traffic. MAPP should also make one question unusually easy to answer. **What changed, and how do we know?** A developer should be able to open two saved records, find the difference that matters, see where the comparison is ambiguous, and hand a teammate a small file that reproduces the conclusion offline.
 
 > **Project status** · Early research · [First release scope approved](#first-release-decision)\
-> **Starting point** · [The MAPP research question](README.md) at `f0feb35`, two illustrations, no application code yet\
+> **Starting point** · [The MAPP research question](README.md) at `f0feb35`, two illustrations and the [headless C++ build](docs/toolchain.md)\
 > **Implementation language** · C++ for the engine, native desktop application, CLI, verifier and test tools\
 > **First release** · A local C++ command-line comparison tool with a public example anyone can verify\
 > **Core desktop milestone** · A live HTTP/HTTPS proxy with interception, editing, history and comparison
 
-The first CLI targets C++20. We plan to use CMake and CTest for the build and tests. Qt 6 Widgets is a candidate for the desktop application. Tool versions, libraries, effort estimates and performance budgets remain open for review. A milestone closes when its demonstration works on a clean machine and the evidence is available for review.
+The first CLI uses C++20, CMake and CTest. Qt 6 Widgets is a candidate for the desktop application. The [reference toolchain](docs/toolchain.md) records the current versions. Effort estimates and performance budgets remain open for review. A milestone closes when its demonstration works on a clean machine and the evidence is available for review.
 
 [Agent workflow](#working-on-github) · [Vision](#what-better-means) · [First demo](#the-first-five-minutes) · [Releases](#release-plan) · [Proxy](#live-intercepting-proxy) · [Desktop coverage](#desktop-workflow-coverage) · [Research](#six-stamp-contracts) · [Design](#desktop-experience) · [Architecture](#architecture) · [Benchmarks](#how-we-measure-progress) · [Open source](#open-source-project) · [Backlog](#first-implementation-backlog) · [Decisions](#decisions-and-risks)
 
@@ -97,7 +97,7 @@ The milestone summaries, [proxy tasks](#live-intercepting-proxy) and [desktop wo
 - [x] [MAP-001] Approve the project scope, code license, contribution rules and ownership of the [first release](#first-release-decision).
 - [x] [MAP-002] Publish a one-page comparison specification with inputs, allowed operations, tie behavior, missing data and output states. [Lines v1 specification](docs/lines-v1.md)
 - [x] [MAP-003] Write the delivery example, an empty-file case, a missing-file case and a text pair with no common lines. Record the expected answers by hand. [Examples and expected alignments](fixtures/lines-v1/README.md)
-- [ ] [MAP-004] Create a C++20 project with a static comparison library, a CLI and a CTest target. Pin tools and run formatting and tests with MSVC on Windows and GCC on Linux.
+- [x] [MAP-004] Create a C++20 project with a static comparison library, a CLI and a CTest target. Pin tools and run formatting and tests with MSVC on Windows and GCC on Linux. [Build instructions](docs/toolchain.md)
 - [ ] [MAP-025] Build one accessible mock-up of the comparison result. Ask three people which occurrence disappeared and record how they answer.
 - [ ] [MAP-029] Publish the first decision records covering the C++ standard, library boundaries, dependency management and public evidence strategy.
 
@@ -653,7 +653,7 @@ Use ordinary value types for results, RAII for owned resources and read-only vie
 
 ### Native build and test workflow
 
-Commit [CMake presets](https://cmake.org/cmake/help/latest/manual/cmake-presets.7.html) for a headless developer build, a desktop build, a sanitizer build and release packaging. Keep machine-specific paths in ignored user presets. The following is the proposed contributor workflow once MAP-004 lands.
+Commit [CMake presets](https://cmake.org/cmake/help/latest/manual/cmake-presets.7.html) for a headless developer build, a desktop build, a sanitizer build and release packaging. Keep machine-specific paths in ignored user presets. Use the [headless toolchain](docs/toolchain.md) for the following contributor workflow.
 
 ```sh
 cmake --preset core-debug
@@ -661,7 +661,7 @@ cmake --build --preset core-debug
 ctest --preset core-debug --output-on-failure
 ```
 
-The equivalent single command should be `cmake --workflow --preset check-core`. The `core-debug` configuration must work without Qt. Add `desktop-debug` in M3 and run the same contract tests before any Qt-specific checks.
+The equivalent single command is `cmake --workflow --preset check-core`. The `core-debug` configuration must work without Qt. Add `desktop-debug` in M3 and run the same contract tests before any Qt-specific checks.
 
 | Platform | Toolchain | Earliest gate |
 | --- | --- | --- |
@@ -957,7 +957,7 @@ git push -u origin work/map-002-lines-spec
 gh pr create --base main --title "MAP-002 Define Lines v1" --body-file ../review-notes.md
 ```
 
-Use the actual paths for your change and prepare the PR notes before running `gh pr create`. Include `Closes #<issue-number>` using the GitHub number, a summary, verification commands and results, remaining risks and any affected fixtures. Use synthetic data. Run `node .github/roadmap.mjs check` for roadmap edits and the native test preset once MAP-004 supplies it. Do not mark checks as passed if they were unavailable.
+Use the actual paths for your change and prepare the PR notes before running `gh pr create`. Include `Closes #<issue-number>` using the GitHub number, a summary, verification commands and results, remaining risks and any affected fixtures. Use synthetic data. Run `node .github/roadmap.mjs check` for roadmap edits and the native test preset. Do not mark checks as passed if they were unavailable.
 
 - **Review** · Link the PR in the issue and run `review` with the same task and agent inputs. Resolve feedback on the same branch. A claim grants no additional repository permissions.
 - **Handoff** · If work stops, comment with progress, tests, branch, PR and remaining blockers. Use `release` with the same inputs to free your claim. Preserve unfinished work. For a confirmed abandoned claim, a maintainer can remove the assignee, claim line and active state label before running `refresh`.
