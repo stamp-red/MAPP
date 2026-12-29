@@ -384,7 +384,7 @@ Record the reference version, test data, platforms, expected result and observed
 
 ### Agent delivery and review
 
-- [ ] [MAP-164] **M0** · Add regression coverage for issue publication and transitive prerequisites. Include a clean rerun that creates no duplicates.
+- [x] [MAP-164] **M0** · Add regression coverage for issue publication and transitive prerequisites. Include a clean rerun that creates no duplicates. Run the [offline publication tests](tests/roadmap.test.mjs) with `node --test tests/roadmap.test.mjs`.
 - [ ] [MAP-165] **M6** · Bind a separate review record to the base and head under consideration, retain test evidence and expire the record when either revision changes.
 - [ ] [MAP-166] **M6** · Validate issue selection through reviewed merge and cleanup without modifying production projects. Include dry-run instructions for contributors.
 
