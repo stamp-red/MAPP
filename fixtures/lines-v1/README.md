@@ -31,3 +31,17 @@ The default alignment keeps the first copy. The alternative keeps the second. Bo
 - In CROSSING, keeping both values would reverse their order. Each singleton is possible, and neither pair is required.
 - In IDENTICAL, retaining all three positions requires the identity pairing in order. Even the two repeated values have forced matches here.
 - In DUPLICATE, both left lines can match the only right line. They cannot both use it in one alignment. See the [fixture walkthrough](../../docs/guides/quickstart.md#add-a-tiny-example).
+
+## Run the reference
+
+After the [headless build](../../docs/toolchain.md), run `ctest --preset core-debug -R reference` to check the table. To inspect DIFF-01 from the repository root, run `build/core-debug/mapp_reference fixtures/lines-v1/before.txt fixtures/lines-v1/after.txt`.
+
+```text
+[(1,1),(3,2)]|[(2,1),(3,2)]
+forced [(3,2)]
+possible [(1,1),(2,1),(3,2)]
+```
+
+The first line lists every optimum in lexicographic order. Forced pairs form their intersection. Possible pairs form their union, including the forced ones. The remaining possible pairs are optional. Everything outside the union is excluded.
+
+The standalone program tries every increasing list of equal pairs. Use synthetic, already valid UTF-8 files of at most six lines and 4096 bytes each. A missing file or exceeded limit produces an error without an alignment.

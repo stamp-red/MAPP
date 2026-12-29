@@ -25,6 +25,11 @@ target_link_libraries(mapp PRIVATE mapp_compare)
 
 include(CTest)
 if(BUILD_TESTING)
+    # Keep the exhaustive reference independent of all production libraries.
+    add_executable(mapp_reference reference/lines.cpp)
+    add_test(NAME reference COMMAND ${CMAKE_COMMAND}
+        "-DREFERENCE=$<TARGET_FILE:mapp_reference>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference.cmake")
+
     add_executable(test_model tests/model.cpp)
     target_include_directories(test_model PRIVATE apps/cli)
     target_link_libraries(test_model PRIVATE mapp_model)
