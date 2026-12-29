@@ -95,7 +95,7 @@ The milestone summaries, [proxy tasks](#live-intercepting-proxy) and [desktop wo
 **Decision to make** — Can a new contributor reproduce the first result using only public material?
 
 - [x] [MAP-001] Approve the project scope, code license, contribution rules and ownership of the [first release](#first-release-decision).
-- [ ] [MAP-002] Publish a one-page comparison specification with inputs, allowed operations, tie behavior, missing data and output states.
+- [x] [MAP-002] Publish a one-page comparison specification with inputs, allowed operations, tie behavior, missing data and output states. [Lines v1 specification](docs/lines-v1.md)
 - [ ] [MAP-003] Write the delivery example, an empty-file case, a missing-file case and a text pair with no common lines. Record the expected answers by hand.
 - [ ] [MAP-004] Create a C++20 project with a static comparison library, a CLI and a CTest target. Pin tools and run formatting and tests with MSVC on Windows and GCC on Linux.
 - [ ] [MAP-025] Build one accessible mock-up of the comparison result. Ask three people which occurrence disappeared and record how they answer.
@@ -441,8 +441,8 @@ For the first exact profile, a match pairs equal tokens in increasing order on b
 - [ ] [MAP-006] For short sequences enumerate all maximum alignments. Use their intersection and union to check the engine's classifications.
 - [ ] [MAP-008] Explain a forced pair by showing that excluding it lowers the best attainable length. Explain an optional one with an equally good alternative.
 - [ ] [MAP-035] Recompute classifications when tokenization or equality changes. A looser comparison can invalidate previously forced pairs.
-- [ ] [MAP-002] Keep shortest edit paths, distinct common sequences and distinct positional alignments separate in documentation and statistics.
-- [ ] [MAP-002] Reserve the word “forced” for exact results under the displayed model. Never infer historical authorship or origin from alignment alone.
+- [x] [MAP-002] Keep shortest edit paths, distinct common sequences and distinct positional alignments separate in documentation and statistics.
+- [x] [MAP-002] Reserve the word “forced” for exact results under the displayed model. Never infer historical authorship or origin from alignment alone.
 
 ### III. Say precisely what expired
 
