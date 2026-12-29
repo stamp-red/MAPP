@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "profile": "lines-v1",
+  "left": [
+    { "ordinal": 1, "begin": 0, "end": 8, "text": "standard", "ending": "lf" },
+    { "ordinal": 2, "begin": 9, "end": 17, "text": "standard", "ending": "lf" },
+    { "ordinal": 3, "begin": 18, "end": 25, "text": "express", "ending": "lf" }
+  ],
+  "right": [
+    { "ordinal": 1, "begin": 0, "end": 8, "text": "standard", "ending": "lf" },
+    { "ordinal": 2, "begin": 9, "end": 16, "text": "express", "ending": "lf" }
+  ],
+  "completion": "exact",
+  "conclusion": "different",
+  "retained": 2
+}

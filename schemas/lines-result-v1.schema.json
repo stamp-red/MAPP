@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Lines v1 comparison result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "profile", "left", "right", "completion", "conclusion", "retained"],
+  "properties": {
+    "version": { "type": "integer", "const": 1 },
+    "profile": { "const": "lines-v1" },
+    "left": { "$ref": "#/$defs/input" },
+    "right": { "$ref": "#/$defs/input" },
+    "completion": { "enum": ["exact", "incomplete"] },
+    "conclusion": {
+      "description": "Agreement requires both input lengths to equal the retained count.",
+      "enum": ["agree", "different", "unknown"]
+    },
+    "retained": {
+      "description": "Verify the maximum number of ordered pairs of equal line values separately.",
+      "type": ["integer", "null"],
+      "minimum": 0
+    }
+  },
+  "if": { "properties": { "completion": { "const": "exact" } } },
+  "then": {
+    "properties": {
+      "left": { "type": "array" },
+      "right": { "type": "array" },
+      "conclusion": { "enum": ["agree", "different"] },
+      "retained": { "type": "integer" }
+    }
+  },
+  "else": {
+    "properties": {
+      "conclusion": { "const": "unknown" },
+      "retained": { "type": "null" }
+    }
+  },
+  "$defs": {
+    "input": {
+      "description": "Null means missing. An empty array means a present, empty file. The side and consecutive one-based ordinal identify each occurrence.",
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "description": "Check the zero-based UTF-8 byte range [begin,end) and the following terminator against the source. Only a nonempty final line may have no terminator.",
+        "additionalProperties": false,
+        "required": ["ordinal", "begin", "end", "text", "ending"],
+        "properties": {
+          "ordinal": { "type": "integer", "minimum": 1 },
+          "begin": { "type": "integer", "minimum": 0 },
+          "end": { "type": "integer", "minimum": 0 },
+          "text": { "type": "string", "not": { "pattern": "\\n" } },
+          "ending": { "enum": ["lf", "crlf", "none"] }
+        }
+      }
+    }
+  }
+}
