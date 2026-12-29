@@ -15,7 +15,7 @@ add_library(mapp_model STATIC libs/model/src/result.cpp)
 target_include_directories(mapp_model PUBLIC libs/model/include)
 target_compile_features(mapp_model PUBLIC cxx_std_20)
 
-add_library(mapp_compare STATIC libs/compare/src/lines.cpp)
+add_library(mapp_compare STATIC libs/compare/src/lines.cpp libs/compare/src/alignment.cpp)
 target_link_libraries(mapp_compare PUBLIC mapp_model)
 target_include_directories(mapp_compare PUBLIC libs/compare/include)
 target_compile_features(mapp_compare PUBLIC cxx_std_20)
@@ -29,6 +29,13 @@ if(BUILD_TESTING)
     add_executable(mapp_reference reference/lines.cpp)
     add_test(NAME reference COMMAND ${CMAKE_COMMAND}
         "-DREFERENCE=$<TARGET_FILE:mapp_reference>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference.cmake")
+
+    add_executable(test_alignment tests/alignment.cpp)
+    target_link_libraries(test_alignment PRIVATE mapp_compare)
+    add_test(NAME binary_reference COMMAND mapp_reference --binary-corpus binary.txt)
+    set_tests_properties(binary_reference PROPERTIES FIXTURES_SETUP binary_corpus)
+    add_test(NAME alignment COMMAND test_alignment binary.txt)
+    set_tests_properties(alignment PROPERTIES FIXTURES_REQUIRED binary_corpus)
 
     add_executable(test_model tests/model.cpp)
     target_include_directories(test_model PRIVATE apps/cli)

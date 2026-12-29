@@ -109,7 +109,7 @@ Deliver the smallest useful part of MAPP as a CLI. Publish a machine-readable re
 
 - [ ] [MAP-026] Read two UTF-8 files with explicit policies for line endings, final line terminators, empty input and invalid encoding.
 - [x] [MAP-005] Assign each line an occurrence number and preserve its original location in the permitted input. [Result schema and reader rules](docs/lines-v1.md#reading-a-version-1-result)
-- [ ] [MAP-007] Implement the bounded exact C++ comparison engine and check it against the independent enumerator from MAP-006. Keep their algorithms and build targets separate.
+- [x] [MAP-007] Implement the bounded exact C++ comparison engine and check it against the independent enumerator from MAP-006. Keep their algorithms and build targets separate. [Exhaustive check](docs/lines-v1.md#checking-the-exact-engine)
 - [ ] [MAP-008] Show the chosen alignment, required pairs, optional pairs and one alternative where a second optimum exists.
 - [ ] [MAP-009] Put an explicit ceiling on work. Return an incomplete result if an exact decision exceeds the budget. Keep any preview visibly separate.
 - [ ] [MAP-010] Publish a versioned JSON result, stable exit behavior and a terminal view that works without color.
