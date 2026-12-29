@@ -5,6 +5,8 @@
 #include <compare>
 #include <cstddef>
 #include <optional>
+#include <stop_token>
+#include <variant>
 #include <vector>
 
 namespace mapp {
@@ -35,7 +37,20 @@ struct ExactAlignment {
     [[nodiscard]] PairEvidence explain(LinePair pair) const;
 };
 
-// Requires canonical Lines v1 sources. Missing input or an over-budget table
-// returns nullopt. A present result with no groups is an exact zero optimum.
+struct ComparisonLimits {
+    std::size_t max_bytes = 16 * 1024 * 1024; // Per input, including terminators.
+    std::size_t max_lines = 100'000;          // Per input.
+    std::size_t max_cells = 1'048'576;        // Includes the empty prefix and suffix boundaries.
+};
+
+enum class Incomplete { missing_input, byte_limit, line_limit, cell_limit, cancelled };
+using AlignmentResult = std::variant<Incomplete, ExactAlignment>;
+
+// Requires canonical Lines v1 sources. An incomplete result carries no matches.
+[[nodiscard]] AlignmentResult compare_lines(const Source& left, const Source& right,
+                                            ComparisonLimits limits = {},
+                                            std::stop_token stop = {});
+
+// Convenience for callers that only need an exact result under the default limits.
 [[nodiscard]] std::optional<ExactAlignment> align_lines(const Source& left, const Source& right);
 } // namespace mapp

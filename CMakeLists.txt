@@ -42,6 +42,10 @@ if(BUILD_TESTING)
     target_link_libraries(test_explain PRIVATE mapp_compare)
     add_test(NAME explain COMMAND test_explain)
 
+    add_executable(test_limits tests/limits.cpp)
+    target_link_libraries(test_limits PRIVATE mapp_compare)
+    add_test(NAME limits COMMAND test_limits)
+
     add_executable(test_model tests/model.cpp)
     target_include_directories(test_model PRIVATE apps/cli)
     target_link_libraries(test_model PRIVATE mapp_model)

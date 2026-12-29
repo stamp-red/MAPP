@@ -2,6 +2,7 @@
 #include "mapp/lines.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -99,14 +100,50 @@ PairEvidence ExactAlignment::explain(LinePair pair) const {
     return {Match::excluded, std::nullopt, choose()};
 }
 
-std::optional<ExactAlignment> align_lines(const Source& left, const Source& right) {
-    if (!left || !right) {
-        return std::nullopt;
+namespace {
+bool exceeds_bytes(const std::vector<Occurrence>& lines, std::size_t remaining) {
+    for (const auto& line : lines) {
+        const std::size_t ending = line.ending == Ending::none ? 0
+                                   : line.ending == Ending::lf ? 1
+                                                               : 2;
+        if (line.text.size() > remaining || ending > remaining - line.text.size()) {
+            return true;
+        }
+        remaining -= line.text.size() + ending;
     }
-    constexpr std::size_t max_cells = 1'048'576;
+    return false;
+}
+
+constexpr bool fits_table(std::size_t m, std::size_t n, std::size_t limit) {
+    // Both additions must be safe before division checks the product.
+    return m < limit && n < limit && m + 1 <= limit / (n + 1);
+}
+constexpr auto largest = std::numeric_limits<std::size_t>::max();
+static_assert(!fits_table(largest, 0, largest) && !fits_table(0, largest, largest));
+static_assert(!fits_table(largest / 2, 1, largest) && fits_table(largest / 2 - 1, 1, largest));
+} // namespace
+
+AlignmentResult compare_lines(const Source& left, const Source& right, ComparisonLimits limits,
+                              std::stop_token stop) {
+    if (stop.stop_requested()) {
+        return Incomplete::cancelled;
+    }
+    if (!left || !right) {
+        return Incomplete::missing_input;
+    }
     const auto m = left->size(), n = right->size();
-    if (m >= max_cells || n >= max_cells || m + 1 > max_cells / (n + 1)) {
-        return std::nullopt;
+    if (m > limits.max_lines || n > limits.max_lines) {
+        return Incomplete::line_limit;
+    }
+    if (exceeds_bytes(*left, limits.max_bytes) || exceeds_bytes(*right, limits.max_bytes)) {
+        return Incomplete::byte_limit;
+    }
+    const auto capacity = std::vector<std::size_t>().max_size();
+    if (!fits_table(m, n, std::min(capacity, limits.max_cells))) {
+        return Incomplete::cell_limit;
+    }
+    if (stop.stop_requested()) {
+        return Incomplete::cancelled;
     }
 
     // suffix[i,j] is the optimum after skipping i left and j right lines.
@@ -116,7 +153,13 @@ std::optional<ExactAlignment> align_lines(const Source& left, const Source& righ
         return equal_lines((*left)[i].text, (*right)[j].text);
     };
     for (auto i = m; i-- > 0;) {
+        if (stop.stop_requested()) {
+            return Incomplete::cancelled;
+        }
         for (auto j = n; j-- > 0;) {
+            if (j % 256 == 0 && stop.stop_requested()) {
+                return Incomplete::cancelled;
+            }
             const auto p = i * width + j;
             suffix[p] = equal(i, j) ? 1 + suffix[p + width + 1]
                                     : std::max(suffix[p + width], suffix[p + 1]);
@@ -127,8 +170,14 @@ std::optional<ExactAlignment> align_lines(const Source& left, const Source& righ
     result.choices.resize(suffix[0]);
     std::vector<std::size_t> prefix(width);
     for (std::size_t i = 0; i < m; ++i) {
+        if (stop.stop_requested()) {
+            return Incomplete::cancelled;
+        }
         std::size_t diagonal = 0;
         for (std::size_t j = 0; j < n; ++j) {
+            if (j % 256 == 0 && stop.stop_requested()) {
+                return Incomplete::cancelled;
+            }
             const auto above = prefix[j + 1];
             if (equal(i, j)) {
                 // A match is possible iff optimal prefixes and suffixes joined
@@ -143,6 +192,17 @@ std::optional<ExactAlignment> align_lines(const Source& left, const Source& righ
             diagonal = above;
         }
     }
+    if (stop.stop_requested()) {
+        return Incomplete::cancelled;
+    }
     return result;
+}
+
+std::optional<ExactAlignment> align_lines(const Source& left, const Source& right) {
+    auto result = compare_lines(left, right);
+    if (auto* exact = std::get_if<ExactAlignment>(&result)) {
+        return std::move(*exact);
+    }
+    return std::nullopt;
 }
 } // namespace mapp
