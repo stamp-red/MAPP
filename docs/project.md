@@ -8,4 +8,6 @@ Use `latest()` to find the newest revision and `load(revision)` to read a detach
 
 The database and SQLite journal rely on host file permissions. They contain approved content in clear text. This format is for local projects. It provides neither a private export mechanism nor protection from external edits.
 
+Use ordinary filenames. The special name `:memory:` and SQLite `file:` URIs are refused because they can select temporary storage.
+
 Run `ctest --preset core-debug -R '^project$' -V` to exercise rollback after a conflicting ordinal, cancellation, policy changes, embedded NULs, index reconstruction and project separation.

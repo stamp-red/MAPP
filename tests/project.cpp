@@ -24,6 +24,8 @@ template <class F> void rejected(F operation) {
 
 int main() {
     namespace fs = std::filesystem;
+    rejected([] { Project memory(":memory:"); });
+    rejected([] { Project uri("file::memory:"); });
     const auto dir = fs::path(
         "storage-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     check(fs::create_directory(dir));

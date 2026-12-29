@@ -143,7 +143,9 @@ struct Project::Storage {
 
 Project::Project(const std::filesystem::path& file) : storage(std::make_unique<Storage>()) {
     const auto name = file.u8string();
-    require(!name.empty() && name.find(u8'\0') == name.npos);
+    // Only ordinary local filenames. SQLite special names and URIs can select transient storage.
+    require(!name.empty() && name != u8":memory:" && !name.starts_with(u8"file:") &&
+            name.find(u8'\0') == name.npos);
     auto& db = storage->db;
     require(sqlite3_open_v2(reinterpret_cast<const char*>(name.c_str()), &db,
                             SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) == SQLITE_OK);
