@@ -8,6 +8,20 @@ Split at LF or CRLF, consuming the longest terminator. Each terminator ends one 
 
 Identify an occurrence by the input side and its one-based ordinal. Keep its original zero-based byte range `[begin,end)` excluding the terminator and separately record LF, CRLF or none. These details explain source differences even when the profile considers the lines equal.
 
+## Reading a version 1 result
+
+The [JSON schema](../schemas/lines-result-v1.schema.json) and [C++ model](../libs/model/include/mapp/result.hpp) describe one permitted file pair. The [DIFF-01 example](../fixtures/lines-v1/result-v1.json) contains invented source text. Only include content approved for the recipient.
+
+1. Require `version` 1 and `profile` `lines-v1`. Reject other versions before interpreting the fields. The schema version and profile can evolve separately.
+2. Read `left` and `right` independently. Missing input is `null`. A zero-byte file is `[]`. A file containing just LF has one occurrence with empty text, range `[0,0)` and ending `lf`.
+3. Use the containing side and the one-based `ordinal` as the ID within this result. Require consecutive ordinals starting at 1. Encode decoded `text` as UTF-8. Starting at byte 0, check that `begin` is the current position and that `end` follows exactly the content bytes. Append LF for `lf`, CRLF for `crlf` or nothing for `none`. Advance past the terminator before checking the next range.
+4. Require the longest terminator. Text cannot include LF or end in CR immediately before an `lf` ending. Only a nonempty last occurrence can use `none`. Reject inconsistent layouts. If original input is available, check the reconstructed bytes against it.
+5. For `exact` completion both sides must be present. The `retained` count is the optimum defined below and cannot exceed either length. Use `agree` only when both lengths equal the optimum, otherwise use `different`. For `incomplete`, use `unknown` and a null count. This single-pair schema makes no claim about other comparisons.
+
+Schema validation checks the field shapes. The reader still needs to check source consistency and comparison evidence. For validated UTF-8 input, `mapp::locate_lines` creates owned occurrences and `mapp::restore_lines` checks the layout while reassembling the bytes. UTF-8 validation belongs to [MAP-026](https://github.com/stamp-red/MAPP/issues/10). CLI output belongs to [MAP-010](https://github.com/stamp-red/MAPP/issues/12).
+
+The [CLI coordinate helper](../apps/cli/coordinates.hpp) counts Unicode scalar values from column 1, with an exclusive end. The two scalars `e` and U+0301 occupy three UTF-8 bytes and span columns `[1,3)` even if rendered as one glyph. Terminal cell widths depend on the renderer.
+
 ## Which occurrences match?
 
 Pair equal values in strictly increasing order on **both** sides. A match retains one line at no cost. Inserting or deleting one occurrence costs one. A replacement consists of one deletion and one insertion, in either order. There is no separate replacement operation. An optimal alignment retains the largest number of pairs. For lengths `m` and `n` and optimum `k`, the minimum edit cost is `m + n − 2k`.

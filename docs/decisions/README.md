@@ -12,13 +12,13 @@ Keep the supported compiler versions and formatting baseline in the [toolchain g
 
 ## 002 · Values and library ownership
 
-**Implemented** for `mapp_compare` and `mapp`. **Proposed** for the remaining targets.
+**Implemented** for `mapp_model`, `mapp_compare` and `mapp`. **Proposed** for the remaining targets.
 
 | Boundary | Owns | Evidence for review |
 | --- | --- | --- |
 | [Comparison](../../libs/compare/include/mapp/lines.hpp) | Equality of input line values and, later, exact alignment | The same input bytes and profile yield the same result without a filesystem or event loop. |
 | [CLI](../../apps/cli/main.cpp) | Command parsing, terminal rendering and process exit | Check output and error status independently of presentation in the desktop app. |
-| Model | Input identity, source spans and versioned results in standard C++ values | Round-trip a repeated line and an empty input without losing their meaning. |
+| [Model](../../libs/model/include/mapp/result.hpp) | Input identity, source spans and versioned results in standard C++ values | Round-trip a repeated line and an empty input without losing their meaning. |
 | Project storage | Durable data, migrations and the lifetime of project work | Closing a project leaves no pending update that can change another project. |
 | Desktop | Widgets, view state and conversion from source positions to display coordinates | Compare canonical outputs with the CLI and check keyboard access on every platform. |
 
