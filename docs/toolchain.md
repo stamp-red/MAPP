@@ -10,6 +10,6 @@ Run `build/core-debug/mapp profile describe lines-v1` to see the profile. [Compa
 
 On Linux with Clang, its compiler-rt sanitizer runtimes, CMake and Ninja, run `cmake --workflow --preset check-sanitizers`. The pull request job **Clang ASan and UBSan** uses the same command on Ubuntu 24.04 and logs the architecture and Clang version. The default `check-core` build stays independent.
 
-The debug build in `build/core-sanitizers/` instruments the libraries, CLI, reference and test programs. AddressSanitizer and UndefinedBehaviorSanitizer stop on errors. To repeat the parser and cancellation cases after building, run `ctest --preset core-sanitizers -R '^(input|limits)$' -V`.
+The debug build in `build/core-sanitizers/` instruments the libraries, CLI, reference and test programs. AddressSanitizer and UndefinedBehaviorSanitizer abort on errors so a finding cannot pass as an expected error exit. To repeat the parser and cancellation cases after building, run `ctest --preset core-sanitizers -R '^(input|limits)$' -V`.
 
 The workflow runs the full headless CTest suite without a name filter. The `input` test reads binary fixtures and the `limits` test cancels a comparison after an earlier success. Project close and migration tests do not exist yet. Register them with `add_test` in the headless build when those features land so both presets run them.

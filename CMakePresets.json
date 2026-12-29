@@ -52,8 +52,8 @@
       "inherits": "core-debug",
       "configurePreset": "core-sanitizers",
       "environment": {
-        "ASAN_OPTIONS": "halt_on_error=1:detect_leaks=1",
-        "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
+        "ASAN_OPTIONS": "halt_on_error=1:abort_on_error=1:detect_leaks=1",
+        "UBSAN_OPTIONS": "halt_on_error=1:abort_on_error=1:print_stacktrace=1"
       }
     }
   ],
