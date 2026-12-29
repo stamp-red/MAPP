@@ -121,7 +121,7 @@ Deliver the smallest useful part of MAPP as a CLI. Publish a machine-readable re
 
 Use a documented subset of [HTTP Archive (HAR)](https://webperfwg.org/specs/HAR/Overview.html) as the first interchange format. Publish an example from a fictional application. [Chrome documents a sanitized HAR export](https://developer.chrome.com/docs/devtools/network/reference/) that omits certain sensitive headers. MAPP must still review every field it retains.
 
-- [ ] [MAP-012] Publish a field matrix covering retained, transformed, omitted, unavailable and unsupported values. Begin with method, approved route label, status, duration, media type and explicitly approved text.
+- [x] [MAP-012] Publish a field matrix covering retained, transformed, omitted, unavailable and unsupported values. Begin with method, approved route label, status, duration, media type and explicitly approved text. [Field matrix and checkout example](docs/har-v1.md)
 - [ ] [MAP-014] Stream entries through input limits and a privacy policy before storage or indexing. Keep original files unchanged.
 - [ ] [MAP-031] Preserve source order and occurrence identity. Let timestamp sorting change only the view.
 - [ ] [MAP-032] Distinguish an empty response, an absent body, a removed body, an unsupported encoding and a truncated body.
