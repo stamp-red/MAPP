@@ -107,7 +107,7 @@ The milestone summaries, [proxy tasks](#live-intercepting-proxy) and [desktop wo
 
 Deliver the smallest useful part of MAPP as a CLI. Publish a machine-readable result beside a readable terminal view.
 
-- [ ] [MAP-026] Read two UTF-8 files with explicit policies for line endings, final line terminators, empty input and invalid encoding.
+- [x] [MAP-026] Read two UTF-8 files with explicit policies for line endings, final line terminators, empty input and invalid encoding. [Input rules](docs/lines-v1.md#from-bytes-to-lines)
 - [x] [MAP-005] Assign each line an occurrence number and preserve its original location in the permitted input. [Result schema and reader rules](docs/lines-v1.md#reading-a-version-1-result)
 - [x] [MAP-007] Implement the bounded exact C++ comparison engine and check it against the independent enumerator from MAP-006. Keep their algorithms and build targets separate. [Exhaustive check](docs/lines-v1.md#checking-the-exact-engine)
 - [x] [MAP-008] Show the chosen alignment, required pairs, optional pairs and one alternative where a second optimum exists. [Explanation walkthrough](docs/lines-v1.md#explaining-a-match)
