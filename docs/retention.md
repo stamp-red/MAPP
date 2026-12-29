@@ -12,6 +12,18 @@ Use [`mapp::History`](../libs/history/include/mapp/history.hpp) with records app
 
 Run `ctest --preset core-debug -R '^history$' -V` to replay every reference prefix at every split, including empty chunks. The 5,664 generated streams give 15 split positions each across their prefixes, and RET-01 adds 10, for **84,970 checks**.
 
+## Accounting for a frozen history
+
+Use `freeze_bounded(snapshot, capacity)` for a limit measured in rows. Every row costs one unit. A zero capacity rejects all arrivals as oversize. The frozen result carries the original exclusions, a count of evictions and only surviving rows and index entries. It can be saved as a new project revision. Earlier revisions remain unchanged.
+
+`account(snapshot, predicate)` reports one view. The total equals invalid, oversize, excluded and admitted combined. Admitted equals evicted plus retained. Retained equals hidden plus visible. Filters are transient. Reapply the same predicate after reopening to reproduce a view, or omit it to clear the filter.
+
+Run `ctest --preset core-debug -R '^accounting$' -V` for the [100-entry example](../fixtures/har-v1/README.md#accounting). With a capacity of 75 and status 201 selected, the view reads
+
+```text
+total 100 | invalid 4 | oversize 0 | excluded 6 | admitted 90 | evicted 15 | retained 75 | hidden 55 | visible 20
+```
+
 ## Reading the reference file
 
 Each line has seven space-separated integers followed by the surviving one-based ordinals, oldest first. The fields give the stream number, budget, prefix length, incoming charge, incoming tag (0 or 1), visible count and survivor count. Prefix zero starts a new stream. Its charge and tag are placeholders.

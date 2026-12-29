@@ -112,7 +112,12 @@ void migrate(sqlite3* db) {
             PRAGMA user_version=1;
         )sql");
     } else {
-        require(version == 1 && scalar(db, "PRAGMA application_id") == 0x4D415050);
+        require((version == 1 || version == 2) &&
+                scalar(db, "PRAGMA application_id") == 0x4D415050);
+    }
+    if (version < 2) {
+        execute(db, "ALTER TABLE revision ADD COLUMN evicted INTEGER NOT NULL DEFAULT 0;"
+                    "PRAGMA user_version=2;");
     }
     tx.commit();
 }
@@ -172,8 +177,10 @@ std::optional<Revision> Project::save(const har::Snapshot& snapshot, std::stop_t
     auto db = storage->db;
     Transaction tx(db);
     require(!snapshot.policy.empty());
-    Statement revision(db, "INSERT INTO revision(policy) VALUES(?)");
+    require(std::in_range<std::int64_t>(snapshot.evicted));
+    Statement revision(db, "INSERT INTO revision(policy,evicted) VALUES(?,?)");
     revision.text(1, snapshot.policy);
+    revision.number(2, static_cast<std::int64_t>(snapshot.evicted));
     revision.write();
     Revision key{id(), sqlite3_last_insert_rowid(db)};
     Statement entry(db, "INSERT INTO entry VALUES(?,?,?,?,?,?,?,?,?,?)");
@@ -217,11 +224,13 @@ std::optional<Revision> Project::save(const har::Snapshot& snapshot, std::stop_t
 har::Snapshot Project::load(const Revision& revision) const {
     require(revision.project == id());
     auto db = storage->db;
-    Statement policy(db, "SELECT policy FROM revision WHERE id=?");
+    Statement policy(db, "SELECT policy,evicted FROM revision WHERE id=?");
     policy.number(1, revision.number);
     require(policy.next());
     har::Snapshot result;
     result.policy = policy.string(0);
+    require(std::in_range<std::size_t>(policy.integer(1)));
+    result.evicted = static_cast<std::size_t>(policy.integer(1));
     require(!result.policy.empty());
     Statement rows(db, "SELECT ordinal,reason,method,route,status,duration,media,body,content "
                        "FROM entry WHERE rev=? ORDER BY ordinal");

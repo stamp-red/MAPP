@@ -50,6 +50,7 @@ struct Snapshot {
     std::vector<Record> rows;
     std::map<std::string, std::vector<std::size_t>> route_ordinals;
     std::vector<Rejection> skipped;
+    std::size_t evicted = 0; // Earlier admissions removed before freezing a bounded history.
 };
 
 enum class ArchiveError { malformed, unsupported_version, limit, read_failure };
