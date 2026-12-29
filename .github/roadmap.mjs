@@ -76,10 +76,17 @@ function visit(t) {
     assert(tasks.has(dep), 'Unknown prerequisite ' + dep)
     visit(tasks.get(dep))
   }
+  t.ancestors = new Set(t.deps.flatMap(dep => [dep, ...tasks.get(dep).ancestors]))
   visiting.delete(t)
   ordered.push(t)
 }
 for (const task of tasks.values()) visit(task)
+const release = tasks.get('MAP-090')
+for (const task of ordered) {
+  if (task === release) continue
+  assert.equal(release.ancestors.has(task.key), task.stage !== 'Future',
+    'Check 1.0 release prerequisites for ' + task.key)
+}
 console.log(ordered.length + ' unique tasks, ' + boxes + ' checkboxes, acyclic prerequisites.')
 if (published.size !== tasks.size) {
   console.warn('Add links after publishing:', [...tasks.keys()].filter(k => !published.has(k)))
@@ -102,19 +109,23 @@ const parents = new Map()
 const completed = key => issues.get(key)?.state === 'closed' && issues.get(key)?.state_reason === 'completed'
 function availability(t) {
   if (t.stage === 'Future') return 'later'
-  if (!t.deps.every(completed)) return 'blocked'
+  if (![...t.ancestors].every(completed)) return 'blocked'
   return t.kind === 'decision' ? 'maintainer' : 'ready'
 }
 
-function description(t) {
+function prerequisiteLine(t) {
   const references = t.deps.map(key => '[' + key + '](' + issues.get(key).html_url + ')')
+  return '**Prerequisites** · ' + (references.join(' · ') || 'None')
+}
+
+function description(t) {
   const doc = base + '/blob/' + env.GITHUB_SHA + '/ROADMAP.md'
   return [
     '<!-- roadmap:' + t.key + ' -->',
     '## Scope',
     t.scope.map(s => '- ' + s.text + ' [Roadmap](' + doc + '#L' + s.line + ')').join('\n'),
     '## Acceptance test', t.acceptance,
-    '**Prerequisites** · ' + (references.join(' · ') || 'None'),
+    prerequisiteLine(t),
     '## Delivery',
     t.stage === 'Future' ? 'Deferred until maintainers promote this proposal.' :
       t.kind === 'decision' ? 'Requires a maintainer decision. Record approval and supporting evidence before closing.' :
@@ -234,6 +245,19 @@ async function publish() {
     console.log(task.key, issue.html_url)
   }
   await publishParents(milestones)
+  // Only maintain the generated prerequisite line. Preserve edits and claim records.
+  const section = /^\*\*Prerequisites\*\* · (?:None|\[MAP-\d{3}\]\(https:\/\/github\.com\/stamp-red\/MAPP\/issues\/\d+\)(?: · \[MAP-\d{3}\]\(https:\/\/github\.com\/stamp-red\/MAPP\/issues\/\d+\))*)$/m
+  for (const task of ordered) {
+    const issue = issues.get(task.key)
+    const line = prerequisiteLine(task)
+    if (issue.state !== 'open' || issue.body.match(section)?.[0] === line) continue
+    const live = await api('issues/' + issue.number)
+    if (live.state !== 'open' || live.user.login !== bot || live.assignees.length ||
+        !live.body?.includes('<!-- roadmap:' + task.key + ' -->') || live.body.includes('**Claim**') ||
+        !section.test(live.body)) continue
+    const body = live.body.replace(section, line)
+    if (body !== live.body) issues.set(task.key, await api('issues/' + issue.number, 'PATCH', {body}))
+  }
 }
 
 const stateNames = issue => issue.labels.map(l => l.name).filter(s => s.startsWith('state:'))
@@ -270,6 +294,7 @@ async function work() {
   assert.equal(issue.state, 'open')
   const ownership = '\n\n**Claim** · ' + actor + ' / ' + agent
   if (op === 'claim') {
+    assert.equal(published.get(key), issue.number, 'Wait for the issue link in ROADMAP.md')
     assert.equal(availability(task), 'ready')
     assert.deepEqual(stateNames(issue), ['state:ready'])
     assert(!issue.assignees.length && !issue.body.includes('**Claim**'), 'Already claimed')

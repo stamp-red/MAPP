@@ -31,10 +31,10 @@ export function catalog(tsv, markdown) {
     const key = 'MAP-' + id
     const deps = requires === '-' ? [] : requires.split(',').map(d => 'MAP-' + d)
     const priority = stage === 'Future' ? 'P3' : stage === 'M2' ? 'P1' : ['M0', 'M1'].includes(stage) ? 'P0' : 'P2'
-    assert(/^\d{3}$/.test(id) && title && acceptance && links.has(key), 'Check catalog links for ' + key)
+    assert(/^\d{3}$/.test(id) && title && acceptance, 'Check catalog row for ' + key)
     const scope = markdown.split(/\r?\n/).filter(l => l.includes('[' + key + '] ') && !l.startsWith('| [' + key + '] |'))
     return { key, stage, kind, area, priority, title, acceptance, scope, number: links.get(key), deps }
-  })
+  }).filter(task => task.number) // New tasks stay unavailable until their GitHub links land.
 }
 
 function validIssue(i, t) {
@@ -47,11 +47,22 @@ function validIssue(i, t) {
 export function prerequisites(task, tasks, issues) {
   const byKey = new Map(tasks.map(t => [t.key, t]))
   const byNumber = new Map(issues.map(i => [i.number, i]))
-  return task.deps.every(key => {
-    const d = byNumber.get(byKey.get(key)?.number)
-    return d?.state === 'closed' && d.state_reason === 'completed' && !d.pull_request &&
-      d.user.login === 'github-actions[bot]' && d.body?.includes(marker(key))
-  })
+  const resolved = new Set()
+  const visiting = new Set()
+  function completed(key) {
+    if (resolved.has(key)) return true
+    const dependency = byKey.get(key)
+    if (!dependency || visiting.has(key)) return false
+    const d = byNumber.get(dependency.number)
+    if (!d || d.state !== 'closed' || d.state_reason !== 'completed' || d.pull_request ||
+        d.user.login !== 'github-actions[bot]' || !d.body?.includes(marker(key))) return false
+    visiting.add(key)
+    if (!dependency.deps.every(completed)) return false
+    visiting.delete(key)
+    resolved.add(key)
+    return true
+  }
+  return task.deps.every(completed)
 }
 
 export function eligible(tasks, issues) {
