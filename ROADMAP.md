@@ -1,6 +1,6 @@
 # MAPP Roadmap
 
-**Build an open-source alternative to Burp Suite for developers who need to understand HTTP behavior, compare evidence across releases, and share their conclusions safely.**
+**Build an open-source alternative to Burp Suite it should offer every tool and setting burp suite has too for developers who need to understand HTTP behavior, compare evidence across releases, and share their conclusions safely.**
 
 MAPP should make one question unusually easy to answer. **What changed, and how do we know?** A developer should be able to open two saved records, find the difference that matters, see where the comparison is ambiguous, and hand a teammate a small file that reproduces the conclusion offline.
 
