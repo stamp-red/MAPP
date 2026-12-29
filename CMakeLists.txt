@@ -26,6 +26,8 @@ target_link_libraries(mapp PRIVATE mapp_compare)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_test(NAME har_policy COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/har-policy.cmake")
+
     # Keep the exhaustive reference independent of all production libraries.
     add_executable(mapp_reference reference/lines.cpp)
     add_test(NAME reference COMMAND ${CMAKE_COMMAND}

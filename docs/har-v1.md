@@ -1,0 +1,63 @@
+# Saved archives · review-v1
+
+This is the field policy for a local, offline subset of HAR 1.2. The [historical HAR draft](https://webperfwg.org/specs/HAR/Overview.html) supplies the field names. This policy defines MAPP's own acceptance rules. It does not claim general HAR compatibility. The [checkout archive](../fixtures/har-v1/checkout.har) is entirely fictional.
+
+## Before retaining a row
+
+Read UTF-8 JSON with one `log` object, version `1.2` and an `entries` array. Use the original one-based array position as the source ordinal, including rejected and excluded positions. Process in source order. Never open a URL or modify the source. Stop on malformed JSON or an unsupported archive version. Refuse ambiguous duplicate object keys.
+
+1. Reject an invalid entry before applying the selection policy. Require request and response objects, a method token, an integer status from 100 through 599 and a finite nonnegative duration in milliseconds. Reject invalid types for selected fields. Other HAR fields are optional for this subset.
+2. Exclude an otherwise valid row unless the local review for this exact input approves its ordinal, route label and method. The method vocabulary is GET, HEAD and POST. An unsupported method is excluded. No archive member grants permission. Never derive a label by copying a URL or a path segment.
+3. Build a new record from the allowlist below. Approve body text separately for each ordinal. Revoke prior approvals when the source changes. The default is no approval. Approval to retain a value locally does not authorize export.
+
+Apply the same exclusions to storage, indexes, caches, previews and diagnostics. Diagnostics may count reasons and identify source ordinals. Never include a rejected value, unknown key name, source path or raw JSON fragment. Treat approved text as inert data. No automatic uploads.
+
+## Field matrix
+
+`entry` abbreviates one member of `log.entries`. A container decision applies to all descendants unless a more specific row overrides it. The table covers the [example](../fixtures/har-v1/checkout.har) and the remaining standard fields. Unlisted fields are unsupported at every depth. Unsupported values never enter the saved record.
+
+| Source | Decision | Saved representation or reason |
+| --- | --- | --- |
+| `log`, `log.version`, `log.entries` | Transform | Validate the envelope. Record the policy version and source ordinals. |
+| `log.creator`, `log.browser`, `log.pages`, `log.comment` | Omit | Drop software names and versions, page groups, titles, page timings and comments. |
+| `entry.request`, `entry.response`, `entry.response.content` | Transform | Traverse these containers only for the selected fields below. |
+| `entry.request.method` | Retain | Keep the approved uppercase token unchanged. |
+| `entry.request.url` | Omit | Keep only the independently assigned local route label. Discard all address components. |
+| `entry.response.status` | Retain | Keep the integer status. |
+| `entry.time` | Retain | Keep elapsed milliseconds. Zero is observed. |
+| `entry.response.content.mimeType` | Transform | Take the part before the first semicolon, trim ASCII spaces and tabs and lowercase ASCII. Keep only text/plain or application/json. Other types are unsupported. Absence means unavailable. |
+| `entry.response.content.text` | Conditional | Use the body rules below. Store only explicitly approved, supported, complete text. |
+| `entry.response.content.encoding` | Unsupported | Any explicit encoding, including base64, prevents text retention. Do not decode. |
+| `entry.response.content.size`, `entry.response.content.compression` | Omit | Size metadata cannot prove that the text is present or complete. |
+| `entry.startedDateTime` | Omit | Absolute times require separate approval in a future timing profile. |
+| `entry.pageref`, `entry.serverIPAddress`, `entry.connection`, `entry.cache`, `entry.timings` | Omit | Drop page and connection links, addresses, cache data and individual timing phases. |
+| `entry.request.httpVersion`, `entry.response.httpVersion`, `entry.response.statusText`, `entry.response.redirectURL` | Omit | No protocol labels, reason phrases or redirect targets. |
+| `entry.request.headers`, `entry.response.headers`, `entry.request.cookies`, `entry.response.cookies` | Omit | Drop every name, value and attribute, including repeated values. |
+| `entry.request.queryString`, `entry.request.postData` | Omit | Drop names, values, text, file names, formats and parameter metadata. |
+| `entry.request.headersSize`, `entry.request.bodySize`, `entry.response.headersSize`, `entry.response.bodySize` | Omit | No request or response byte totals. |
+| `entry.comment` and every nested `comment` | Omit | Free text may identify the source. |
+| `entry._note` and all unrecognized extensions | Unsupported | Drop the entire subtree. Never treat vendor fields as approval. |
+
+## Body decisions in order
+
+1. If the review records a prior redaction, mark the body **removed**. Never infer removal from placeholder spelling.
+2. If content or text is absent, mark the body **unavailable**.
+3. If the review withholds body permission, mark the body **removed**.
+4. An approved but explicitly encoded body or one without a supported media type is **unsupported**.
+5. If the review flags truncation, record **truncated** without keeping a prefix.
+6. Otherwise retain the decoded JSON string exactly as UTF-8. An approved empty string is **present and empty**.
+
+Only present text participates in a required body comparison. Any other state leaves that comparison incomplete, even when both sides have the same reason.
+
+## Hand-checked example
+
+For this exact fixture the local reviewer approves all four rows with the label `delivery-options`, and body text on rows 1, 3 and 4 only. Each retained row has method GET, status 200, duration 12 ms and media type text/plain. The source ordinals distinguish otherwise identical metadata.
+
+| Ordinal | Body state | What remains |
+| --- | --- | --- |
+| 1 | Present | The seven letters of `express` and a final LF. The extra vendor note is unsupported. |
+| 2 | Removed | The field exists, but is redacted by policy. No text or replacement string survives. |
+| 3 | Unavailable | No text was supplied. The size of eight is irrelevant. |
+| 4 | Unsupported | An encoding was supplied. No encoded or decoded bytes survive. |
+
+Run `ctest --preset core-debug -R har_policy` after the [headless build](toolchain.md). This checks matrix coverage and the four source cases. Import and storage behavior have separate acceptance tests in [MAP-014](https://github.com/stamp-red/MAPP/issues/20).
