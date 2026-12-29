@@ -70,6 +70,7 @@ for (const task of tasks.values()) visit(task)
 console.log(ordered.length + ' unique tasks, ' + boxes + ' checkboxes, acyclic prerequisites.')
 
 const labels = new Map([['roadmap', ['222222', 'Tracked in the MAPP roadmap']]])
+labels.set('kind:tracking', ['344259', 'Milestone parent. Claim a sub-issue instead.'])
 for (const [name, def] of Object.entries(status)) labels.set('state:' + name, def)
 for (const task of ordered) {
   const {area, kind, priority} = task
@@ -81,6 +82,7 @@ for (const task of ordered) {
 }
 
 const issues = new Map()
+const parents = new Map()
 const completed = key => issues.get(key)?.state === 'closed' && issues.get(key)?.state_reason === 'completed'
 function availability(t) {
   if (t.stage === 'Future') return 'later'
@@ -139,10 +141,57 @@ async function list(path) {
 const bot = 'github-actions[bot]'
 for (const issue of await list('issues?state=all&sort=created&direction=asc')) {
   if (issue.pull_request || issue.user.login !== bot) continue
+  const stage = issue.body?.match(/<!-- roadmap-parent:(M\d+|Future) -->/)?.[1]
+  if (stage) {
+    assert(!parents.has(stage), 'Duplicate parent ' + stage)
+    parents.set(stage, issue)
+    continue
+  }
   const key = issue.body?.match(/<!-- roadmap:(MAP-\d{3}) -->/)?.[1]
   if (!tasks.has(key)) continue
   assert(!issues.has(key), 'Duplicate task ' + key)
   issues.set(key, issue)
+}
+
+// Attach by GitHub database ID, never by display number. Keep any unrelated parent intact.
+async function publishParents(milestones) {
+  const roadmap = lines('ROADMAP.md')
+  const demonstrations = roadmap.filter(line => line.startsWith('**Exit demonstration**'))
+  for (const stage of Object.keys(stages)) {
+    const children = [...tasks.values()].filter(t => t.stage === stage)
+    if (!children.length) continue
+    const milestone = children[0].milestone
+    let parent = parents.get(stage)
+    if (!parent) {
+      const gate = stage === 'Future'
+        ? 'Promote a proposal only after maintainers review the conditions in the roadmap.'
+        : demonstrations[Number(stage.slice(1))]
+      assert(gate, 'Missing release gate for ' + stage)
+      const section = stage === 'Future' ? 'after-10' : 'release-plan'
+      const body = [
+        '<!-- roadmap-parent:' + stage + ' -->',
+        '**Tracking issue** · Claim individual sub-issues. Keep this parent unassigned.',
+        gate,
+        'Use the native sub-issue progress indicator to follow delivery. Review the evidence for all required tasks before closing this parent.',
+        '[Roadmap](' + base + '/blob/main/ROADMAP.md#' + section + ') · [Agent workflow](' + base + '/blob/main/ROADMAP.md#working-on-github)'
+      ].join('\n\n')
+      parent = await api('issues', 'POST', {
+        title: '[Tracking] ' + milestone, body,
+        labels: ['roadmap', 'kind:tracking'], milestone: milestones.get(milestone)
+      })
+      assert.equal(parent.user.login, bot)
+      parents.set(stage, parent)
+    }
+    const endpoint = 'issues/' + parent.number + '/sub_issues'
+    const attached = new Set((await list(endpoint)).map(row => row.id))
+    for (const child of children) {
+      const issue = issues.get(child.key)
+      if (!attached.has(issue.id)) {
+        await api(endpoint, 'POST', {sub_issue_id: issue.id, replace_parent: false})
+      }
+    }
+    console.log(stage, parent.html_url, children.length, 'tasks')
+  }
 }
 
 async function publish() {
@@ -163,6 +212,7 @@ async function publish() {
     issues.set(task.key, issue)
     console.log(task.key, issue.html_url)
   }
+  await publishParents(milestones)
 }
 
 const stateNames = issue => issue.labels.map(l => l.name).filter(s => s.startsWith('state:'))

@@ -698,6 +698,8 @@ Review the roadmap after each milestone. Link completed items to the pull reques
 
 [All roadmap issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Aroadmap) · [Ready for an agent](https://github.com/stamp-red/MAPP/issues?q=is%3Aopen+label%3Astate%3Aready+no%3Aassignee) · [Waiting for a maintainer](https://github.com/stamp-red/MAPP/issues?q=is%3Aopen+label%3Astate%3Amaintainer) · [Milestones](https://github.com/stamp-red/MAPP/milestones) · [Task workflow](https://github.com/stamp-red/MAPP/actions/workflows/roadmap.yml)
 
+The [10 tracking issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Akind%3Atracking) group 100 native sub-issues. The first 90 cover M0 through 1.0 and the last 10 cover future proposals. Keep parents unassigned. Claim individual sub-issues and use the parent's progress indicator to review the milestone.
+
 Each **MAP** link identifies one unit of work. Several checkboxes can belong to the same issue. The MAP key is stable even if the GitHub issue number differs. GitHub tracks current ownership and progress. Check a roadmap box in the pull request that delivers its evidence. Keep the key in place.
 
 ### Claim one task
@@ -738,7 +740,9 @@ Replace the angle-bracket placeholders with actual file paths. Include `Closes #
 
 The [task catalog](.github/roadmap.tsv) supplies area, kind, prerequisites and acceptance tests. The roadmap supplies the scope. Priority P0 covers the foundation and CLI, P1 covers history, P2 covers the later releases and P3 covers proposals after 1.0. Milestones organize the release sequence. Tasks can proceed in parallel when their prerequisites allow it.
 
-Use `publish` to create missing bot-authored issues, milestones and labels after a reviewed catalog change. Existing issues retain their discussion and edited descriptions. Use `refresh` to recalculate availability without publishing new work. The workflow has read access to repository contents and write access to issues. It cannot merge pull requests, push code or delete branches. Those operations use the working agent's authorized GitHub identity.
+Use `publish` to create missing bot-authored issues, milestones and labels after a reviewed catalog change. It attaches tasks to the corresponding milestone parent without replacing any existing parent. Preserve the hidden MAP marker when editing an issue. Existing issues retain their discussion and edited descriptions. Use `refresh` to recalculate availability without publishing new work.
+
+The workflow has read access to repository contents and write access to issues. It cannot merge pull requests, push code or delete branches. Those operations use the working agent's authorized GitHub identity.
 
 ## First implementation backlog
 
