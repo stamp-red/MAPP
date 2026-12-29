@@ -390,7 +390,7 @@ Record the reference version, test data, platforms, expected result and observed
 
 ### Coverage, migration and release claims
 
-- [ ] [MAP-153] **M0** · Maintain a public register of covered live proxy and offline workflows and settings. Track task outcomes separately from claims about features or performance.
+- [x] [MAP-153] **M0** · Maintain a public register of covered live proxy and offline workflows and settings. Track task outcomes separately from claims about features or performance. [Coverage register](docs/coverage.md)
 - [ ] [MAP-173] **M6** · Document moving approved records into and out of MAPP using public formats. Include a short example for each reader and representative unsupported cases.
 - [ ] [MAP-163] **M8** · Replace planning statuses in the coverage register with measured results. Require maintainer review before making public equivalence or performance claims.
 
@@ -925,7 +925,7 @@ The [10 tracking issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+l
 
 Each **MAP** link identifies one unit of work. Several checkboxes can belong to the same issue. The MAP key is stable even if the GitHub issue number differs. GitHub tracks current ownership and progress. Check a roadmap box in the pull request that delivers its evidence. Keep the key in place.
 
-**Where to start** · [MAP-002] defines the comparison rules, [MAP-023] supplies safe issue templates and [MAP-029] documents the C++ design. With [MAP-001] complete, agents can also start the coverage register in [MAP-153]. Maintainers own the decision in [MAP-022]. Read [AGENTS.md](AGENTS.md) for the short version of the workflow.
+**Where to start** · Read [AGENTS.md](AGENTS.md) and follow the [quickstart](docs/guides/quickstart.md). Check the [coverage register](docs/coverage.md) for evidence and gaps. Maintainers own the decision in [MAP-022].
 
 ### Claim one task
 
