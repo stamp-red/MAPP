@@ -122,7 +122,7 @@ Deliver the smallest useful part of MAPP as a CLI. Publish a machine-readable re
 Use a documented subset of [HTTP Archive (HAR)](https://webperfwg.org/specs/HAR/Overview.html) as the first interchange format. Publish an example from a fictional application. [Chrome documents a sanitized HAR export](https://developer.chrome.com/docs/devtools/network/reference/) that omits certain sensitive headers. MAPP must still review every field it retains.
 
 - [x] [MAP-012] Publish a field matrix covering retained, transformed, omitted, unavailable and unsupported values. Begin with method, approved route label, status, duration, media type and explicitly approved text. [Field matrix and checkout example](docs/har-v1.md)
-- [ ] [MAP-014] Stream entries through input limits and a privacy policy before storage or indexing. Keep original files unchanged.
+- [x] [MAP-014] Stream entries through input limits and a privacy policy before storage or indexing. Keep original files unchanged. [Bounded import](docs/har-v1.md#bounded-import)
 - [ ] [MAP-031] Preserve source order and occurrence identity. Let timestamp sorting change only the view.
 - [ ] [MAP-032] Distinguish an empty response, an absent body, a removed body, an unsupported encoding and a truncated body.
 - [ ] [MAP-015] Add a lossless-within-policy snapshot mode and an explicitly bounded oldest-first history mode. Make snapshot mode the default.
@@ -426,7 +426,7 @@ Define a bounded log by admission policy, arrival order, a fixed positive intege
 Applying the tag filter before retention would incorrectly leave A and C. Trimming the blocks `[A]` and `[B,C]` separately and concatenating their survivors makes the same mistake. This example blocks an attractive but incorrect parallel import optimization.
 
 - [ ] [MAP-030] Use a simple ordered queue as the reference. Compare every prefix of a generated stream against it.
-- [ ] [MAP-014] Define how oversize records are rejected before admission. Keep the rejection visible in the import summary.
+- [x] [MAP-014] Define how oversize records are rejected before admission. Keep the rejection visible in the import summary.
 - [ ] [MAP-034] Require any compact summary to specify the queries and future operations it supports. Keep original permitted rows when arbitrary future predicates are part of the promise.
 - [ ] [MAP-015] Disable chunk merging until every tested split point agrees with processing in order.
 
