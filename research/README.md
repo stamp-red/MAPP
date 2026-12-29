@@ -1,5 +1,5 @@
 <p>
-<a href="#choose-a-paper" title="Choose a paper"><picture><source media="(max-width: 719px) and (prefers-reduced-motion: reduce)" srcset="./art/foundations-mobile-still.webp"><source media="(prefers-reduced-motion: reduce)" srcset="./art/foundations-still.webp"><source media="(max-width: 719px)" srcset="./art/foundations-mobile.webp"><img src="./art/foundations.webp" width="100%" align="top" alt="Research — Papers I–III on the left and IV–VI on the right of an open book. Choose a paper below."></picture></a>
+<a href="#choose-a-paper" title="Choose a paper"><picture><source media="(max-width: 719px) and (prefers-reduced-motion: reduce)" srcset="./art/foundations-mobile-still.webp"><source media="(prefers-reduced-motion: reduce)" srcset="./art/foundations-still.webp"><source media="(max-width: 719px)" srcset="./art/foundations-mobile.webp"><img src="./art/foundations.webp" width="100%" align="top" alt="Research — A moth rises from an open book. Choose a paper below."></picture></a>
 </p>
 
 # Mathematical foundations

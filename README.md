@@ -1,5 +1,7 @@
 <p>
 <a href="https://github.com/stamp-red/MAPP" title="MAPP on GitHub"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./mapp-still.webp"><img src="./mapp.webp" width="100%" align="top" alt="MAPP — A flock passes across an eclipse. Open the project repository."></picture></a>
+<picture><source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/stamp-red/.github/main/profile/glide-still.svg?v=993a1ec973"><img src="https://raw.githubusercontent.com/stamp-red/.github/main/profile/glide.svg?v=262678fb9a" width="100%" height="4" alt="" align="right"></picture>
+<a href="https://github.com/stamp-red/MAPP/tree/main/research" title="Mathematical foundations"><picture><source media="(max-width: 719px) and (prefers-reduced-motion: reduce)" srcset="./research/art/foundations-mobile-still.webp"><source media="(prefers-reduced-motion: reduce)" srcset="./research/art/foundations-still.webp"><source media="(max-width: 719px)" srcset="./research/art/foundations-mobile.webp"><img src="./research/art/foundations.webp" width="100%" align="top" alt="Research — A moth rises from an open book. Open the collection."></picture></a>
 </p>
 
 **When do two security analysis tools give equivalent results?**
@@ -13,10 +15,6 @@ Our goal is an open-source workspace where a tester can hand a finding to a defe
 Imagine two full logs, each with one marked entry. In one log the mark is on the oldest entry. In the other it is on the newest. The same unmarked arrival evicts the oldest entry in each log. One counter now reads zero. The other still reads one. Yesterday’s correct count was too little information for today’s question.
 
 [See the log model](./research/Papers/STAMP-I-Log-Retention.pdf#page=8) · [Check Theorem 3.2](./research/Proof-Audits/STAMP-I-Log-Retention-Audit.pdf#page=5)
-
-<p>
-<a href="https://github.com/stamp-red/MAPP/tree/main/research" title="Mathematical foundations"><picture><source media="(max-width: 719px) and (prefers-reduced-motion: reduce)" srcset="./research/art/foundations-mobile-still.webp"><source media="(prefers-reduced-motion: reduce)" srcset="./research/art/foundations-still.webp"><source media="(max-width: 719px)" srcset="./research/art/foundations-mobile.webp"><img src="./research/art/foundations.webp" width="100%" align="top" alt="Research — A moth rises from a book between six paper titles. Open the collection."></picture></a>
-</p>
 
 ### [The research collection](./research/README.md)
 
