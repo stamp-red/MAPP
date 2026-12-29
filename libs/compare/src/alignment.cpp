@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 namespace mapp {
 Alignment ExactAlignment::forced() const {
@@ -15,29 +16,87 @@ Alignment ExactAlignment::forced() const {
     return required;
 }
 
+Alignment ExactAlignment::optional_pairs() const {
+    Alignment pairs;
+    for (const auto& group : choices) {
+        if (group.size() > 1) {
+            pairs.insert(pairs.end(), group.begin(), group.end());
+        }
+    }
+    return pairs;
+}
+
+std::optional<Alignment> ExactAlignment::alternative(Tie chosen) const {
+    if (std::none_of(choices.begin(), choices.end(), [](const auto& g) { return g.size() > 1; })) {
+        return std::nullopt;
+    }
+    return choose(chosen == Tie::first ? Tie::last : Tie::first);
+}
+
+namespace {
+bool before(LinePair a, LinePair b) {
+    return a.left < b.left && a.right < b.right;
+}
+
+template <typename Iterator, typename Predicate>
+LinePair select_pair(Iterator first, Iterator last, Predicate compatible) {
+    const auto found = std::find_if(first, last, compatible);
+    if (found == last) {
+        throw std::logic_error("No compatible pair at this rank");
+    }
+    return *found;
+}
+} // namespace
+
 Alignment ExactAlignment::choose(Tie tie) const {
     Alignment result;
     result.reserve(choices.size());
     for (const auto& group : choices) {
         // Every possible next pair already has a full optimal suffix.
         auto compatible = [&](LinePair pair) {
-            return result.empty() ||
-                   (pair.left > result.back().left && pair.right > result.back().right);
+            return result.empty() || before(result.back(), pair);
         };
-        auto append = [&](auto first, auto last) {
-            auto found = std::find_if(first, last, compatible);
-            if (found == last) {
-                throw std::logic_error("No compatible pair at this rank");
-            }
-            result.push_back(*found);
-        };
-        if (tie == Tie::first) {
-            append(group.begin(), group.end());
-        } else {
-            append(group.rbegin(), group.rend());
-        }
+        result.push_back(tie == Tie::first ? select_pair(group.begin(), group.end(), compatible)
+                                           : select_pair(group.rbegin(), group.rend(), compatible));
     }
     return result;
+}
+
+PairEvidence ExactAlignment::explain(LinePair pair) const {
+    for (std::size_t rank = 0; rank < choices.size(); ++rank) {
+        const auto& group = choices[rank];
+        if (!std::binary_search(group.begin(), group.end(), pair)) {
+            continue;
+        }
+        if (group.size() == 1) {
+            // Every optimum contains this pair. Erasing it attains the upper bound k-1.
+            auto full = choose();
+            auto shorter = full;
+            shorter.erase(shorter.begin() + static_cast<Alignment::difference_type>(rank));
+            return {Match::forced, std::move(full), std::move(shorter)};
+        }
+
+        // A pair in the middle may appear in neither extreme tie choice.
+        // Anchor it at its rank and extend in both directions.
+        auto through = [&](LinePair anchor) {
+            Alignment path(choices.size());
+            path[rank] = anchor;
+            for (auto i = rank; i > 0; --i) {
+                const auto& prev = choices[i - 1];
+                path[i - 1] = select_pair(prev.begin(), prev.end(),
+                                          [&](LinePair p) { return before(p, path[i]); });
+            }
+            for (auto i = rank + 1; i < path.size(); ++i) {
+                const auto& next = choices[i];
+                path[i] = select_pair(next.begin(), next.end(),
+                                      [&](LinePair p) { return before(path[i - 1], p); });
+            }
+            return path;
+        };
+        auto other = group.front() == pair ? group.back() : group.front();
+        return {Match::optional, through(pair), through(other)};
+    }
+    return {Match::excluded, std::nullopt, choose()};
 }
 
 std::optional<ExactAlignment> align_lines(const Source& left, const Source& right) {

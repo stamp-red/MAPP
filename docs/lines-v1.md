@@ -47,6 +47,22 @@ To display an optimum, choose the first compatible pair at each position. Each s
 
 After the [headless build](toolchain.md), run `ctest --preset core-debug -R alignment -V`. CTest runs the independent reference to write `binary.txt` in the build directory, then runs the engine test. The 127 sequences over 0 and 1 of lengths zero through six give 16,129 ordered pairs. The test expands the possible pairs in increasing order and compares every optimum, their union, their intersection and both tie choices with the file. Only the test expands complete paths.
 
+## Explaining a match
+
+After building, run `ctest --preset core-debug -R explain -V` for [DIFF-01](../fixtures/lines-v1/README.md). Each pair lists the left and right line numbers.
+
+```text
+Chosen (1,1) (3,2)
+Required (3,2)
+Optional (1,1) (2,1)
+Alternative (2,1) (3,2)
+Forbidding any one required pair reduces the optimum from 2 to 1.
+```
+
+The two choices preserve different copies of `standard`. Both retain `express`. Every optimum includes (3,2), so forbidding it costs at least one match. Removing that pair alone leaves a valid alignment of length one, proving the new optimum.
+
+For any pair, `ExactAlignment::explain` supplies the best alignment without it and an optimum containing it when possible. For an optional pair both have the same length. The engine can construct these examples even if the pair appears in neither displayed choice.
+
 ## Outcomes
 
 Report completion separately from the conclusion. Exact agreement requires `m = n = k` (exit 0). Any other exact result differs (1). Invalid UTF-8, invocation or profile is an input error (2). Missing required data, cancellation or exhausted budgets leave the comparison incomplete (3), with no inferred optimum. Preserve independently known differences if another required comparison is incomplete. Report internal or storage failure separately (4). See the [CLI contract](../ROADMAP.md#cli-contract).
