@@ -14,7 +14,8 @@ using detail::Json;
 // Transient fields from one source entry. This type never reaches the snapshot.
 struct Entry {
     bool valid = true;
-    std::string method, media;
+    std::string method;
+    std::optional<std::string> media;
     int status = 0;
     double duration = -1;
     std::optional<std::string> text;
@@ -94,11 +95,11 @@ struct Entry {
     }
 };
 
-std::string media_type(std::string_view raw) {
+MediaType media_type(std::string_view raw) {
     auto type = raw.substr(0, raw.find(';'));
     const auto first = type.find_first_not_of(" \t");
     if (first == type.npos) {
-        return {};
+        return MediaType::unsupported;
     }
     std::string normalized(type.substr(first, type.find_last_not_of(" \t") - first + 1));
     for (char& c : normalized) {
@@ -106,7 +107,10 @@ std::string media_type(std::string_view raw) {
             c = static_cast<char>(c - 'A' + 'a');
         }
     }
-    return normalized == "text/plain" || normalized == "application/json" ? normalized : "";
+    if (normalized == "text/plain") {
+        return MediaType::text_plain;
+    }
+    return normalized == "application/json" ? MediaType::application_json : MediaType::unsupported;
 }
 
 void admit(Snapshot& snapshot, Entry& entry, std::size_t ordinal, const Review& review) {
@@ -122,7 +126,7 @@ void admit(Snapshot& snapshot, Entry& entry, std::size_t ordinal, const Review& 
                approved->route,
                entry.status,
                entry.duration,
-               media_type(entry.media),
+               entry.media ? media_type(*entry.media) : MediaType::unavailable,
                BodyState::unavailable,
                {}};
     if (approved->body == Permission::redacted) {
@@ -130,7 +134,8 @@ void admit(Snapshot& snapshot, Entry& entry, std::size_t ordinal, const Review& 
     } else if (entry.text) {
         if (approved->body == Permission::omit) {
             row.body = BodyState::removed;
-        } else if (entry.encoded || row.media_type.empty()) {
+        } else if (entry.encoded || row.media_type == MediaType::unavailable ||
+                   row.media_type == MediaType::unsupported) {
             row.body = BodyState::unsupported;
         } else if (approved->body == Permission::truncated) {
             row.body = BodyState::truncated;

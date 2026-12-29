@@ -26,12 +26,13 @@ struct Approval {
 using Review = std::function<std::optional<Approval>(std::size_t)>;
 
 enum class BodyState { unavailable, removed, unsupported, truncated, present };
+enum class MediaType { unavailable, unsupported, text_plain, application_json };
 struct Record {
     std::size_t ordinal;
     std::string method, route;
     int status;
     double duration_ms;
-    std::string media_type;
+    MediaType media_type;
     BodyState body;
     std::string text; // Populated only for present text.
     bool operator==(const Record&) const = default;
@@ -45,6 +46,7 @@ struct Rejection {
 };
 
 struct Snapshot {
+    std::string policy = "review-v1";
     std::vector<Record> rows;
     std::map<std::string, std::vector<std::size_t>> route_ordinals;
     std::vector<Rejection> skipped;
