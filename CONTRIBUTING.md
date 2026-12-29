@@ -12,7 +12,7 @@ For now, the [roadmap](ROADMAP.md) and its task labels help the project team coo
 
 The [0.1 CLI](ROADMAP.md#first-release-decision) will use C++20. The planned core build needs CMake with CTest and a C++20 compiler. On Windows x64, use MSVC and Ninja. On Linux x64, use GCC. The CLI and core tests will run without Qt.
 
-There is no application build yet. [MAP-004](https://github.com/stamp-red/MAPP/issues/4) will pin tool versions and add the [CMake presets](ROADMAP.md#native-build-and-test-workflow).
+Run `cmake --workflow --preset check-core` from the repository root. See the [reference tools and build instructions](docs/toolchain.md).
 
 ## Once there’s a working release
 
