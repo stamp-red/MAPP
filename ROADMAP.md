@@ -891,7 +891,7 @@ The [contribution guide](CONTRIBUTING.md) explains the current research phase. O
 - [ ] [MAP-022] Confirm redistribution rights separately for the existing artwork, documentation, examples and any future research releases.
 - [x] [MAP-021] Complete [CONTRIBUTING.md](CONTRIBUTING.md) and add `CODE_OF_CONDUCT.md`, `SECURITY.md` and a short governance document with decision owners and a verified private reporting channel. [Governance](GOVERNANCE.md) · [Conduct](CODE_OF_CONDUCT.md) · [Private reporting](SECURITY.md)
 - [ ] [MAP-024] Provide contributor setup on supported operating systems, a single local test command and a guide to adding a fixture without installing the desktop stack.
-- [ ] [MAP-023] Use issue templates that request synthetic reproductions and explicitly discourage uploading customer archives, private projects or unreviewed diagnostics.
+- [x] [MAP-023] Use issue templates that request synthetic reproductions and explicitly discourage uploading customer archives, private projects or unreviewed diagnostics. [Bug report](.github/ISSUE_TEMPLATE/bug_report.md) · [Feature request](.github/ISSUE_TEMPLATE/feature_request.md)
 
 ### Maintainer responsibilities
 
