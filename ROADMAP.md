@@ -291,7 +291,7 @@ Record the reference version, test data, platforms, expected result and observed
 
 - [ ] [MAP-101] **M2** · Create two saved delivery snapshots with seven named cases, a versioned field selection and independently reviewed expected answers.
 - [ ] [MAP-102] **M2** · Exercise importer compatibility with optional page references, vendor fields and reordered JSON members in saved files.
-- [ ] [MAP-103] **M2** · Separate whole-file rejection from recoverable entry exclusions and offer a corrected-file retry as a new revision.
+- [x] [MAP-103] **M2** · Separate whole-file rejection from recoverable entry exclusions and offer a [corrected-file retry](docs/project.md#importing-a-corrected-file) as a new revision.
 - [ ] [MAP-104] **M2** · Keep the selected example ID separate from the source ordinal and record its originating field and import policy version.
 - [ ] [MAP-105] **M2** · Preserve per-side field names, value occurrences, source positions and absence reasons for permitted request and response data.
 - [ ] [MAP-106] **M2** · Record whether approved content came from preserved bytes, exported text or a derived display transformation.
