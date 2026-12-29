@@ -18,6 +18,32 @@ test('links use published issue numbers, not task suffixes', () => {
   assert.equal(new Set(tasks.map(t => t.number)).size, tasks.length)
 })
 
+test('unpublished tasks and tasks depending on them are unavailable', () => {
+  const markdown = read('../ROADMAP.md').replace(/^\[MAP-002\]: .+$/m, '')
+  const pending = catalog(read('roadmap.tsv'), markdown)
+  assert(!pending.some(t => t.key === 'MAP-002'))
+  const pre = issue(get('MAP-002'), {state: 'closed', state_reason: 'completed'})
+  assert.deepEqual(eligible(pending, [pre, issue(get('MAP-003'))]), [])
+})
+
+test('an indirect prerequisite must stay complete even with a stale ready label', () => {
+  const root = get('MAP-002')
+  const middle = get('MAP-003')
+  const leaf = {...get('MAP-005'), deps: [middle.key]}
+  const chain = [root, middle, leaf]
+  const done = {state: 'closed', state_reason: 'completed'}
+  const closed = issue(middle, done)
+  assert.deepEqual(eligible(chain, [issue(root, done), closed, issue(leaf)]), [leaf])
+  for (const fields of [{state: 'open'}, {...done, state_reason: 'not_planned'}]) {
+    const ancestor = issue(root, fields)
+    assert(!prerequisites(leaf, chain, [ancestor, closed]))
+    assert(!eligible(chain, [ancestor, closed, issue(leaf)]).includes(leaf))
+  }
+  assert(!prerequisites(leaf, chain, [closed]))
+  const cycle = [{...root, deps: [middle.key]}, middle, leaf]
+  assert(!prerequisites(leaf, cycle, [issue(root, done), closed]))
+})
+
 test('an empty queue is a successful stop, eligible tasks sort by priority, stage and key', () => {
   assert.deepEqual(eligible(tasks, []), [])
   assert.deepEqual(eligible(tasks, ['MAP-029', 'MAP-002', 'MAP-023'].map(id => issue(get(id))))

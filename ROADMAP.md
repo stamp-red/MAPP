@@ -1,6 +1,6 @@
 # MAPP Roadmap
 
-**Build an open-source alternative to Burp Suite it should offer every tool and setting burp suite has too for developers who need to understand HTTP behavior, compare evidence across releases, and share their conclusions safely.**
+**Build an open-source C++ alternative to Burp Suite for developers who review saved HTTP data, compare application releases and share reproducible results.**
 
 MAPP should make one question unusually easy to answer. **What changed, and how do we know?** A developer should be able to open two saved records, find the difference that matters, see where the comparison is ambiguous, and hand a teammate a small file that reproduces the conclusion offline.
 
@@ -12,7 +12,7 @@ MAPP should make one question unusually easy to answer. **What changed, and how 
 
 The first CLI targets C++20. We plan to use CMake and CTest for the build and tests. Qt 6 Widgets is a candidate for the desktop application. Tool versions, libraries, effort estimates and performance budgets remain open for review. A milestone closes when its demonstration works on a clean machine and the evidence is available for review.
 
-[Agent workflow](#working-on-github) · [Vision](#what-better-means) · [First demo](#the-first-five-minutes) · [Releases](#release-plan) · [Research](#six-stamp-contracts) · [Design](#desktop-experience) · [Architecture](#architecture) · [Benchmarks](#how-we-measure-progress) · [Open source](#open-source-project) · [Backlog](#first-implementation-backlog) · [Decisions](#decisions-and-risks)
+[Agent workflow](#working-on-github) · [Vision](#what-better-means) · [First demo](#the-first-five-minutes) · [Releases](#release-plan) · [Desktop coverage](#desktop-workflow-coverage) · [Research](#six-stamp-contracts) · [Design](#desktop-experience) · [Architecture](#architecture) · [Benchmarks](#how-we-measure-progress) · [Open source](#open-source-project) · [Backlog](#first-implementation-backlog) · [Decisions](#decisions-and-risks)
 
 ## What better means
 
@@ -36,7 +36,7 @@ Use [HTTP history](https://portswigger.net/burp/documentation/desktop/tools/prox
 3. **Privacy reviewers** deciding which fields can leave a workspace and what an export still reveals.
 4. **Researchers and tool maintainers** testing whether two implementations agree on a declared set of observations.
 
-Through 1.0, inputs come from user-selected local files, synthetic examples and application-generated diagnostics. The workbench operates offline. Live traffic interception, active testing and vulnerability discovery are outside this roadmap. A hosted service, arbitrary extension code and cloud AI are also outside the 1.0 dependency chain.
+Through 1.0, MAPP works offline with user-selected local files, synthetic examples and application-generated diagnostics. Live traffic interception, active testing and vulnerability discovery are outside this roadmap. A hosted service and cloud AI are outside the 1.0 release. **The extension ecosystem is deferred** and has no implementation tasks in this backlog.
 
 ### The research question becomes a product rule
 
@@ -76,19 +76,19 @@ The CLI delivers steps 2 and 3 first using two plain text files. The full exerci
 
 ## Release plan
 
-| Milestone | Outcome | Depends on | Indicative effort |
+| Milestone | Outcome | Depends on | Evidence needed to close |
 | --- | --- | --- | --- |
-| [M0 · Foundation](https://github.com/stamp-red/MAPP/issues/101) · 10 tasks | A public contract and a buildable repository | Maintainer decisions | 1–2 person-weeks |
-| [M1 · 0.1](https://github.com/stamp-red/MAPP/issues/102) · 10 tasks | Compare two local files and explain ambiguity | M0 | 3–5 person-weeks |
-| [M2 · 0.2](https://github.com/stamp-red/MAPP/issues/103) · 12 tasks | Open a saved HTTP archive and account for every entry | M1 | 4–6 person-weeks |
-| [M3 · 0.3](https://github.com/stamp-red/MAPP/issues/104) · 17 tasks | Navigate history and compare records in a desktop project | M2 | 5–8 person-weeks |
-| [M4 · 0.4](https://github.com/stamp-red/MAPP/issues/105) · 12 tasks | Exchange a reviewed, reproducible evidence bundle | M3 | 4–6 person-weeks |
-| [M5 · 0.5](https://github.com/stamp-red/MAPP/issues/106) · 7 tasks | Compare reports when row identities are incomplete | M1, M4 for integration | 4–7 person-weeks |
-| [M6 · 0.6](https://github.com/stamp-red/MAPP/issues/107) · 8 tasks | Use the same comparison profiles in CI and the desktop app | M4, M5 | 3–5 person-weeks |
-| [M7 · 0.9](https://github.com/stamp-red/MAPP/issues/108) · 6 tasks | Run a public beta with measured usability and recovery tests | M3–M6 | 4–7 person-weeks |
-| [M8 · 1.0](https://github.com/stamp-red/MAPP/issues/109) · 8 tasks | Ship a stable file format, upgrade path and supported application | M7 | 3–5 person-weeks |
+| [M0 · Foundation](https://github.com/stamp-red/MAPP/issues/101) · 12 tasks | A public contract and a buildable repository | Maintainer decisions | Review the specification, task graph and coverage register. |
+| [M1 · 0.1](https://github.com/stamp-red/MAPP/issues/102) · 11 tasks | Compare two local files and explain ambiguity | M0 | Reproduce the example with native core tests on three platforms. |
+| [M2 · 0.2](https://github.com/stamp-red/MAPP/issues/103) · 23 tasks | Open a saved HTTP archive and account for every entry | M1 | Reconcile counts and pair all seven saved cases. |
+| [M3 · 0.3](https://github.com/stamp-red/MAPP/issues/104) · 49 tasks | Navigate history and compare records in a desktop project | M2 | Reopen the workspace and recover the same selection, settings and search. |
+| [M4 · 0.4](https://github.com/stamp-red/MAPP/issues/105) · 22 tasks | Exchange a reviewed, reproducible evidence bundle | M3 | Verify a reviewed bundle offline on a clean installation. |
+| [M5 · 0.5](https://github.com/stamp-red/MAPP/issues/106) · 10 tasks | Compare reports when row identities are incomplete | M1, M4 for integration | Trace each report total to its rows and assumptions. |
+| [M6 · 0.6](https://github.com/stamp-red/MAPP/issues/107) · 17 tasks | Use the same comparison profiles in CI and the desktop app | M4, M5 | Reproduce CI output locally and build the native packages. |
+| [M7 · 0.9](https://github.com/stamp-red/MAPP/issues/108) · 10 tasks | Run a public beta with measured usability and recovery tests | M3–M6 | Test all six cross-platform handoffs and rollback. |
+| [M8 · 1.0](https://github.com/stamp-red/MAPP/issues/109) · 10 tasks | Ship a stable file format, upgrade path and supported application | M7 | Publish the verified coverage register, including gaps. |
 
-The initial estimate is **31–51 person-weeks** of engineering and documentation. It excludes waiting for reviewers, platform distribution approvals and ongoing maintenance. Re-estimate after the first CLI release and again after real desktop measurements. Keep the dates open until the team has delivered two milestones.
+The milestone summaries below and the [desktop workflow tasks](#desktop-workflow-coverage) form one release plan. [MAP-090] depends on all 163 other tasks through 1.0, directly or through their prerequisites. Ten [later proposals](#after-10) stay outside that release. Re-estimate delivery after measuring the first CLI release and desktop prototype.
 
 ### M0 · Foundation
 
@@ -197,6 +197,130 @@ Use a documented subset of [HTTP Archive (HAR)](https://webperfwg.org/specs/HAR/
 - [ ] [MAP-089] Run the [release checklist](#release-checklist) against a clean installation and an upgraded project.
 
 **Exit demonstration** — Two independent users can go from saved files to a verified review on different supported systems. Both can explain the conclusion, the omitted fields and the remaining uncertainty.
+
+## Desktop workflow coverage
+
+Measure parity one user task at a time. A task passes when a reader can reproduce the expected outcome on a named build and platform. Matching a menu name or closing an issue is insufficient. These tests cover the offline workflows in this plan. They do not establish full Burp Suite parity.
+
+Use **The missing delivery option** above for the single-record exercise. Use a separate **seven-case release comparison** for the whole workspace. In that fixture the changed list has the same members in a different order. A comparison that treats each list as an unordered set would miss the change.
+
+| Exercise | Required result | Evidence |
+| --- | --- | --- |
+| Open both saved archives in a clean project | Pair `delivery-01` through `delivery-07` by approved case ID, even after reordering the input rows. | The pairing view lists both source positions for every case. |
+| Compare status and the ordered delivery options | Seven statuses agree. Six lists agree. One list changed order. | The same profile revision produces the same result in the desktop app, CLI and CI. |
+| Remove a case, duplicate an ID or omit a required field in separate runs | Each run is incomplete. Preserve differences that can still be established. | A reader can see which observations are unavailable and why. |
+| Switch projects, restore a backup and clear a saved filter | Keep settings and notes in their proper scope. Recover the selected revision and its original counts. | Repeat with keyboard navigation and a second read-only window. |
+| Share a selection with a colleague | Reproduce the result offline using the reviewed bundle alone. | The recipient can trace each total to the included records and identify omissions. |
+| Exchange bundles across platforms | Test Windows x64, Linux x64 and macOS arm64 as both senders and recipients. | Record all six directed handoffs, including any unsupported combination. |
+
+Record the reference version, test data, platforms, expected result and observed result for each workflow. Distinguish **planned**, **untested**, **partial**, **verified** and **unsupported**. Only publish a comparison for the exact versions and cases tested. The milestone beside each task identifies its release parent.
+
+### Saved archives and case identity
+
+- [ ] [MAP-101] **M2** · Create two saved delivery snapshots with seven named cases, a versioned field selection and independently reviewed expected answers.
+- [ ] [MAP-102] **M2** · Exercise importer compatibility with optional page references, vendor fields and reordered JSON members in saved files.
+- [ ] [MAP-103] **M2** · Separate whole-file rejection from recoverable entry exclusions and offer a corrected-file retry as a new revision.
+- [ ] [MAP-104] **M2** · Keep the selected example ID separate from the source ordinal and record its originating field and import policy version.
+- [ ] [MAP-105] **M2** · Preserve per-side field names, value occurrences, source positions and absence reasons for permitted request and response data.
+- [ ] [MAP-106] **M2** · Record whether approved content came from preserved bytes, exported text or a derived display transformation.
+- [ ] [MAP-107] **M2** · Store original timing precision, offset and phase availability alongside a normalized local timeline for saved entries.
+- [ ] [MAP-108] **M2** · Implement a versioned comparison for selected saved fields with explicit name matching, value ordering and missing-value rules.
+- [ ] [MAP-109] **M2** · Compare approved byte sequences by offset and expose changed spans, length differences and unavailable ranges without inferring original wire data.
+- [ ] [MAP-110] **M2** · Build a deterministic one-to-one pairing table for named cases with separate missing, duplicate and unexpected groups.
+- [ ] [MAP-167] **M2** · Define an offline transcript format for saved WebSocket and server-sent event observations from the sample application. Apply the same approved field policy as the archive importer.
+
+### Inspection and comparison
+
+- [ ] [MAP-111] **M3** · Add a read-only inspector that connects each displayed value or omission to the approved occurrence and its transformation history.
+- [ ] [MAP-112] **M3** · Show preserved bytes in paged hexadecimal and text columns with synchronized selection and explicit end-of-input markers.
+- [ ] [MAP-113] **M3** · Provide an HTTP field comparison table with the effective matching rules and a link from each result to the corresponding inspector row.
+- [ ] [MAP-114] **M3** · Define the supported numeric range and object and array equality rules, then expose the first divergent value path or precision limitation.
+- [ ] [MAP-115] **M3** · Add a phase breakdown for each saved exchange with a shared time scale and a tabular alternative.
+- [ ] [MAP-116] **M3** · Pin profile versions and normalized options per input representation, and explain incompatible profile choices before comparison.
+- [ ] [MAP-117] **M3** · Show all expected case IDs side by side, including gaps and conflicts, and let readers inspect them without altering either snapshot.
+- [ ] [MAP-118] **M4** · Compute a versioned result for the whole named selection and expose each case, required observation, omission and aggregate conclusion in the desktop workspace.
+- [ ] [MAP-168] **M3** · Group approved event transcripts by conversation and direction. Keep their contents inert and provide a keyboard-accessible chronological view.
+- [ ] [MAP-169] **M3** · Provide bounded, read-only formatting, folding and path navigation for local structured documents with precise reasons for fallback.
+- [ ] [MAP-170] **M3** · Provide a local scratch view of approved excerpts with explicit character encoding and line-ending choices. Preserve original bytes and label derived views.
+
+### Settings and preferences
+
+- [ ] [MAP-119] **M3** · Define a versioned registry for appearance, shortcuts, table layouts and project defaults with explicit user and project scopes.
+- [ ] [MAP-120] **M3** · Resolve built-in defaults, user preferences and permitted project overrides independently for each open project.
+- [ ] [MAP-121] **M3** · Add staged edits with Apply and Cancel, plus a preview of the effective changes when restoring one setting or a whole category.
+- [ ] [MAP-122] **M3** · Export selected preferences as versioned data and show per-key differences, conflicts and destination scope before applying an import.
+- [ ] [MAP-123] **M3** · Provide a deterministic migration for the first settings schema change with recovery tests for interrupted writes and newer schemas.
+- [ ] [MAP-124] **M3** · Build a searchable settings window with category navigation, scope filters, modified-only results and a visible source for each effective value.
+
+### Search and filters
+
+- [ ] [MAP-125] **M3** · Build a project-local text index over permitted saved observations, labels and annotations with incremental updates and a rebuild operation.
+- [ ] [MAP-126] **M3** · Add cancellable literal search with explicit selection, snapshot and project scopes, case options, result counts and a visible incomplete state.
+- [ ] [MAP-127] **M3** · Provide a keyboard-accessible filter builder with grouped all-or-any conditions, exclusions, inclusive ranges and explicit handling of unavailable values.
+- [ ] [MAP-128] **M3** · Let users name, rename, duplicate and delete project searches while retaining their criteria, scope and snapshot selection independently of result rows.
+- [ ] [MAP-129] **M3** · Add keyboard navigation between hits, jump directly to an approved record or note, and support returning to the same search.
+
+### Workspace and review notes
+
+- [ ] [MAP-130] **M3** · Let users choose history columns and persistent multi-column sorting with deterministic tie handling and a reset to the default layout.
+- [ ] [MAP-131] **M3** · Restore project-specific tabs, pane proportions, selected occurrences and window placement with a keyboard-accessible reset.
+- [ ] [MAP-132] **M3** · Detect a second writer, offer a read-only session and describe how to recover from an abandoned project lock.
+- [ ] [MAP-133] **M3** · Use a shared command registry for menus, shortcuts and the command palette with contextual availability and conflict resolution.
+- [ ] [MAP-134] **M4** · Build project-local collections of references to observations, comparison revisions and notes with ordering and clear handling of unavailable sources.
+- [ ] [MAP-135] **M4** · Provide a notebook review queue with open and resolved states, links to cited occurrences and a separate indication of outdated evidence.
+- [ ] [MAP-136] **M4** · Add project-scoped undo and redo for reversible organizational edits with action names in the menu and no changes to immutable observations.
+
+### Privacy, backups and recovery
+
+- [ ] [MAP-137] **M3** · Show what MAPP stores, where it lives and how much space each category uses. Preview a retention change before applying it.
+- [ ] [MAP-138] **M3** · Add confirmation, cancellation and retry for partial deletion. State what remains outside MAPP and avoid physical erasure claims.
+- [ ] [MAP-139] **M3** · Support explicit copy actions with a plain-text preview, field exclusions and a warning for user-written content.
+- [ ] [MAP-140] **M3** · Offer a minimal diagnostic file with versions, counts and reason codes. Explain omissions before the user saves it.
+- [ ] [MAP-141] **M3** · Provide on-demand backup, validation and restore without overwriting an open project. Identify backups separately from portable evidence.
+- [ ] [MAP-142] **M3** · Exercise write failures, renamed project folders and missing backup volumes, including project files in synchronized folders.
+- [ ] [MAP-143] **M4** · Document local paths, defaults, retention changes, diagnostics, clipboard behavior, backups, deletion and third-party folder synchronization before desktop distribution.
+- [ ] [MAP-144] **M4** · Extend the early marker corpus through the real desktop, diagnostic and export surfaces, including crash recovery and stale background jobs.
+
+### Evidence, exports and reports
+
+- [ ] [MAP-145] **M4** · Let reviewers organize a local packet by question and include only the approved evidence necessary to reproduce it.
+- [ ] [MAP-146] **M4** · Add a read-only recipient experience with a manifest summary, compatibility status and a direct route from each conclusion to its source.
+- [ ] [MAP-147] **M4** · Provide offline print styling, headings, pagination and a plain-text alternative for a reviewed report.
+- [ ] [MAP-148] **M5** · Connect aggregate report measures to a read-only row-level explanation with filters for unpaired, ambiguous and confirmed records.
+- [ ] [MAP-149] **M5** · Include report definitions, row associations, assumptions and attainable examples in portable evidence.
+- [ ] [MAP-171] **M4** · Give recipients portable tabular and structured exports with visible selection scope, omissions and a documented schema.
+- [ ] [MAP-172] **M5** · Produce a printable change summary with evidence links and uncertainty notes for developers and reviewers.
+
+### Command line and continuous integration
+
+- [ ] [MAP-150] **M6** · Automate the complete saved-archive comparison and recipient handoff. Compare canonical results and separate scope changes from genuine differences.
+- [ ] [MAP-151] **M6** · Read a local manifest of named file pairs and emit per-case statuses, machine-readable summaries and a documented aggregate exit code.
+- [ ] [MAP-152] **M6** · Exercise a release comparison using local build outputs, explicit artifact selection and a documented retention window.
+
+### Native packages and compatibility
+
+- [ ] [MAP-154] **M1** · Add named cross-platform CI jobs for the C++ core. Record runner architecture and compiler versions and preserve the headless build without Qt.
+- [ ] [MAP-155] **M3** · Run a repeatable native GUI smoke test across the supported OS matrix. Keep separate evidence for keyboard and assistive-technology checks.
+- [ ] [MAP-156] **M6** · Package the native Windows build and document the installation, update and removal paths for standard users.
+- [ ] [MAP-157] **M6** · Prepare a macOS application bundle and DMG with required Qt assets, installation instructions and an explicit distribution status.
+- [ ] [MAP-158] **M6** · Package the application for Linux, declare a supported distribution baseline and test desktop integration for each shipped format.
+- [ ] [MAP-159] **M7** · Review the exact candidate packages before distribution. Keep release credentials and approval responsibilities with maintainers.
+- [ ] [MAP-160] **M7** · Move approved bundles between installed builds on different systems and verify conclusions without opening the source project.
+- [ ] [MAP-161] **M7** · Exercise local package updates and rollback for every distribution format. Record project compatibility and ownership of user backups.
+- [ ] [MAP-162] **M8** · Document and independently exercise a clean source build without unpublished dependencies or access to private research files.
+- [ ] [MAP-174] **M7** · Run project setup, search, comparison and report review under different regional settings and display layouts. Record clipping, focus and data-format regressions.
+
+### Agent delivery and review
+
+- [ ] [MAP-164] **M0** · Add regression coverage for issue publication and transitive prerequisites. Include a clean rerun that creates no duplicates.
+- [ ] [MAP-165] **M6** · Bind a separate review record to the base and head under consideration, retain test evidence and expire the record when either revision changes.
+- [ ] [MAP-166] **M6** · Validate issue selection through reviewed merge and cleanup without modifying production projects. Include dry-run instructions for contributors.
+
+### Coverage, migration and release claims
+
+- [ ] [MAP-153] **M0** · Maintain a public register of covered offline workflows and settings. Track task outcomes separately from claims about features or performance.
+- [ ] [MAP-173] **M6** · Document moving approved records into and out of MAPP using public formats. Include a short example for each reader and representative unsupported cases.
+- [ ] [MAP-163] **M8** · Replace planning statuses in the coverage register with measured results. Require maintainer review before making public equivalence or performance claims.
 
 ## Six STAMP contracts
 
@@ -464,9 +588,9 @@ The equivalent single command should be `cmake --workflow --preset check-core`. 
 
 | Platform | Toolchain | Earliest gate |
 | --- | --- | --- |
-| Windows x64 | MSVC, CMake and Ninja | M0 core build, M3 desktop smoke test |
-| Linux x64 | GCC and a separate Clang check | M0 GCC build, M1 sanitizer tests, M3 desktop smoke test |
-| macOS arm64 | Apple Clang and CMake | M3 prototype, M7 distribution and upgrade checks |
+| Windows x64 | MSVC, CMake and Ninja | M0 core build, M1 core CI, M3 desktop smoke test, M6 installer, M7 upgrade tests |
+| Linux x64 | GCC and a separate Clang check | M0 GCC build, M1 core CI and sanitizer tests, M3 desktop smoke test, M6 AppImage, DEB and RPM, M7 upgrade tests |
+| macOS arm64 | Apple Clang and CMake | M1 core CI, M3 desktop smoke test, M6 application bundle and DMG, M7 upgrade tests |
 
 Set the language standard per target and disable compiler-specific language extensions in portable code. Run `clang-format` and focused `clang-tidy` checks on project sources. Keep compiler warnings from vendored dependencies separate from the project's own warning policy.
 
@@ -700,11 +824,11 @@ Review the roadmap after each milestone. Link completed items to the pull reques
 
 [All roadmap issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Aroadmap) · [Ready for an agent](https://github.com/stamp-red/MAPP/issues?q=is%3Aopen+label%3Astate%3Aready+no%3Aassignee) · [Waiting for a maintainer](https://github.com/stamp-red/MAPP/issues?q=is%3Aopen+label%3Astate%3Amaintainer) · [Milestones](https://github.com/stamp-red/MAPP/milestones) · [Task workflow](https://github.com/stamp-red/MAPP/actions/workflows/roadmap.yml)
 
-The [10 tracking issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Akind%3Atracking) group 100 native sub-issues. The first 90 cover M0 through 1.0 and the last 10 cover future proposals. Keep parents unassigned. Claim individual sub-issues and use the parent's progress indicator to review the milestone.
+The [10 tracking issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Akind%3Atracking) group 174 native sub-issues. Of these, 164 cover M0 through 1.0 and 10 cover future proposals. Keep parents unassigned. Claim individual sub-issues and use the parent's progress indicator to review the milestone.
 
 Each **MAP** link identifies one unit of work. Several checkboxes can belong to the same issue. The MAP key is stable even if the GitHub issue number differs. GitHub tracks current ownership and progress. Check a roadmap box in the pull request that delivers its evidence. Keep the key in place.
 
-**Where to start** · [MAP-002] defines the comparison rules, [MAP-023] supplies safe issue templates and [MAP-029] documents the C++ design. These tasks have no prerequisite issues. Maintainers can decide [MAP-001] and [MAP-022] in parallel. Read [AGENTS.md](AGENTS.md) for the short version of the workflow.
+**Where to start** · [MAP-002] defines the comparison rules, [MAP-023] supplies safe issue templates and [MAP-029] documents the C++ design. With [MAP-001] complete, agents can also start the coverage register in [MAP-153]. Maintainers own the decision in [MAP-022]. Read [AGENTS.md](AGENTS.md) for the short version of the workflow.
 
 ### Claim one task
 
@@ -714,7 +838,7 @@ The local helper needs Git, Node.js 22 or newer and a signed-in GitHub CLI that 
 
 The manual equivalent for a single task follows.
 
-1. Choose an unassigned `state:ready` issue. Read the acceptance test and check that all prerequisite issues closed as completed. A closed duplicate or canceled task needs maintainer review. `state:later` means the proposal still needs promotion. `kind:decision` requires a human decision.
+1. Choose an unassigned `state:ready` issue. Read the acceptance test and check that all direct and indirect prerequisite issues closed as completed. Reopening any prerequisite blocks dependent work again. A closed duplicate or canceled task needs maintainer review. `state:later` means the proposal still needs promotion. `kind:decision` requires a human decision.
 2. With repository write access, run the **MAPP roadmap** workflow on `main`. Choose `claim`, supply the MAP key and a unique, non-sensitive agent identifier. Use a distinct identifier for each agent even if they share a GitHub login. The workflow serializes claims and records the agent on the issue.
 3. Wait for success and reread the issue. Start only if the claim names your agent and GitHub login. If another agent won, pick another task. Contributors without write access can request assignment in a comment and wait for confirmation.
 
@@ -750,7 +874,7 @@ Use the actual paths for your change and prepare the PR notes before running `gh
 
 The [task catalog](.github/roadmap.tsv) supplies area, kind, prerequisites and acceptance tests. The roadmap supplies the scope. Priority P0 covers the foundation and CLI, P1 covers history, P2 covers the later releases and P3 covers proposals after 1.0. Milestones organize the release sequence. Tasks can proceed in parallel when their prerequisites allow it.
 
-Use `publish` to create missing bot-authored issues, milestones and labels after a reviewed catalog change. It attaches tasks to the corresponding milestone parent without replacing any existing parent. Preserve the hidden MAP marker when editing an issue. Existing issues retain their discussion and edited descriptions. Use `refresh` to recalculate availability without publishing new work.
+Use `publish` after a reviewed catalog change to create missing bot-authored issues, milestones and labels. It attaches tasks to the matching parent without replacing an existing parent. Existing tasks keep their discussion and edited descriptions. Only the generated prerequisites line of an unclaimed open task is synchronized. Preserve the hidden MAP marker. Add the returned GitHub issue links to this file before agents pick up new tasks. Use `refresh` to recalculate availability without publishing new work.
 
 The roadmap workflow has read access to repository contents and write access to issues. The PR checks run with read-only repository permissions. The local agent uses its authorized GitHub identity to push, open a PR, merge the reviewed commit and delete the matching task branch. Changes to the automation itself stay open for maintainer review.
 
@@ -770,7 +894,7 @@ The first twenty issues establish the core workflows. Each link opens its GitHub
 | [MAP-008] | P0 | Add alternative alignment explanations | 007 | The delivery example shows both valid choices and the same required pair. |
 | [MAP-009] | P0 | Add computation limits and cancellation | 007 | A stopped comparison yields an incomplete result and no stale conclusion. |
 | [MAP-010] | P0 | Implement terminal and JSON output | 005, 008, 009, 026, 027 | Exit status and structured result match for all documented cases. |
-| [MAP-011] | P0 | Publish a CLI walkthrough and packages | 010, 024, 028, 029 | A new user reproduces the example from the release download. |
+| [MAP-011] | P0 | Publish a CLI walkthrough and packages | 010, 022, 023, 024, 025, 028, 029, 153, 154, 164 | A new user reproduces the example from the release download. |
 | [MAP-012] | P1 | Document HAR subset and privacy policy | 005 | Every known field has a retention or omission decision. |
 | [MAP-013] | P1 | Generate the synthetic HTTP datasets | 012 | Entry counts, marker positions and expected outcomes are reproducible. |
 | [MAP-014] | P1 | Implement bounded import and exclusion reporting | 012, 013 | The 100-entry accounting example reconciles before retention. |
@@ -807,12 +931,12 @@ We welcome research feedback now and outside pull requests after the first usabl
 | Decision | Working proposal | Decide by | Revisit when |
 | --- | --- | --- | --- |
 | Code license | [MIT](LICENSE) for software and accompanying software documentation | Approved in M0 | Distribution or contributor requirements change. |
-| First supported platforms | Windows and Linux for development, macOS included in beta validation | M0 | Maintainers lack reliable testing on a platform. |
+| First supported platforms | Windows x64, Linux x64 and macOS arm64 for the first CLI and desktop releases | M0 | Maintainers lack reliable testing on a platform. |
 | First data source | User-selected text, followed by sanitized HAR | Text approved in M0, HAR planned for M2 | Early users cannot complete the core exercise with these formats. |
 | C++ standard and desktop toolkit | C++20 for the CLI and Qt 6 Widgets proposed for the desktop | CLI standard approved in M0, toolkit decision in M3 | Compiler support or the UI prototype falls short of published requirements. |
 | Retention | Immutable approved snapshots by default, bounded history by choice | M2 | Disk usage or expected query behavior conflicts with the model. |
 | Sharing | Explicit offline bundles, no mandatory service | M4 | Reviewers demonstrate a need for managed access and a viable privacy model. |
-| Extensions | Declarative mappings and profiles only through 1.0 | M6 | A recurring use case cannot be represented safely. |
+| Extension ecosystem | Deferred without a target release or backlog tasks | Unscheduled | Maintainers explicitly reopen the scope. |
 
 ### Risks worth acting on early
 
