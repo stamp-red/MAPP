@@ -28,6 +28,10 @@ include(CTest)
 if(BUILD_TESTING)
     add_test(NAME har_policy COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/har-policy.cmake")
 
+    add_executable(mapp_fixtures fixtures/har-v1/generate.cpp)
+    add_test(NAME har_corpora COMMAND ${CMAKE_COMMAND}
+        "-DGENERATOR=$<TARGET_FILE:mapp_fixtures>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/har-corpora.cmake")
+
     # Keep the exhaustive reference independent of all production libraries.
     add_executable(mapp_reference reference/lines.cpp)
     add_test(NAME reference COMMAND ${CMAKE_COMMAND}
