@@ -8,8 +8,6 @@
 #include <variant>
 
 namespace mapp {
-enum class InputError { invalid_utf8, byte_limit, line_limit, read_failure };
-
 struct InputFailure {
     InputError reason;
     std::optional<std::size_t> offset; // Start of the first invalid sequence, in bytes.

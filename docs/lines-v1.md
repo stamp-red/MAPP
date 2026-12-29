@@ -74,3 +74,7 @@ The engine checks sizes before allocating the table. It checks for cancellation 
 ## Outcomes
 
 Report completion separately from the conclusion. Exact agreement requires `m = n = k` (exit 0). Any other exact result differs (1). Invalid UTF-8, invocation or profile is an input error (2). Missing required data, cancellation or exhausted budgets leave the comparison incomplete (3), with no inferred optimum. Preserve independently known differences if another required comparison is incomplete. Report internal or storage failure separately (4). See the [CLI contract](../ROADMAP.md#cli-contract).
+
+The [shared model](../libs/model/include/mapp/outcome.hpp) maps each outcome to a completion state, conclusion, exit code and explanation. A bounds calculation can finish exactly while leaving its criterion indeterminate (exit 3). That case is outside the single-pair Lines v1 schema.
+
+For several required observations, `summarize` preserves the zero-based indices of all known differences. It gives precedence to execution failures, invalid requests or inputs, incomplete work, indeterminate conclusions, differences and finally agreement, in that order. The first reason wins within a category. An empty list means missing evidence. For example, a difference, a missing input and a second difference produce exit 3 with differences at indices 0 and 2. Run `ctest --preset core-debug -R outcome` to check the mappings.

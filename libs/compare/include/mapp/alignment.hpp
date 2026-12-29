@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mapp/result.hpp"
+#include "mapp/outcome.hpp"
 
 #include <compare>
 #include <cstddef>
@@ -43,7 +43,6 @@ struct ComparisonLimits {
     std::size_t max_cells = 1'048'576;        // Includes the empty prefix and suffix boundaries.
 };
 
-enum class Incomplete { missing_input, byte_limit, line_limit, cell_limit, cancelled };
 using AlignmentResult = std::variant<Incomplete, ExactAlignment>;
 
 // Requires canonical Lines v1 sources. An incomplete result carries no matches.
