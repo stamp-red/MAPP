@@ -30,7 +30,7 @@ add_library(mapp_history STATIC
 target_include_directories(mapp_history PUBLIC libs/history/include)
 target_link_libraries(mapp_history PUBLIC mapp_import mapp_project)
 
-add_library(mapp_project STATIC libs/project/src/project.cpp)
+add_library(mapp_project STATIC libs/project/src/project.cpp libs/project/src/import_revision.cpp)
 target_include_directories(mapp_project PUBLIC libs/project/include)
 target_link_libraries(mapp_project PUBLIC mapp_import)
 if(MSVC)
@@ -45,6 +45,10 @@ target_link_libraries(mapp PRIVATE mapp_compare)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(test_import_revision tests/import-revision.cpp)
+    target_link_libraries(test_import_revision PRIVATE mapp_project)
+    add_test(NAME import_revision COMMAND test_import_revision)
+
     add_executable(test_accounting tests/accounting.cpp)
     target_link_libraries(test_accounting PRIVATE mapp_history)
     add_test(NAME accounting COMMAND test_accounting accounting.har)

@@ -12,6 +12,18 @@ Use ordinary filenames. The special name `:memory:` and SQLite `file:` URIs are 
 
 Run `ctest --preset core-debug -R '^project$' -V` to exercise rollback after a conflicting ordinal, cancellation, policy changes, embedded NULs, index reconstruction and project separation.
 
+## Importing a corrected file
+
+Call `import_revision(project, source, review)` on a binary stream. Give each new input a separate local review. With no review, every otherwise valid row is excluded. Use `describe_import(report)` to display the result without filenames or source values.
+
+| Result | Effect on this project |
+| --- | --- |
+| `archive.malformed`, `archive.unsupported_version`, `archive.limit`, `archive.read_failure` | No revision saved, even if the reader encountered valid entries first. |
+| `entry.invalid`, `entry.oversize`, `entry.excluded` | A new revision contains the valid approved neighbors and the skipped positions with reasons. A valid file may have no admitted rows. |
+| Storage failure | The write rolls back and raises `ProjectError`. |
+
+For example, an invalid second entry gives `ordinal 2 | entry.invalid`. Open a corrected file and call the same function again with its own approvals. A successful retry creates a new revision. Both the original and partial snapshots remain readable. Run `ctest --preset core-debug -R '^import_revision$' -V` to replay the example.
+
 ## Saved views
 
 `SavedView(project, revision).select()` returns a project-qualified revision and the original ordinals of its admitted rows. An excluded position leaves a gap. A predicate can hide rows without renumbering them.
