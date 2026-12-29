@@ -96,7 +96,7 @@ The milestone summaries, [proxy tasks](#live-intercepting-proxy) and [desktop wo
 
 - [x] [MAP-001] Approve the project scope, code license, contribution rules and ownership of the [first release](#first-release-decision).
 - [x] [MAP-002] Publish a one-page comparison specification with inputs, allowed operations, tie behavior, missing data and output states. [Lines v1 specification](docs/lines-v1.md)
-- [ ] [MAP-003] Write the delivery example, an empty-file case, a missing-file case and a text pair with no common lines. Record the expected answers by hand.
+- [x] [MAP-003] Write the delivery example, an empty-file case, a missing-file case and a text pair with no common lines. Record the expected answers by hand. [Examples and expected alignments](fixtures/lines-v1/README.md)
 - [ ] [MAP-004] Create a C++20 project with a static comparison library, a CLI and a CTest target. Pin tools and run formatting and tests with MSVC on Windows and GCC on Linux.
 - [ ] [MAP-025] Build one accessible mock-up of the comparison result. Ask three people which occurrence disappeared and record how they answer.
 - [ ] [MAP-029] Publish the first decision records covering the C++ standard, library boundaries, dependency management and public evidence strategy.

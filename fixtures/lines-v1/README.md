@@ -1,0 +1,31 @@
+# Lines v1 examples
+
+Use the [Lines v1 rules](../../docs/lines-v1.md) and the original bytes in this directory. The filenames in the table are relative to this page. The missing input is intentionally absent. Each pair is written as (left ordinal, right ordinal), counting from 1. The table lists every optimal alignment.
+
+| Case | Left | Right | Retained | Optimal alignments | Result |
+| --- | --- | --- | --- | --- | --- |
+| DIFF-01 | `before.txt` | `after.txt` | 2 | [(1,1),(3,2)] or [(2,1),(3,2)] | Different, one deletion |
+| EMPTY | `empty.txt` | `empty.txt` | 0 | [] | Agree |
+| MISSING | `absent.txt` | `empty.txt` | Unknown | Unknown | Incomplete |
+| DISJOINT | `standard.txt` | `express.txt` | 0 | [] | Different, one insertion and one deletion |
+| CROSSING | `after.txt` | `reverse.txt` | 1 | [(1,2)] or [(2,1)] | Different, one insertion and one deletion |
+| IDENTICAL | `before.txt` | `before.txt` | 3 | [(1,1),(2,2),(3,3)] | Agree |
+
+## The missing delivery option
+
+| Before | After |
+| --- | --- |
+| 1 · standard | 1 · standard |
+| 2 · standard | 2 · express |
+| 3 · express | |
+
+The right side has only two lines. Both can match, so the optimum is two. The last line can only match (3,2). That pair is required. Forbid it and only one line can match. Either left copy of `standard` can match the first right line, making (1,1) and (2,1) optional. All other pairs are excluded.
+
+The default alignment keeps the first copy. The alternative keeps the second. Both retain the same ordered values. Neither establishes which occurrence someone deleted.
+
+## Checking the other answers by hand
+
+- Two zero-byte files supply two empty lists. Their only alignment contains zero pairs. A missing file supplies no list, so no optimum or agreement can be inferred.
+- The single-line files have different values. The empty alignment is optimal even though deletion and insertion can happen in either order.
+- In CROSSING, keeping both values would reverse their order. Each singleton is possible, and neither pair is required.
+- In IDENTICAL, retaining all three positions requires the identity pairing in order. Even the two repeated values have forced matches here.
