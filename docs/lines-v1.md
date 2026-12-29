@@ -10,7 +10,7 @@ Identify an occurrence by the input side and its one-based ordinal. Keep its ori
 
 ## Which occurrences match?
 
-Pair equal values in strictly increasing order on **both** sides. A match retains one line at no cost. Inserting or deleting one occurrence costs one. A replacement costs two. An optimal alignment retains the largest number of pairs. For lengths `m` and `n` and optimum `k`, the minimum edit cost is `m + n − 2k`.
+Pair equal values in strictly increasing order on **both** sides. A match retains one line at no cost. Inserting or deleting one occurrence costs one. A replacement consists of one deletion and one insertion, in either order. There is no separate replacement operation. An optimal alignment retains the largest number of pairs. For lengths `m` and `n` and optimum `k`, the minimum edit cost is `m + n − 2k`.
 
 Display one optimum, choosing the lexicographically first list of (left, right) ordinal pairs by default. A different tie choice may change the displayed pairs. Across all optimal alignments, a pair is **forced** (required) if present in every one, **optional** if present in some, and **excluded** if present in none. Use these labels only after an exact result. They describe the model and cannot identify the original author or the actual history of an edit.
 
