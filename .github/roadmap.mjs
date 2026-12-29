@@ -33,8 +33,21 @@ for (const row of lines('.github/roadmap.tsv').slice(1)) {
   tasks.set(key, {key, stage, area, kind, deps, title, acceptance, priority, scope: []})
 }
 
+const published = new Map()
+const numbers = new Set()
 let boxes = 0
 for (const [i, line] of lines('ROADMAP.md').entries()) {
+  const link = line.match(/^\[(MAP-\d{3})\]: (\S+)$/)
+  if (link) {
+    const [, key, url] = link
+    const number = Number(url.split('/').pop())
+    assert(tasks.has(key) && !published.has(key), 'Unknown or duplicate link ' + key)
+    assert(number > 0 && Number.isSafeInteger(number) && !numbers.has(number), 'Bad issue number ' + key)
+    assert.equal(url, base + '/issues/' + number)
+    published.set(key, number)
+    numbers.add(number)
+    continue
+  }
   const box = /^- \[[ xX]\] /.test(line)
   const match = line.match(/^(?:- \[[ xX]\] |\| )?\[(MAP-\d{3})\] (.*)$/)
   if (box) {
@@ -68,6 +81,9 @@ function visit(t) {
 }
 for (const task of tasks.values()) visit(task)
 console.log(ordered.length + ' unique tasks, ' + boxes + ' checkboxes, acyclic prerequisites.')
+if (published.size !== tasks.size) {
+  console.warn('Add links after publishing:', [...tasks.keys()].filter(k => !published.has(k)))
+}
 
 const labels = new Map([['roadmap', ['222222', 'Tracked in the MAPP roadmap']]])
 labels.set('kind:tracking', ['344259', 'Milestone parent. Claim a sub-issue instead.'])
@@ -151,6 +167,11 @@ for (const issue of await list('issues?state=all&sort=created&direction=asc')) {
   if (!tasks.has(key)) continue
   assert(!issues.has(key), 'Duplicate task ' + key)
   issues.set(key, issue)
+}
+
+// Never silently replace a published issue if its marker was edited away.
+for (const [key, number] of published) {
+  assert.equal(issues.get(key)?.number, number, 'Check published issue marker and link for ' + key)
 }
 
 // Attach by GitHub database ID, never by display number. Keep any unrelated parent intact.

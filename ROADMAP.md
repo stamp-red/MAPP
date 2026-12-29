@@ -78,15 +78,15 @@ The CLI delivers steps 2 and 3 first using two plain text files. The full exerci
 
 | Milestone | Outcome | Depends on | Indicative effort |
 | --- | --- | --- | --- |
-| M0 · Foundation | A public contract and a buildable repository | Maintainer decisions | 1–2 person-weeks |
-| M1 · 0.1 | Compare two local files and explain ambiguity | M0 | 3–5 person-weeks |
-| M2 · 0.2 | Open a saved HTTP archive and account for every entry | M1 | 4–6 person-weeks |
-| M3 · 0.3 | Navigate history and compare records in a desktop project | M2 | 5–8 person-weeks |
-| M4 · 0.4 | Exchange a reviewed, reproducible evidence bundle | M3 | 4–6 person-weeks |
-| M5 · 0.5 | Compare reports when row identities are incomplete | M1, M4 for integration | 4–7 person-weeks |
-| M6 · 0.6 | Use the same comparison profiles in CI and the desktop app | M4, M5 | 3–5 person-weeks |
-| M7 · 0.9 | Run a public beta with measured usability and recovery tests | M3–M6 | 4–7 person-weeks |
-| M8 · 1.0 | Ship a stable file format, upgrade path and supported application | M7 | 3–5 person-weeks |
+| [M0 · Foundation](https://github.com/stamp-red/MAPP/issues/101) · 10 tasks | A public contract and a buildable repository | Maintainer decisions | 1–2 person-weeks |
+| [M1 · 0.1](https://github.com/stamp-red/MAPP/issues/102) · 10 tasks | Compare two local files and explain ambiguity | M0 | 3–5 person-weeks |
+| [M2 · 0.2](https://github.com/stamp-red/MAPP/issues/103) · 12 tasks | Open a saved HTTP archive and account for every entry | M1 | 4–6 person-weeks |
+| [M3 · 0.3](https://github.com/stamp-red/MAPP/issues/104) · 17 tasks | Navigate history and compare records in a desktop project | M2 | 5–8 person-weeks |
+| [M4 · 0.4](https://github.com/stamp-red/MAPP/issues/105) · 12 tasks | Exchange a reviewed, reproducible evidence bundle | M3 | 4–6 person-weeks |
+| [M5 · 0.5](https://github.com/stamp-red/MAPP/issues/106) · 7 tasks | Compare reports when row identities are incomplete | M1, M4 for integration | 4–7 person-weeks |
+| [M6 · 0.6](https://github.com/stamp-red/MAPP/issues/107) · 8 tasks | Use the same comparison profiles in CI and the desktop app | M4, M5 | 3–5 person-weeks |
+| [M7 · 0.9](https://github.com/stamp-red/MAPP/issues/108) · 6 tasks | Run a public beta with measured usability and recovery tests | M3–M6 | 4–7 person-weeks |
+| [M8 · 1.0](https://github.com/stamp-red/MAPP/issues/109) · 8 tasks | Ship a stable file format, upgrade path and supported application | M7 | 3–5 person-weeks |
 
 The initial estimate is **31–51 person-weeks** of engineering and documentation. It excludes waiting for reviewers, platform distribution approvals and ongoing maintenance. Re-estimate after the first CLI release and again after real desktop measurements. Keep the dates open until the team has delivered two milestones.
 
@@ -702,13 +702,15 @@ The [10 tracking issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+l
 
 Each **MAP** link identifies one unit of work. Several checkboxes can belong to the same issue. The MAP key is stable even if the GitHub issue number differs. GitHub tracks current ownership and progress. Check a roadmap box in the pull request that delivers its evidence. Keep the key in place.
 
+**Where to start** · [MAP-002] defines the comparison rules, [MAP-023] supplies safe issue templates and [MAP-029] documents the C++ design. These tasks have no prerequisite issues. Maintainers can decide [MAP-001] and [MAP-022] in parallel. Read [AGENTS.md](AGENTS.md) for the short version of the workflow.
+
 ### Claim one task
 
 1. Choose an unassigned `state:ready` issue. Read the acceptance test and check that all prerequisite issues closed as completed. A closed duplicate or canceled task needs maintainer review. `state:later` means the proposal still needs promotion. `kind:decision` requires a human decision.
 2. With repository write access, run the **MAPP roadmap** workflow on `main`. Choose `claim`, supply the MAP key and a unique, non-sensitive agent identifier. Use a distinct identifier for each agent even if they share a GitHub login. The workflow serializes claims and records the agent on the issue.
 3. Wait for success and reread the issue. Start only if the claim names your agent and GitHub login. If another agent won, pick another task. Contributors without write access can request assignment in a comment and wait for confirmation.
 
-Example for an available MAP-002, using a distinct agent identifier for this run.
+Example for an available MAP-002, using a distinct agent identifier for this run. Replace `editor-42` with your own identifier and check the returned workflow run before starting.
 
 ```sh
 gh workflow run roadmap.yml --ref main -f operation=claim -f task=MAP-002 -f agent=editor-42
@@ -722,16 +724,16 @@ Use a clean checkout or a separate worktree for each issue. Fetch the latest def
 git fetch origin main
 git switch -c work/map-002-lines-spec origin/main
 # Implement the scoped change and run the checks described in the issue.
-git add -- <changed-files>
+git add -- docs/formats/lines-v1.md ROADMAP.md
 git commit -m "MAP-002 Define Lines v1 comparison semantics"
 git push -u origin work/map-002-lines-spec
-gh pr create --base main --title "MAP-002 Define Lines v1" --body-file <review-notes-file>
+gh pr create --base main --title "MAP-002 Define Lines v1" --body-file ../review-notes.md
 ```
 
-Replace the angle-bracket placeholders with actual file paths. Include `Closes #<issue-number>` using the GitHub number, a summary, verification commands and results, remaining risks and any affected fixtures. Use synthetic data. Run `node .github/roadmap.mjs check` for roadmap edits and the native test preset once MAP-004 supplies it. Do not mark checks as passed if they were unavailable.
+Use the actual paths for your change and prepare the PR notes before running `gh pr create`. Include `Closes #<issue-number>` using the GitHub number, a summary, verification commands and results, remaining risks and any affected fixtures. Use synthetic data. Run `node .github/roadmap.mjs check` for roadmap edits and the native test preset once MAP-004 supplies it. Do not mark checks as passed if they were unavailable.
 
 - **Review** · Link the PR in the issue and run `review` with the same task and agent inputs. Resolve feedback on the same branch. A claim grants no additional repository permissions.
-- **Handoff** · If work stops, comment with progress, tests, branch, PR and remaining blockers. Use `release` with the same inputs to free your claim. Preserve unfinished work. A maintainer can recover an abandoned claim after confirming the prior owner has stopped.
+- **Handoff** · If work stops, comment with progress, tests, branch, PR and remaining blockers. Use `release` with the same inputs to free your claim. Preserve unfinished work. For a confirmed abandoned claim, a maintainer can remove the assignee, claim line and active state label before running `refresh`.
 - **Merge** · An authorized maintainer or agent may merge after required checks and independent review pass, the acceptance test is met and any human approvals are recorded. Respect repository rules. Never approve your own change. Use `gh pr merge <pr-number> --squash --delete-branch` for the reviewed task branch when authorized.
 - **Cleanup** · Verify the PR is merged into `main`, the issue closed as completed and the remote task branch is gone. Fetch with `git fetch --prune origin`. Return to `main` and update with `git pull --ff-only` in a clean checkout. Only remove the merged task's own branch. Keep unrelated branches and worktrees intact.
 - **Unblock** · Closing or reopening a tracked issue refreshes eligibility. If an automated closure produces no workflow run, use `refresh` on `main`. Check the dependent issues before claiming the next task.
@@ -811,6 +813,8 @@ Protect the exact CLI, the privacy boundary, the count reconciliation and the ab
 
 ### After 1.0
 
+[Track the ten future proposals](https://github.com/stamp-red/MAPP/issues/110). Each needs a maintainer decision before promotion.
+
 | Candidate | Start only when | First experiment |
 | --- | --- | --- |
 | [MAP-091] Application diagnostics | Teams need a simpler way to supply approved records. | Read a local append-only file emitted by a sample application, with the same admission policy as imported history. |
@@ -823,3 +827,106 @@ Protect the exact CLI, the privacy boundary, the count reconciliation and the ab
 ---
 
 **The first public proof of value is small.** Give someone the two delivery files and the C++ CLI. Let them see what changed, what remains ambiguous and how to verify the answer themselves. Build the rest of MAPP around that experience.
+
+<!-- Published tasks. Preserve the MAP keys when updating checkboxes. -->
+
+[MAP-001]: https://github.com/stamp-red/MAPP/issues/1
+[MAP-002]: https://github.com/stamp-red/MAPP/issues/2
+[MAP-003]: https://github.com/stamp-red/MAPP/issues/3
+[MAP-004]: https://github.com/stamp-red/MAPP/issues/4
+[MAP-005]: https://github.com/stamp-red/MAPP/issues/5
+[MAP-006]: https://github.com/stamp-red/MAPP/issues/6
+[MAP-007]: https://github.com/stamp-red/MAPP/issues/7
+[MAP-008]: https://github.com/stamp-red/MAPP/issues/8
+[MAP-009]: https://github.com/stamp-red/MAPP/issues/9
+[MAP-010]: https://github.com/stamp-red/MAPP/issues/12
+[MAP-011]: https://github.com/stamp-red/MAPP/issues/17
+[MAP-012]: https://github.com/stamp-red/MAPP/issues/18
+[MAP-013]: https://github.com/stamp-red/MAPP/issues/19
+[MAP-014]: https://github.com/stamp-red/MAPP/issues/20
+[MAP-015]: https://github.com/stamp-red/MAPP/issues/22
+[MAP-016]: https://github.com/stamp-red/MAPP/issues/23
+[MAP-017]: https://github.com/stamp-red/MAPP/issues/27
+[MAP-018]: https://github.com/stamp-red/MAPP/issues/28
+[MAP-019]: https://github.com/stamp-red/MAPP/issues/30
+[MAP-020]: https://github.com/stamp-red/MAPP/issues/31
+[MAP-021]: https://github.com/stamp-red/MAPP/issues/13
+[MAP-022]: https://github.com/stamp-red/MAPP/issues/32
+[MAP-023]: https://github.com/stamp-red/MAPP/issues/33
+[MAP-024]: https://github.com/stamp-red/MAPP/issues/14
+[MAP-025]: https://github.com/stamp-red/MAPP/issues/34
+[MAP-026]: https://github.com/stamp-red/MAPP/issues/10
+[MAP-027]: https://github.com/stamp-red/MAPP/issues/11
+[MAP-028]: https://github.com/stamp-red/MAPP/issues/15
+[MAP-029]: https://github.com/stamp-red/MAPP/issues/16
+[MAP-030]: https://github.com/stamp-red/MAPP/issues/21
+[MAP-031]: https://github.com/stamp-red/MAPP/issues/24
+[MAP-032]: https://github.com/stamp-red/MAPP/issues/25
+[MAP-033]: https://github.com/stamp-red/MAPP/issues/26
+[MAP-034]: https://github.com/stamp-red/MAPP/issues/35
+[MAP-035]: https://github.com/stamp-red/MAPP/issues/38
+[MAP-036]: https://github.com/stamp-red/MAPP/issues/29
+[MAP-037]: https://github.com/stamp-red/MAPP/issues/39
+[MAP-038]: https://github.com/stamp-red/MAPP/issues/40
+[MAP-039]: https://github.com/stamp-red/MAPP/issues/41
+[MAP-040]: https://github.com/stamp-red/MAPP/issues/36
+[MAP-041]: https://github.com/stamp-red/MAPP/issues/42
+[MAP-042]: https://github.com/stamp-red/MAPP/issues/37
+[MAP-043]: https://github.com/stamp-red/MAPP/issues/43
+[MAP-044]: https://github.com/stamp-red/MAPP/issues/44
+[MAP-045]: https://github.com/stamp-red/MAPP/issues/45
+[MAP-046]: https://github.com/stamp-red/MAPP/issues/46
+[MAP-047]: https://github.com/stamp-red/MAPP/issues/47
+[MAP-048]: https://github.com/stamp-red/MAPP/issues/48
+[MAP-049]: https://github.com/stamp-red/MAPP/issues/49
+[MAP-050]: https://github.com/stamp-red/MAPP/issues/50
+[MAP-051]: https://github.com/stamp-red/MAPP/issues/51
+[MAP-052]: https://github.com/stamp-red/MAPP/issues/52
+[MAP-053]: https://github.com/stamp-red/MAPP/issues/53
+[MAP-054]: https://github.com/stamp-red/MAPP/issues/54
+[MAP-055]: https://github.com/stamp-red/MAPP/issues/55
+[MAP-056]: https://github.com/stamp-red/MAPP/issues/56
+[MAP-057]: https://github.com/stamp-red/MAPP/issues/57
+[MAP-058]: https://github.com/stamp-red/MAPP/issues/58
+[MAP-059]: https://github.com/stamp-red/MAPP/issues/59
+[MAP-060]: https://github.com/stamp-red/MAPP/issues/60
+[MAP-061]: https://github.com/stamp-red/MAPP/issues/61
+[MAP-062]: https://github.com/stamp-red/MAPP/issues/62
+[MAP-063]: https://github.com/stamp-red/MAPP/issues/63
+[MAP-064]: https://github.com/stamp-red/MAPP/issues/64
+[MAP-065]: https://github.com/stamp-red/MAPP/issues/65
+[MAP-066]: https://github.com/stamp-red/MAPP/issues/66
+[MAP-067]: https://github.com/stamp-red/MAPP/issues/67
+[MAP-068]: https://github.com/stamp-red/MAPP/issues/68
+[MAP-069]: https://github.com/stamp-red/MAPP/issues/69
+[MAP-070]: https://github.com/stamp-red/MAPP/issues/70
+[MAP-071]: https://github.com/stamp-red/MAPP/issues/71
+[MAP-072]: https://github.com/stamp-red/MAPP/issues/72
+[MAP-073]: https://github.com/stamp-red/MAPP/issues/73
+[MAP-074]: https://github.com/stamp-red/MAPP/issues/74
+[MAP-075]: https://github.com/stamp-red/MAPP/issues/75
+[MAP-076]: https://github.com/stamp-red/MAPP/issues/76
+[MAP-077]: https://github.com/stamp-red/MAPP/issues/77
+[MAP-078]: https://github.com/stamp-red/MAPP/issues/78
+[MAP-079]: https://github.com/stamp-red/MAPP/issues/79
+[MAP-080]: https://github.com/stamp-red/MAPP/issues/80
+[MAP-081]: https://github.com/stamp-red/MAPP/issues/81
+[MAP-082]: https://github.com/stamp-red/MAPP/issues/82
+[MAP-083]: https://github.com/stamp-red/MAPP/issues/83
+[MAP-084]: https://github.com/stamp-red/MAPP/issues/84
+[MAP-085]: https://github.com/stamp-red/MAPP/issues/85
+[MAP-086]: https://github.com/stamp-red/MAPP/issues/86
+[MAP-087]: https://github.com/stamp-red/MAPP/issues/87
+[MAP-088]: https://github.com/stamp-red/MAPP/issues/88
+[MAP-089]: https://github.com/stamp-red/MAPP/issues/89
+[MAP-090]: https://github.com/stamp-red/MAPP/issues/90
+[MAP-091]: https://github.com/stamp-red/MAPP/issues/91
+[MAP-092]: https://github.com/stamp-red/MAPP/issues/92
+[MAP-093]: https://github.com/stamp-red/MAPP/issues/93
+[MAP-094]: https://github.com/stamp-red/MAPP/issues/94
+[MAP-095]: https://github.com/stamp-red/MAPP/issues/95
+[MAP-096]: https://github.com/stamp-red/MAPP/issues/96
+[MAP-097]: https://github.com/stamp-red/MAPP/issues/97
+[MAP-098]: https://github.com/stamp-red/MAPP/issues/98
+[MAP-099]: https://github.com/stamp-red/MAPP/issues/99
+[MAP-100]: https://github.com/stamp-red/MAPP/issues/100
