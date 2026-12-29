@@ -15,14 +15,14 @@ Imagine two full logs, each with one marked entry. In one log the mark is on the
 [See the log model](./research/Papers/STAMP-I-Log-Retention.pdf#page=8) · [Check Theorem 3.2](./research/Proof-Audits/STAMP-I-Log-Retention-Audit.pdf#page=5)
 
 <p>
-<a href="https://github.com/stamp-red/MAPP/tree/main/research" title="Mathematical foundations"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./research/art/foundations-still.webp"><img src="./research/art/foundations.webp" width="100%" align="top" alt="Mathematical foundations — A moth rises from an open book. Open the six-paper collection."></picture></a>
+<a href="https://github.com/stamp-red/MAPP/tree/main/research" title="Mathematical foundations"><picture><source media="(max-width: 719px) and (prefers-reduced-motion: reduce)" srcset="./research/art/foundations-mobile-still.webp"><source media="(prefers-reduced-motion: reduce)" srcset="./research/art/foundations-still.webp"><source media="(max-width: 719px)" srcset="./research/art/foundations-mobile.webp"><img src="./research/art/foundations.webp" width="100%" align="top" alt="Research — A moth rises from a book between six paper titles. Open the collection."></picture></a>
 </p>
 
 ### [The research collection](./research/README.md)
 
-- **What must we keep?** [Log retention](./research/index/I.md) and [text comparison](./research/index/II.md) ask which facts we can still infer from a summary or an ambiguous match.
-- **Who still has access?** [Link expiry](./research/index/III.md) and [site permissions](./research/index/IV.md) separate access to a link from possession of a copy, and current grants from future defaults.
-- **What can we conclude?** [Report changes](./research/index/V.md) and [project isolation](./research/index/VI.md) study uncertain identities and the information revealed by a sequence of observations.
+- **What must we keep?** [Log retention](./research/Papers/STAMP-I-Log-Retention.pdf) and [text comparison](./research/Papers/STAMP-II-Text-Comparison.pdf) ask which facts we can still infer from a summary or an ambiguous match.
+- **Who still has access?** [Link expiry](./research/Papers/STAMP-III-Link-Expiry.pdf) and [site permissions](./research/Papers/STAMP-IV-Site-Permissions.pdf) separate access to a link from possession of a copy, and current grants from future defaults.
+- **What can we conclude?** [Report changes](./research/Papers/STAMP-V-Report-Changes.pdf) and [project isolation](./research/Papers/STAMP-VI-Project-Isolation.pdf) study uncertain identities and the information revealed by a sequence of observations.
 
 ### How to review a result
 

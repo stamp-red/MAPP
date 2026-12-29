@@ -4,7 +4,7 @@
 
 # VI · What Does Project Isolation Guarantee?
 
-[Read the paper](../Papers/STAMP-VI-Project-Isolation.pdf) · [Open the proof audit](../Proof-Audits/STAMP-VI-Project-Isolation-Audit.pdf) · 72 indexed results
+[Read the full paper (40 pages)](../Papers/STAMP-VI-Project-Isolation.pdf) · [Download PDF](https://raw.githubusercontent.com/stamp-red/MAPP/main/research/Papers/STAMP-VI-Project-Isolation.pdf) · [Open the proof audit](../Proof-Audits/STAMP-VI-Project-Isolation-Audit.pdf) · 72 indexed results
 
 Each row links a statement to its internal review note. The table shows printed page numbers. If GitHub opens at the cover, download the PDF. For the paper, add two to the printed page to get the PDF page. Audit page numbers match the PDF.
 

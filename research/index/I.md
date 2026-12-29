@@ -4,7 +4,7 @@
 
 # I · How Much of a Log Must a Counter Remember?
 
-[Read the paper](../Papers/STAMP-I-Log-Retention.pdf) · [Open the proof audit](../Proof-Audits/STAMP-I-Log-Retention-Audit.pdf) · 87 indexed results
+[Read the full paper (43 pages)](../Papers/STAMP-I-Log-Retention.pdf) · [Download PDF](https://raw.githubusercontent.com/stamp-red/MAPP/main/research/Papers/STAMP-I-Log-Retention.pdf) · [Open the proof audit](../Proof-Audits/STAMP-I-Log-Retention-Audit.pdf) · 87 indexed results
 
 Each row links a statement to its internal review note. The table shows printed page numbers. If GitHub opens at the cover, download the PDF. For the paper, add two to the printed page to get the PDF page. Audit page numbers match the PDF.
 

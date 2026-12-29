@@ -4,7 +4,7 @@
 
 # II · Which Matches Survive a Change of Alignment?
 
-[Read the paper](../Papers/STAMP-II-Text-Comparison.pdf) · [Open the proof audit](../Proof-Audits/STAMP-II-Text-Comparison-Audit.pdf) · 57 indexed results
+[Read the full paper (27 pages)](../Papers/STAMP-II-Text-Comparison.pdf) · [Download PDF](https://raw.githubusercontent.com/stamp-red/MAPP/main/research/Papers/STAMP-II-Text-Comparison.pdf) · [Open the proof audit](../Proof-Audits/STAMP-II-Text-Comparison-Audit.pdf) · 57 indexed results
 
 Each row links a statement to its internal review note. The table shows printed page numbers. If GitHub opens at the cover, download the PDF. For the paper, add two to the printed page to get the PDF page. Audit page numbers match the PDF.
 

@@ -4,7 +4,7 @@
 
 # V · What Changed Between Two Security Reports?
 
-[Read the paper](../Papers/STAMP-V-Report-Changes.pdf) · [Open the proof audit](../Proof-Audits/STAMP-V-Report-Changes-Audit.pdf) · 51 indexed results
+[Read the full paper (37 pages)](../Papers/STAMP-V-Report-Changes.pdf) · [Download PDF](https://raw.githubusercontent.com/stamp-red/MAPP/main/research/Papers/STAMP-V-Report-Changes.pdf) · [Open the proof audit](../Proof-Audits/STAMP-V-Report-Changes-Audit.pdf) · 51 indexed results
 
 Each row links a statement to its internal review note. The table shows printed page numbers. If GitHub opens at the cover, download the PDF. For the paper, add two to the printed page to get the PDF page. Audit page numbers match the PDF.
 

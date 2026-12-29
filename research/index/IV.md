@@ -4,7 +4,7 @@
 
 # IV · Exact Site Permissions in Burp Suite DAST
 
-[Read the paper](../Papers/STAMP-IV-Site-Permissions.pdf) · [Open the proof audit](../Proof-Audits/STAMP-IV-Site-Permissions-Audit.pdf) · 54 indexed results
+[Read the full paper (28 pages)](../Papers/STAMP-IV-Site-Permissions.pdf) · [Download PDF](https://raw.githubusercontent.com/stamp-red/MAPP/main/research/Papers/STAMP-IV-Site-Permissions.pdf) · [Open the proof audit](../Proof-Audits/STAMP-IV-Site-Permissions-Audit.pdf) · 54 indexed results
 
 Each row links a statement to its internal review note. The table shows printed page numbers. If GitHub opens at the cover, download the PDF. For the paper, add two to the printed page to get the PDF page. Audit page numbers match the PDF.
 
