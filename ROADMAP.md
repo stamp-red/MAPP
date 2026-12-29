@@ -99,7 +99,7 @@ The milestone summaries, [proxy tasks](#live-intercepting-proxy) and [desktop wo
 - [x] [MAP-003] Write the delivery example, an empty-file case, a missing-file case and a text pair with no common lines. Record the expected answers by hand. [Examples and expected alignments](fixtures/lines-v1/README.md)
 - [x] [MAP-004] Create a C++20 project with a static comparison library, a CLI and a CTest target. Pin tools and run formatting and tests with MSVC on Windows and GCC on Linux. [Build instructions](docs/toolchain.md)
 - [ ] [MAP-025] Build one accessible mock-up of the comparison result. Ask three people which occurrence disappeared and record how they answer.
-- [ ] [MAP-029] Publish the first decision records covering the C++ standard, library boundaries, dependency management and public evidence strategy.
+- [x] [MAP-029] Publish the first decision records covering the C++ standard, library boundaries, dependency management and public evidence strategy. [Decisions 001–004](docs/decisions/README.md)
 
 **Exit demonstration** — A contributor can check out the repository, run one documented test command and explain why the delivery example contains an ambiguous match. No private paper or downloaded sample is required.
 
@@ -609,6 +609,8 @@ Every profile has a stable name, version and published examples. Applying an opt
 **Default rule** — A missing required observation yields an incomplete comparison. Two identical redaction placeholders cannot establish that the original values matched. A profile may omit a field on purpose if the report declares that omission and limits its conclusion accordingly.
 
 ## Architecture
+
+Read the [design decisions](docs/decisions/README.md) for the current build, ownership of data and criteria for pending choices.
 
 Start with one local application, a C++ proxy service, one shared comparison engine and two clients. Keep the algorithms independent of the desktop framework. A contributor should be able to reproduce a reported comparison bug from a tiny fixture without starting the GUI.
 
