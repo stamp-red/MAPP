@@ -21,6 +21,10 @@ target_link_libraries(mapp_compare PUBLIC mapp_model)
 target_include_directories(mapp_compare PUBLIC libs/compare/include)
 target_compile_features(mapp_compare PUBLIC cxx_std_20)
 
+add_library(mapp_import STATIC libs/import/src/har.cpp)
+target_include_directories(mapp_import PUBLIC libs/import/include)
+target_link_libraries(mapp_import PUBLIC mapp_model)
+
 add_executable(mapp apps/cli/main.cpp)
 target_link_libraries(mapp PRIVATE mapp_compare)
 
@@ -31,6 +35,12 @@ if(BUILD_TESTING)
     add_executable(mapp_fixtures fixtures/har-v1/generate.cpp)
     add_test(NAME har_corpora COMMAND ${CMAKE_COMMAND}
         "-DGENERATOR=$<TARGET_FILE:mapp_fixtures>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/har-corpora.cmake")
+    set_tests_properties(har_corpora PROPERTIES FIXTURES_SETUP har_data)
+
+    add_executable(test_har_import tests/har-import.cpp)
+    target_link_libraries(test_har_import PRIVATE mapp_import)
+    add_test(NAME har_import COMMAND test_har_import accounting.har)
+    set_tests_properties(har_import PROPERTIES FIXTURES_REQUIRED har_data)
 
     # Keep the exhaustive reference independent of all production libraries.
     add_executable(mapp_reference reference/lines.cpp)

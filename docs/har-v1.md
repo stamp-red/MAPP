@@ -60,4 +60,14 @@ For this exact fixture the local reviewer approves all four rows with the label 
 | 3 | Unavailable | No text was supplied. The size of eight is irrelevant. |
 | 4 | Unsupported | An encoding was supplied. No encoded or decoded bytes survive. |
 
-Run `ctest --preset core-debug -R har_policy` after the [headless build](toolchain.md). This checks matrix coverage and the four source cases. Import and storage behavior have separate acceptance tests in [MAP-014](https://github.com/stamp-red/MAPP/issues/20).
+Run `ctest --preset core-debug -R har_policy` after the [headless build](toolchain.md). This checks matrix coverage and the four source cases.
+
+## Bounded import
+
+Pass a binary input stream and an ordinal review function to [`mapp::har::import_archive`](../libs/import/include/mapp/har.hpp). The caller must bind the review to the exact file and provide trusted route labels of 1–128 bytes. Do not reuse a review across different inputs. With no review, every valid entry is excluded.
+
+The default ceilings are 128 MiB per archive, 100,000 entries and 1 MiB per entry. Count the raw JSON bytes of each entry, including interior whitespace and omitted fields, excluding adjacent delimiters and whitespace. The reader processes one entry at a time. An entry over its limit gets an `oversize` reason before field validation and approval. The next ordinal stays unchanged. A valid row with no matching approval is `excluded`. A malformed observation in otherwise valid JSON is `invalid`.
+
+Archive limits take precedence over individual rejections. More than 32 nested containers, 4,096 keys per object, 256 decoded bytes per key, 2 MiB per decoded string or 128 bytes per number stops the entire import. Malformed JSON, repeated keys, unsupported versions and stream failures also discard the staged result. The reader accepts UTF-8 without a BOM and requires integer notation for status.
+
+Only approved records, an index of route labels to source ordinals and numeric ordinals with reason codes survive in memory. The API does no disk writes. Run `ctest --preset core-debug -R har_import` to regenerate the [accounting file](../fixtures/har-v1/README.md#accounting), compare every retained field, index and diagnostic against the expected values, and check the original bytes.
