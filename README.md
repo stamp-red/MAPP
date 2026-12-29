@@ -1,7 +1,33 @@
-<p><picture><source media="(prefers-reduced-motion: reduce)" srcset="./mapp-still.webp"><img src="./mapp.webp" width="100%" align="top" alt="MAPP — White moths circle the dark disc of a solar eclipse."></picture></p>
+<p>
+<a href="https://github.com/stamp-red/MAPP" title="MAPP on GitHub"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./mapp-still.webp"><img src="./mapp.webp" width="100%" align="top" alt="MAPP — A flock passes across an eclipse. Open the project repository."></picture></a>
+</p>
 
 **When do two security analysis tools give equivalent results?**
 
 We’re starting with the mathematics. For each comparison, we’ll spell out the assumptions, show what we can prove and publish the evidence for what we have to measure.
+
+### MAPP · Mani + PingPlus
+
+Our goal is an open-source workspace where a tester can hand a finding to a defender with enough context to check it. The first question is what that handoff needs to preserve.
+
+Imagine two full logs, each with one marked entry. In one log the mark is on the oldest entry. In the other it is on the newest. The same unmarked arrival evicts the oldest entry in each log. One counter now reads zero. The other still reads one. Yesterday’s correct count was too little information for today’s question.
+
+[See the log model](./research/Papers/STAMP-I-Log-Retention.pdf#page=8) · [Check Theorem 3.2](./research/Proof-Audits/STAMP-I-Log-Retention-Audit.pdf#page=5)
+
+<p>
+<a href="https://github.com/stamp-red/MAPP/tree/main/research" title="Mathematical foundations"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./research/art/foundations-still.webp"><img src="./research/art/foundations.webp" width="100%" align="top" alt="Mathematical foundations — A moth rises from an open book. Open the six-paper collection."></picture></a>
+</p>
+
+### [The research collection](./research/README.md)
+
+- **What must we keep?** [Log retention](./research/index/I.md) and [text comparison](./research/index/II.md) ask which facts we can still infer from a summary or an ambiguous match.
+- **Who still has access?** [Link expiry](./research/index/III.md) and [site permissions](./research/index/IV.md) separate access to a link from possession of a copy, and current grants from future defaults.
+- **What can we conclude?** [Report changes](./research/index/V.md) and [project isolation](./research/index/VI.md) study uncertain identities and the information revealed by a sequence of observations.
+
+### How to review a result
+
+Pick a result and read its assumptions beside the linked audit. A useful correction names the paper and result number, gives a small synthetic example, and shows where the expected and actual conclusions diverge. Please keep real project data and credentials out of public examples.
+
+The papers describe models. Their examples do not establish the behavior or performance of a deployed product.
 
 [STAMP](https://github.com/stamp-red) · Mani + PingPlus · Early research
