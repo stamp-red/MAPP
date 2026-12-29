@@ -10,6 +10,7 @@ Use the [Lines v1 rules](../../docs/lines-v1.md) and the original bytes in this 
 | DISJOINT | `standard.txt` | `express.txt` | 0 | [] | Different, one insertion and one deletion |
 | CROSSING | `after.txt` | `reverse.txt` | 1 | [(1,2)] or [(2,1)] | Different, one insertion and one deletion |
 | IDENTICAL | `before.txt` | `before.txt` | 3 | [(1,1),(2,2),(3,3)] | Agree |
+| DUPLICATE | `duplicate.txt` | `express.txt` | 1 | [(1,1)] or [(2,1)] | Different, one deletion |
 
 ## The missing delivery option
 
@@ -29,3 +30,4 @@ The default alignment keeps the first copy. The alternative keeps the second. Bo
 - The single-line files have different values. The empty alignment is optimal even though deletion and insertion can happen in either order.
 - In CROSSING, keeping both values would reverse their order. Each singleton is possible, and neither pair is required.
 - In IDENTICAL, retaining all three positions requires the identity pairing in order. Even the two repeated values have forced matches here.
+- In DUPLICATE, both left lines can match the only right line. They cannot both use it in one alignment. See the [fixture walkthrough](../../docs/guides/quickstart.md#add-a-tiny-example).
