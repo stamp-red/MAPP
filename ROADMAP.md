@@ -124,7 +124,7 @@ Use a documented subset of [HTTP Archive (HAR)](https://webperfwg.org/specs/HAR/
 - [x] [MAP-012] Publish a field matrix covering retained, transformed, omitted, unavailable and unsupported values. Begin with method, approved route label, status, duration, media type and explicitly approved text. [Field matrix and checkout example](docs/har-v1.md)
 - [x] [MAP-014] Stream entries through input limits and a privacy policy before storage or indexing. Keep original files unchanged. [Bounded import](docs/har-v1.md#bounded-import)
 - [x] [MAP-031] Preserve source order and occurrence identity. Let timestamp sorting change only the [view](docs/project.md#saved-views).
-- [ ] [MAP-032] Distinguish an empty response, an absent body, a removed body, an unsupported encoding and a truncated body.
+- [x] [MAP-032] Distinguish an empty response, an absent body, a removed body, an unsupported encoding and a truncated body. [Comparison fixture](fixtures/har-v1/bodies.har)
 - [x] [MAP-015] Add a lossless-within-policy snapshot mode and an explicitly bounded oldest-first history mode. Make snapshot mode the default. [History modes](docs/retention.md#history-modes)
 - [ ] [MAP-033] Explain skipped entries, eviction, retained rows and filtered rows in a single accounting view.
 - [ ] [MAP-017] Offer a local import summary and a comparison of two explicitly selected records. Keep all URLs inert.

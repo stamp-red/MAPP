@@ -44,6 +44,10 @@ target_link_libraries(mapp PRIVATE mapp_compare)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(test_body tests/body.cpp)
+    target_link_libraries(test_body PRIVATE mapp_history)
+    add_test(NAME body COMMAND test_body "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/har-v1/bodies.har")
+
     add_executable(test_saved_view tests/saved-view.cpp)
     target_link_libraries(test_saved_view PRIVATE mapp_history)
     add_test(NAME saved_view COMMAND test_saved_view)
