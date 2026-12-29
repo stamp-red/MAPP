@@ -25,9 +25,9 @@ add_library(mapp_import STATIC libs/import/src/har.cpp)
 target_include_directories(mapp_import PUBLIC libs/import/include)
 target_link_libraries(mapp_import PUBLIC mapp_model)
 
-add_library(mapp_history STATIC libs/history/src/history.cpp)
+add_library(mapp_history STATIC libs/history/src/history.cpp libs/history/src/saved_view.cpp)
 target_include_directories(mapp_history PUBLIC libs/history/include)
-target_link_libraries(mapp_history PUBLIC mapp_import)
+target_link_libraries(mapp_history PUBLIC mapp_import mapp_project)
 
 add_library(mapp_project STATIC libs/project/src/project.cpp)
 target_include_directories(mapp_project PUBLIC libs/project/include)
@@ -44,6 +44,10 @@ target_link_libraries(mapp PRIVATE mapp_compare)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(test_saved_view tests/saved-view.cpp)
+    target_link_libraries(test_saved_view PRIVATE mapp_history)
+    add_test(NAME saved_view COMMAND test_saved_view)
+
     add_executable(test_project tests/project.cpp)
     target_link_libraries(test_project PRIVATE mapp_project)
     add_test(NAME project COMMAND test_project)
