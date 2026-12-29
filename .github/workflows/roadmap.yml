@@ -1,0 +1,49 @@
+name: MAPP roadmap
+run-name: Roadmap · ${{ inputs.operation || 'refresh' }} ${{ inputs.task }} ${{ inputs.agent }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Task operation
+        type: choice
+        required: true
+        default: refresh
+        options: [refresh, publish, claim, review, release]
+      task:
+        description: MAP key for claim, review or release (e.g. MAP-002)
+        type: string
+      agent:
+        description: Unique agent identifier for this claim
+        type: string
+  issues:
+    types: [closed, reopened]
+
+permissions:
+  contents: read
+  issues: write
+
+# Serialize claims, including those from agents sharing the same GitHub login.
+concurrency:
+  group: mapp-roadmap
+  queue: max
+
+jobs:
+  roadmap:
+    if: >-
+      github.repository == 'stamp-red/MAPP' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.issue.user.login == 'github-actions[bot]' && contains(github.event.issue.labels.*.name, 'roadmap')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: node .github/roadmap.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ inputs.operation || 'refresh' }}
+          TASK: ${{ inputs.task }}
+          AGENT: ${{ inputs.agent }}

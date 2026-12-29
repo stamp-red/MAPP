@@ -1,0 +1,821 @@
+# MAPP Roadmap
+
+**Build an open-source alternative to Burp Suite for developers who need to understand HTTP behavior, compare evidence across releases, and share their conclusions safely.**
+
+MAPP should make one question unusually easy to answer. **What changed, and how do we know?** A developer should be able to open two saved records, find the difference that matters, see where the comparison is ambiguous, and hand a teammate a small file that reproduces the conclusion offline.
+
+> **Project status** · Early research · Proposal for discussion\
+> **Starting point** · [The MAPP research question](README.md) at `f0feb35`, two illustrations, no application code yet\
+> **Implementation language** · C++ for the engine, native desktop application, CLI, verifier and test tools\
+> **First release** · A local C++ command-line comparison tool with a public example anyone can verify\
+> **First desktop milestone** · A private workspace for saved HTTP history, comparison and review
+
+C++ is the implementation language. The proposed baseline is C++20 with CMake, CTest and Qt 6 Widgets. Versions, libraries, effort estimates and performance budgets are open for review. Checkboxes track work to be done. A milestone closes when its demonstration works on a clean machine and the evidence is available for review.
+
+[Agent workflow](#working-on-github) · [Vision](#what-better-means) · [First demo](#the-first-five-minutes) · [Releases](#release-plan) · [Research](#six-stamp-contracts) · [Design](#desktop-experience) · [Architecture](#architecture) · [Benchmarks](#how-we-measure-progress) · [Open source](#open-source-project) · [Backlog](#first-implementation-backlog) · [Decisions](#decisions-and-risks)
+
+## What better means
+
+The long-term ambition is a workbench people choose even when they already have access to a commercial suite. The first reason to switch should be **a comparison they can explain to someone else**. Speed, accessibility, privacy and open formats should make it worth staying.
+
+Use [HTTP history](https://portswigger.net/burp/documentation/desktop/tools/proxy/http-history), [Logger](https://portswigger.net/burp/documentation/desktop/tools/logger) and [Comparer](https://portswigger.net/burp/documentation/desktop/tools/comparer) as public references for familiar workflows. Measure a task from opening the input to confirming an answer. A similar-looking panel tells us very little about whether the task works better.
+
+| User question | What MAPP should do | How we will judge it |
+| --- | --- | --- |
+| Where did my rows go? | Separate missing input, rejected rows, retention losses and view filters. | Every row in the test set is accounted for. Clearing a filter brings back exactly the hidden rows. |
+| Is this the same response? | Let the reader switch between preserved text and a named comparison profile. | A one-field change leads to the source occurrence and the exact rule that affected it. |
+| Which repeated line survived? | Mark pairings that every optimal alignment requires and show alternatives for the rest. | The reader can identify an ambiguous pair without knowing the algorithm. |
+| Did the two reports agree? | State the overlap assumption, show the range of answers and give example pairings. | A reader can verify both endpoints and tell when the evidence is insufficient. |
+| What will my colleague receive? | Preview the exact exported fields, exclusions, annotations and remaining evidence. | A colleague can reopen a reviewed bundle offline without access to the original project. |
+| Can our team adopt it permanently? | Publish the engine, desktop app, CLI, formats, fixtures and migration tools together. | A third party can build, inspect, modify and export a project without an account or paid service. |
+
+### Who gets value first
+
+1. **Application developers** comparing a working release with a changed release using saved, sanitized HTTP examples.
+2. **QA and release engineers** checking known behavior against an agreed baseline and explaining differences in code review.
+3. **Privacy reviewers** deciding which fields can leave a workspace and what an export still reveals.
+4. **Researchers and tool maintainers** testing whether two implementations agree on a declared set of observations.
+
+Through 1.0, inputs come from user-selected local files, synthetic examples and application-generated diagnostics. The workbench operates offline. Live traffic interception, active testing and vulnerability discovery are outside this roadmap. A hosted service, arbitrary extension code and cloud AI are also outside the 1.0 dependency chain.
+
+### The research question becomes a product rule
+
+The [README](README.md) asks when two tools give equivalent results. Start every comparison by pinning five things.
+
+| Item | Example for a release comparison |
+| --- | --- |
+| Inputs | Two immutable, sanitized snapshots of the same seven named examples |
+| Observation | Response status and the ordered values of one application field |
+| Correspondence | A unique example ID in both snapshots, with duplicates reported separately |
+| Transformations | Preserve ordering and case, normalize line endings, omit a generated timestamp |
+| Evidence required | All seven examples present, the selected fields available and the profile version understood |
+
+For this task, two outputs agree if the declared observations agree for every required pair. Change the profile and it becomes a different question. Agreement on seven examples supports a claim about those seven examples. A claim about all inputs needs a separate argument.
+
+## The first five minutes
+
+Ship a built-in exercise called **The missing delivery option**. Use invented data throughout. The exercise should be useful in a release demo, in documentation, in automated tests and to a contributor reading the engine for the first time.
+
+A checkout team has saved two versions of an application response for the same example, `delivery-07`. The left file contains three lines and the right file contains two.
+
+| Before | After |
+| --- | --- |
+| `standard` | `standard` |
+| `standard` | `express` |
+| `express` | |
+
+1. Open the two example snapshots. The summary shows one paired example, both responses present and both statuses equal to 200.
+2. Select **Compare → Lines**. One occurrence of `standard` disappeared. Either old occurrence could be the one that remains. The link between the two `express` lines is forced.
+3. Select **Show another alignment**. The chosen occurrence changes. The count and the forced match stay the same.
+4. Switch to a deliberately lossy **Distinct values** profile. Both sides contain the same set. A warning says that this view ignores multiplicity and order. Go back to Lines in one action.
+5. Export the approved example with its profile and evidence. Reopen it on another machine. The reviewer can reproduce the answer and see the warning without installing a server.
+
+**The lesson** — An unchanged status, an unchanged set of values and a changed ordered list can all be true. The report should let the reader see why.
+
+The CLI delivers steps 2 and 3 first using two plain text files. The full exercise becomes the acceptance test for the desktop beta.
+
+## Release plan
+
+| Milestone | Outcome | Depends on | Indicative effort |
+| --- | --- | --- | --- |
+| M0 · Foundation | A public contract and a buildable repository | Maintainer decisions | 1–2 person-weeks |
+| M1 · 0.1 | Compare two local files and explain ambiguity | M0 | 3–5 person-weeks |
+| M2 · 0.2 | Open a saved HTTP archive and account for every entry | M1 | 4–6 person-weeks |
+| M3 · 0.3 | Navigate history and compare records in a desktop project | M2 | 5–8 person-weeks |
+| M4 · 0.4 | Exchange a reviewed, reproducible evidence bundle | M3 | 4–6 person-weeks |
+| M5 · 0.5 | Compare reports when row identities are incomplete | M1, M4 for integration | 4–7 person-weeks |
+| M6 · 0.6 | Use the same comparison profiles in CI and the desktop app | M4, M5 | 3–5 person-weeks |
+| M7 · 0.9 | Run a public beta with measured usability and recovery tests | M3–M6 | 4–7 person-weeks |
+| M8 · 1.0 | Ship a stable file format, upgrade path and supported application | M7 | 3–5 person-weeks |
+
+The initial estimate is **31–51 person-weeks** of engineering and documentation. It excludes waiting for reviewers, platform distribution approvals and ongoing maintenance. Re-estimate after the first CLI release and again after real desktop measurements. Keep the dates open until the team has delivered two milestones.
+
+### M0 · Foundation
+
+**Decision to make** — Can a new contributor reproduce the first result using only public material?
+
+- [ ] [MAP-001] Approve the project scope, code license, contribution rules and ownership of the first release.
+- [ ] [MAP-002] Publish a one-page comparison specification with inputs, allowed operations, tie behavior, missing data and output states.
+- [ ] [MAP-003] Write the delivery example, an empty-file case, a missing-file case and a text pair with no common lines. Record the expected answers by hand.
+- [ ] [MAP-004] Create a C++20 project with a static comparison library, a CLI and a CTest target. Pin tools and run formatting and tests with MSVC on Windows and GCC on Linux.
+- [ ] [MAP-025] Build one accessible mock-up of the comparison result. Ask three people which occurrence disappeared and record how they answer.
+- [ ] [MAP-029] Publish the first decision records covering the C++ standard, library boundaries, dependency management and public evidence strategy.
+
+**Exit demonstration** — A contributor can check out the repository, run one documented test command and explain why the delivery example contains an ambiguous match. No private paper or downloaded sample is required.
+
+### M1 · 0.1 · Explain a difference
+
+Deliver the smallest useful part of MAPP as a CLI. Publish a machine-readable result beside a readable terminal view.
+
+- [ ] [MAP-026] Read two UTF-8 files with explicit policies for line endings, final line terminators, empty input and invalid encoding.
+- [ ] [MAP-005] Assign each line an occurrence number and preserve its original location in the permitted input.
+- [ ] [MAP-007] Implement the bounded exact C++ comparison engine and check it against the independent enumerator from MAP-006. Keep their algorithms and build targets separate.
+- [ ] [MAP-008] Show the chosen alignment, required pairs, optional pairs and one alternative where a second optimum exists.
+- [ ] [MAP-009] Put an explicit ceiling on work. Return an incomplete result if an exact decision exceeds the budget. Keep any preview visibly separate.
+- [ ] [MAP-010] Publish a versioned JSON result, stable exit behavior and a terminal view that works without color.
+- [ ] [MAP-011] Package a downloadable CLI with the two example files and a five-minute walkthrough.
+
+**Exit demonstration** — The exact engine agrees with independent enumeration on every pair of binary sequences of length 0 through 6. Changing tie-breaking leaves the required pairs unchanged. A missing file never produces an agreement.
+
+### M2 · 0.2 · Make history accountable
+
+Use a documented subset of [HTTP Archive (HAR)](https://webperfwg.org/specs/HAR/Overview.html) as the first interchange format. Publish an example from a fictional application. [Chrome documents a sanitized HAR export](https://developer.chrome.com/docs/devtools/network/reference/) that omits certain sensitive headers. MAPP must still review every field it retains.
+
+- [ ] [MAP-012] Publish a field matrix covering retained, transformed, omitted, unavailable and unsupported values. Begin with method, approved route label, status, duration, media type and explicitly approved text.
+- [ ] [MAP-014] Stream entries through input limits and a privacy policy before storage or indexing. Keep original files unchanged.
+- [ ] [MAP-031] Preserve source order and occurrence identity. Let timestamp sorting change only the view.
+- [ ] [MAP-032] Distinguish an empty response, an absent body, a removed body, an unsupported encoding and a truncated body.
+- [ ] [MAP-015] Add a lossless-within-policy snapshot mode and an explicitly bounded oldest-first history mode. Make snapshot mode the default.
+- [ ] [MAP-033] Explain skipped entries, eviction, retained rows and filtered rows in a single accounting view.
+- [ ] [MAP-017] Offer a local import summary and a comparison of two explicitly selected records. Keep all URLs inert.
+
+**Exit demonstration** — Import a fixture with 100 entries. Reject 4 invalid entries and exclude 6 by policy. In bounded mode evict 15 of the 90 admitted entries. A filter hides 55 of the remaining 75. The view shows 20 and clearing it restores 75. Reopening the snapshot preserves these counts.
+
+### M3 · 0.3 · Make the workbench usable every day
+
+- [ ] [MAP-040] Add create, open, close and recover project actions. Start with one active project per window and explicit project identity on every operation.
+- [ ] [MAP-018] Prototype a Qt Widgets history table backed by a paged C++ model, a details pane, two comparison slots, saved views and a keyboard command palette.
+- [ ] [MAP-041] Add a timeline for recorded durations and group results by approved application labels. Explain time units, missing timings and sample counts.
+- [ ] [MAP-042] Offer preserved text, ordered lines, structured JSON and distinct-value views. Let people inspect the effect of one transformation at a time.
+- [ ] [MAP-043] Add project-local notes, bookmarks, tags and named snapshots. Keep user annotations separate from source observations.
+- [ ] [MAP-044] Test project switching, incomplete imports, interrupted writes, stale background jobs and rebuildable indexes.
+- [ ] [MAP-045] Support system appearance, high contrast, zoom, reduced motion and a single-column reading order.
+
+**Exit demonstration** — A new user opens the delivery exercise, finds the repeated line, explains the alternative pairing, saves a note and reopens the project using only the keyboard. Switching projects removes the prior project's visible state.
+
+### M4 · 0.4 · Share the smallest useful evidence
+
+- [ ] [MAP-020] Define a portable bundle containing approved observations, a profile, a manifest, a result and optional reviewed commentary.
+- [ ] [MAP-057] Build an export preview from the actual candidate output. Show exactly what a recipient gets, including filenames and metadata.
+- [ ] [MAP-056] Recompute the comparison after redaction. If the conclusion changes, show both conclusions locally and require review of the exported one.
+- [ ] [MAP-055] Support two explicit modes. A reproducible bundle includes sufficient sanitized input. A summary includes a clear limitation when independent recomputation is impossible.
+- [ ] [MAP-058] Add an offline verifier that reports missing inputs, unsupported profiles, integrity failures and disagreement with stored results separately.
+- [ ] [MAP-059] Record local export events and distinguish removing a project entry from removing an external copy.
+- [ ] [MAP-060] Provide a simple accessible HTML reading view with no scripts or remote resources.
+
+**Exit demonstration** — A second person verifies a bundle on a fresh machine without access to the project. Removing a necessary input produces an incomplete result. A synthetic value excluded by policy appears nowhere in the candidate export.
+
+### M5 · 0.5 · Compare reports honestly
+
+- [ ] [MAP-062] Specify a small CSV and JSON format for saved application review records. Publish mappings, labels, missing-value behavior and examples.
+- [ ] [MAP-063] Pair by unique stable ID where the source guarantees it. Surface duplicate, missing and contradictory identities before computing totals.
+- [ ] [MAP-064] Allow users to declare known links, forbidden links and a fixed overlap or range. Record who supplied each assumption in local project metadata.
+- [ ] [MAP-065] Test feasibility first. Show minimum and maximum counts with an example pairing for each endpoint.
+- [ ] [MAP-066] Distinguish exact sets of possible results from bounds. Label values inside a range as unverified unless their attainability was checked.
+- [ ] [MAP-068] Save an assumption change as a new comparison revision. Show how the answer changed and which assumption caused it.
+
+**Exit demonstration** — For a three-row fixture the application shows that 0, 1 and 3 agreements are attainable while 2 is impossible. A contradictory set of required links produces an explanation and no score.
+
+### M6 · 0.6 · Put the same answer in code review
+
+- [ ] [MAP-069] Ship CLI commands for importing approved snapshots, comparing them, verifying evidence and describing a profile.
+- [ ] [MAP-071] Publish a minimal CI example that consumes local build artifacts and returns a small, sanitized result.
+- [ ] [MAP-070] Let teams define required observations for a release. Treat an incomplete required observation as a separate outcome that needs review.
+- [ ] [MAP-072] Add a baseline review flow. Store the old and new profile versions, the reason for the change and a before/after result.
+- [ ] [MAP-073] Support declarative format mappings and saved views with validation, size limits and a documented compatibility policy.
+- [ ] [MAP-074] Test identical inputs through the CLI, desktop and CI paths. Compare the canonical result independently of presentation.
+
+**Exit demonstration** — A maintainer can reproduce a CI difference locally using the same evidence bundle. A missing baseline cannot silently create or approve its own replacement.
+
+### M7 · 0.9 · Public beta
+
+- [ ] [MAP-078] Invite developers, QA engineers and accessibility reviewers to complete the same scripted tasks with synthetic material.
+- [ ] [MAP-079] Publish task timings, incorrect interpretations, resource usage and failed cases. Document machine configuration and every excluded run.
+- [ ] [MAP-080] Exercise upgrades from each supported preview, canceled migrations, full disks, corrupted indexes, invalid bundles and interrupted exports.
+- [ ] [MAP-077] Build and test Windows, Linux and macOS packages on their respective systems. Publish exactly which versions were tested.
+- [ ] [MAP-081] Freeze the proposed 1.0 schemas for one release candidate cycle. Ask an independent contributor to implement a minimal result reader from the written specification.
+- [ ] [MAP-082] Triage every report of data loss, unintended disclosure, false agreement or project mixing before promoting a build.
+
+**Exit demonstration** — An independent reader reproduces the public examples. A beta user upgrades a copy of an earlier project, verifies the outcome and restores the original successfully.
+
+### M8 · 1.0 · Stable workbench
+
+- [ ] [MAP-090] Publish the application, source, reproducible examples, supported platform matrix, release checksums and dependency inventory.
+- [ ] [MAP-083] Version the project schema, comparison profiles, bundle format and CLI contract independently. Publish the exact compatibility guarantees.
+- [ ] [MAP-084] Ship offline help, a migration guide, a recovery guide, a privacy guide and short tutorials for each primary user group.
+- [ ] [MAP-085] Publish benchmark results, known limitations, open correctness questions and a maintenance policy.
+- [ ] [MAP-089] Run the [release checklist](#release-checklist) against a clean installation and an upgraded project.
+
+**Exit demonstration** — Two independent users can go from saved files to a verified review on different supported systems. Both can explain the conclusion, the omitted fields and the remaining uncertainty.
+
+## Six STAMP contracts
+
+The research input is the **28 December 2026 private review edition of STAMP Mathematical Foundations**. Its index lists 373 results across six expanded papers, accompanied by proof audits and 59 check programs. The authors describe AI-assisted review and finite checks, with no external peer review or formal certification claimed. The counts describe the collection. They say nothing about the correctness or speed of MAPP.
+
+The references below use the expanded edition's volume and result numbers. Each example defines a proposed public test using invented data. The repository should remain buildable without the archive. Keep the private manuscripts, audit material, source code and transcripts out of public releases unless separately cleared for publication.
+
+| Volume | Product decision | First checkpoint | Later work |
+| --- | --- | --- | --- |
+| I · Log retention | What survives when the history budget fills? | M2 import accounting | Composable summaries after measurement |
+| II · Text comparison | Which occurrence matches can we justify? | M1 exact comparison | Profile sensitivity and larger inputs |
+| III · Link expiry | What can we claim about exported copies? | M4 export receipts | Optional managed inventories |
+| IV · Site permissions | Which actions apply to each resource? | M4 sharing specifications | Team policy editor after 1.0 |
+| V · Report changes | What if identities were lost? | M5 comparison bounds | Multiple snapshots and restricted pairings |
+| VI · Project isolation | What can a reader in one project observe about another? | M0 design, M3 tests | Broader observers and independent review |
+
+### I. Count what actually survived
+
+**References** · I 1.2, 1.3, 2.1 and 12.1
+
+Define a bounded log by admission policy, arrival order, a fixed positive integer charge for each admitted record and an integer budget. Every admitted charge must fit individually. Evict whole records from the oldest end until the sum fits. A view predicate applies to the survivors. The charge is a unit of the declared model. Measure process memory and disk usage separately.
+
+**RET-01** · Budget 3. Admit three records with charges 1, 3 and 1. Only the first and last are tagged.
+
+| After arrival | Surviving records | Visible with the tag filter |
+| --- | --- | --- |
+| A · charge 1 | A | A |
+| B · charge 3 | B | None |
+| C · charge 1 | C | C |
+
+Applying the tag filter before retention would incorrectly leave A and C. Trimming the blocks `[A]` and `[B,C]` separately and concatenating their survivors makes the same mistake. This example blocks an attractive but incorrect parallel import optimization.
+
+- [ ] [MAP-030] Use a simple ordered queue as the reference. Compare every prefix of a generated stream against it.
+- [ ] [MAP-014] Define how oversize records are rejected before admission. Keep the rejection visible in the import summary.
+- [ ] [MAP-034] Require any compact summary to specify the queries and future operations it supports. Keep original permitted rows when arbitrary future predicates are part of the promise.
+- [ ] [MAP-015] Disable chunk merging until every tested split point agrees with processing in order.
+
+### II. Explain repeated text
+
+**References** · II 2.2, 2.5, 2.6, 11.2 and 11.3
+
+For the first exact profile, a match pairs equal tokens in increasing order on both sides. Retain the maximum number of pairs. Within that model a pair is **forced** if it occurs in every optimal alignment, **optional** if it occurs in some but not all, and **excluded** if it occurs in none. The interface renders one optimal alignment and explains which of its decisions can change.
+
+**DIFF-01** · In the delivery example the two possible links for `standard` are (1,1) and (2,1). The link (3,2) for `express` is forced. The common sequence of labels is unique even though the occurrence correspondence is ambiguous.
+
+- [ ] [MAP-006] For short sequences enumerate all maximum alignments. Use their intersection and union to check the engine's classifications.
+- [ ] [MAP-008] Explain a forced pair by showing that excluding it lowers the best attainable length. Explain an optional one with an equally good alternative.
+- [ ] [MAP-035] Recompute classifications when tokenization or equality changes. A looser comparison can invalidate previously forced pairs.
+- [ ] [MAP-002] Keep shortest edit paths, distinct common sequences and distinct positional alignments separate in documentation and statistics.
+- [ ] [MAP-002] Reserve the word “forced” for exact results under the displayed model. Never infer historical authorship or origin from alignment alone.
+
+### III. Say precisely what expired
+
+**References** · III 1.1, 1.3, 6.3 and 9.2
+
+An export can leave a workspace. A local receipt records what MAPP wrote and when. A future share service might know when access ended. Neither observation establishes what a recipient still has.
+
+**COPY-01** · A synthetic register records one copy acquired on day 2. Access ends on day 8. Disposal could happen on day 9 or day 12. At day 10 the feasible inventory is zero or one. If those are the only possibilities and disposal takes effect on its recorded day, this register is empty by day 12. Without a trusted latest disposal date the application must leave the upper date unknown.
+
+- [ ] [MAP-059] Use separate labels for exported, access ended, disposal reported and whereabouts unknown. Show the source of each statement.
+- [ ] [MAP-059] In 1.0, track local exports only. Removing a receipt must explain that copies outside the project may remain.
+- [ ] [MAP-097] Require a named inventory, closed intake and bounded disposal windows before making a claim that the register is empty.
+- [ ] [MAP-098] For future multi-day estimates, require one compatible history before combining daily maxima. A mathematical inventory cannot establish physical erasure.
+
+### IV. Preview permissions before applying them
+
+**References** · IV 1.1, 5.1, 5.2 and 5.3
+
+For future team workspaces, evaluate a specific member, action and resource together. Under the proposed group model one applicable group must supply both the action and the resource scope. Keep workspace-wide actions separate. An offline file already delivered to a recipient is outside the workspace's control.
+
+**PERM-01** · One group lets Ada read project East. Another lets Ada annotate project West. These memberships alone cannot grant annotation on East or reading on West.
+
+**PERM-02** · Three existing folders contain approved examples. Giving access to the three folders individually and inheriting access from their parent agree today. A fourth folder added tomorrow exposes the difference.
+
+- [ ] [MAP-061] Publish a policy preview table for current resources and a hypothetical new child under every editable parent.
+- [ ] [MAP-099] Default new resources to private unless inheritance is explicitly selected and previewed.
+- [ ] [MAP-061] Require an explanation of the applicable rule for each grant. Show global actions independently.
+- [ ] [MAP-100] Check whether the required permissions can be expressed before attempting to minimize the number of rules. Reject a simplification that changes a required future answer.
+
+### V. Show which report changes are possible
+
+**References** · V 2.3, 2.4, 5.1, 5.4, 5.6, 7.2 and 7.4
+
+Rows are distinct occurrences. A proposed link consumes one row on each side. The overlap is how many pairs must be formed. Define a score for a pair, such as whether its review label stayed equal. State which pairs are allowed and whether the overlap is known. A change in the recorded labels is a statement about the reports.
+
+**LINK-01** · Both reports contain one row each labeled A, B and C. The original identities are missing. Assume all three rows have partners and all pairings are permitted.
+
+| New labels paired with old A, B, C respectively | Agreements | Why it matters |
+| --- | --- | --- |
+| B, C, A | 0 | All three can change. |
+| A, C, B | 1 | One can stay the same. |
+| A, B, C | 3 | All can stay the same. |
+
+Exactly two agreements are impossible. Once two partners are fixed, the third is determined. A display of “0 to 3” is a valid bound, but a slider that implies every integer is possible would mislead the reader.
+
+- [ ] [MAP-066] Show the overlap premise next to the result. With zero linked rows the agreement percentage is undefined.
+- [ ] [MAP-063] Preserve joint fields within each row. When only separate totals survive, record the lost association in the result.
+- [ ] [MAP-067] Verify endpoint examples independently. For small inputs compare the full feasible set with exhaustive enumeration.
+- [ ] [MAP-065] Explain contradictions using the affected row references. Never select one favorable matching as the historical truth.
+
+### VI. Test the complete project experience
+
+**References** · VI 1.2, 1.4 and 10.3
+
+Define the observer and what they are permitted to see. Hold project A, shared settings, the application version and the action sequence fixed. Vary only project B. Compare the entire sequence visible from A, including intermediate states. Start with deterministic operations. List excluded channels such as operating-system timing in the test report.
+
+**ISO-01** · Open A, search, save a view, switch to B, switch back to A, trigger a validation error, reopen A and export. Compare every A-visible result across runs with different B content. Include autocomplete, counts, task progress, error details, recent items, accessibility announcements and bundle contents. Deliberate user actions inside B are outside the A transcript.
+
+**ISO-02** · Verify the test harness itself with two synthetic distributions. One emits 00 or 11 equally often. The other emits 01 or 10 equally often. Individual positions have identical frequencies. Complete pairs distinguish them every time. A harness checking columns independently must fail this control.
+
+- [ ] [MAP-036] Partition caches, indexes, job queues, local settings, temporary files and recent searches by project.
+- [ ] [MAP-019] Close a project while work is pending and verify that no result appears in the next project.
+- [ ] [MAP-019] Publish tested observers, sequences, horizons and known omissions. Mark missing cases untested.
+- [ ] [MAP-019] Treat passing finite checks as evidence for those checks. Any broader isolation claim needs a separate model and review.
+
+### How a research result enters a release
+
+A proposed result gets a short public specification, an independent reference calculation, positive and negative examples, and a list of conditions that invalidate the claim. Someone other than the implementer should review the specification against the examples.
+
+| Evidence label | Required support |
+| --- | --- |
+| Model result | A public statement with assumptions, reasoning and a review record |
+| Verified example | Inputs, expected output, independent calculation and a reproducible test |
+| Measurement | Pinned build, environment, corpus, protocol, raw observations and limitations |
+| Open question | An explicit unknown and a proposed way to resolve it |
+
+If a paper cannot be redistributed, publish an independently written, reviewable explanation for the feature or narrow the claim to the evidence available. A private citation alone cannot be the acceptance test for public software.
+
+## Desktop experience
+
+The workbench should feel like a fast editor. A user can move from a row to a comparison and back without losing scroll position, selection or filter state. Keep the active project, snapshot, comparison profile and export scope visible whenever they affect the answer.
+
+### Visual direction from STAMP and MAPP
+
+The [STAMP profile](https://github.com/stamp-red) frames one luminous moth between two reaching hands. In the [MAPP README](README.md), the dark disc stays fixed while white moths cross the corona. Both compositions use deep black, grainy light, generous space and a single focal point. Both banners measure 1152 × 432 pixels, run for eight seconds and have still alternatives. The README adds one bold question, a short explanation and a quiet attribution line.
+
+Use the eclipse as MAPP’s own visual signature. The hands belong to the parent organization. In the application, carry the same hierarchy from the welcome screen into the work itself.
+
+| Surface | Proposed treatment |
+| --- | --- |
+| Welcome | Show the [eclipse artwork](mapp-still.webp) at its original 8∶3 ratio on black. Below it ask **What changed between these two files?** Follow with **Compare files**, **Open project** and a quieter **Try the example**. Keep text and controls outside the image. |
+| Returning user | Lead with recent projects and a compact eclipse mark. Opening a file goes directly to its contents without a splash delay. |
+| History | Use a flat charcoal table, fine separators and a bright selection edge. Give the selected row the strongest emphasis. Keep grain and animation out of the data. |
+| Compare | Let the two sides frame a narrow central gutter. Align changed lines across that gutter and mark the active change with a small outlined circle. Keep full text labels for required and optional matches. |
+| Report | Follow the README’s reading order. Lead with the question, put the answer and its limits immediately below it, then show the evidence. Keep attribution and version details at the foot. |
+
+**Proposed dark palette** · Use `#000000` for the artwork surround, `#101010` for working surfaces, `#1C1C1C` for raised controls, `#B8B8B8` for secondary text and `#F5F5F5` for primary text and focus. These are starting values for Qt. Validate every selected, disabled, focused and high-contrast state. Reserve color for meaningful changes and pair it with symbols and words.
+
+Use the platform UI typeface for labels, a single bold heading for the current question and a fixed-width face for source text, line numbers and aligned counts. Keep texture inside the artwork. Use Qt palette roles and shared spacing rules so system light and high-contrast themes can override the dark defaults.
+
+**Design checks for MAP-018**
+
+- [ ] [MAP-037] Compare the welcome prototype side by side with the [STAMP banner](https://github.com/stamp-red/.github/blob/main/profile/stamp-still.webp) and [MAPP banner](mapp-still.webp). Keep the central disc circular and the primary action visible on a small laptop.
+- [ ] [MAP-037] Offer pause and replay for the [MAPP animation](mapp.webp). When reduced motion is enabled, show the still from the first paint. Stop playback when the welcome view closes.
+- [ ] [MAP-050] Test History and Compare in grayscale at 100% and 200% scaling. The active row, keyboard focus and the difference between required and optional matches must remain clear.
+- [ ] [MAP-050] Review the same delivery example in dark, light and system high-contrast themes. Confirm that zooming or switching theme preserves selection and reading position.
+
+### Workspace map
+
+| Area | Primary action | Detail that makes the answer trustworthy |
+| --- | --- | --- |
+| Home | Open a project or try the built-in exercise | A local-only indicator and a way to clear recent projects |
+| History | Find a saved exchange | Separate counts for admitted, retained, hidden and visible entries |
+| Inspector | Read one permitted request or response | Field-level source, transformation and absence markers |
+| Compare | Pin two occurrences and step through changes | Profile selector, optional links and a way to inspect another alignment |
+| Reports | Compare snapshots and saved review tables | Pairing assumptions and examples supporting each bound |
+| Notebook | Attach a note or decision to evidence | The exact snapshot and result revision the author saw |
+| Export | Review the file a colleague will receive | Recipient preview and a list of any conclusions that changed |
+| Project settings | Manage storage, privacy, formats and recovery | Consequences of each change before applying it |
+
+### The comparison screen
+
+```text
+Delivery demo    /    release 18 → release 19       Local project
+
+History    Compare    Reports    Notebook             Review export
+─────────────────────────────────────────────────────────────────
+delivery-07     Lines v1     1 deletion     1 ambiguous pairing
+
+Before                     After                    Explanation
+ 1  standard                1  standard             Either old line
+ 2  standard                                        can match line 1.
+ 3  express                 2  express              Required match
+
+Previous change    Next change    Show another alignment    Rules
+─────────────────────────────────────────────────────────────────
+2 of 2 inputs available     Exact under Lines v1     View evidence
+```
+
+- [ ] [MAP-046] Give the change list, the before/after panes and the explanation pane distinct keyboard regions. Restore focus after a dialog closes.
+- [ ] [MAP-045] Keep line numbers stable when folding unchanged text. Provide a linear reading mode for narrow windows and screen readers.
+- [ ] [MAP-047] Include a text label and shape for each state. Never require red/green discrimination or hovering to understand a change.
+- [ ] [MAP-048] Let users pin A and B, swap sides, jump to a source occurrence and return to the same difference.
+- [ ] [MAP-043] Preserve alternate alignments when saving a note. Mark the note as referring to an older result if the profile changes.
+- [ ] [MAP-049] Explain empty views with specific recovery actions such as clearing a filter, selecting a different profile or reviewing import exclusions.
+
+Use [WCAG 2.2](https://www.w3.org/TR/WCAG22/) Level AA as a design target for HTML exports. Check the native controls with keyboard navigation and screen readers in the shipped desktop packages. Keep the eclipse and moth artwork for onboarding and empty states, with the existing still image for reduced motion.
+
+### Comparison profiles
+
+Every profile has a stable name, version and published examples. Applying an option produces a new result with a recorded rule change. Keep the original result accessible.
+
+| Profile | What counts as equal | Cases to explain |
+| --- | --- | --- |
+| Preserved bytes | Identical available byte sequences | A reconstructed text representation cannot establish equality of original wire bytes. |
+| Lines v1 | Same ordered line tokens under the named terminator policy | Repeated lines can have several optimal pairings. |
+| JSON values v1 | Equal parsed values under specified number and object-key rules, with ordered arrays | Refuse ambiguous duplicate keys. Explain unsupported numeric precision. |
+| HTTP fields v1 | Same selected saved fields under per-field rules | Preserve repeated values. Expose which fields were missing or removed. |
+| Distinct values v1 | Same set of tokens | Show the lost order and multiplicity prominently. |
+| Review labels v1 | Pairwise label agreement under the declared overlap | Equal category totals alone do not identify corresponding rows. |
+
+**Default rule** — A missing required observation yields an incomplete comparison. Two identical redaction placeholders cannot establish that the original values matched. A profile may omit a field on purpose if the report declares that omission and limits its conclusion accordingly.
+
+## Architecture
+
+Start with one local application, one shared engine and two clients. Keep the algorithms independent of the desktop framework. A contributor should be able to reproduce a reported comparison bug from a tiny fixture without starting the GUI.
+
+### C++ implementation plan
+
+| Layer | First choice | Decision test |
+| --- | --- | --- |
+| Comparison and import engine | C++20 libraries with narrow public headers | Build a streaming importer and exact small-input comparator. Measure build time, memory and contributor setup. |
+| CLI | Native C++ executable linked to the shared engine | Run the complete public comparison corpus on a machine without Qt. |
+| Desktop | C++ and Qt 6 Widgets using [Qt model/view](https://doc.qt.io/qt-6/model-view-programming.html) | Prototype a 100,000-row list, accessible diff and cancellable background job on each target platform. |
+| Storage | SQLite per project with versioned migrations | Interrupt an import, reopen, rebuild derived indexes and compare the prior committed snapshot. |
+| Exchange | JSON manifests, UTF-8 data and documented schemas | Verify an example with a standalone C++ reader built from the public specification. |
+| Independent checks | Small C++ programs using only the standard library and public fixtures | Compare outputs without linking the engine or using private review scripts. |
+| Build and release | CMake, Ninja, CTest and GitHub Actions | Reproduce each mandatory CI check from a checkout using pinned tools. |
+
+Keep Qt types inside the desktop client. If the Qt prototype fails keyboard navigation or memory targets, reevaluate the C++ UI toolkit before expanding the interface. The engine and formats should survive that decision.
+
+### C++ library boundaries
+
+| CMake target | Responsibility | Dependency rule |
+| --- | --- | --- |
+| `mapp_model` | Value types for occurrences, profiles, statuses and evidence | C++ standard library only |
+| `mapp_compare` | Deterministic sequence and field comparisons | Depends on `mapp_model`. Takes inputs from memory. |
+| `mapp_import` and `mapp_history` | Parse approved file formats and account for retained rows | Keep format-specific code in the importer. |
+| `mapp_reports` | Pairing constraints, attainable scores and witnesses | Takes typed records with explicit assumptions. |
+| `mapp_project` | Transactions, migrations and project-scoped jobs | Owns database handles and the lifetime of project work. |
+| `mapp_evidence` | Project approved data into a portable result and verify it | Accepts a frozen selection. No access to unrelated project state. |
+| `mapp` and `mapp_desktop` | CLI and native GUI entry points | Share the same core targets. Only the desktop target links Qt. |
+| `mapp_reference` | Exhaustive checks for tiny synthetic cases | Standalone executable. Exchange fixtures and expected results through files. |
+
+Use ordinary value types for results, RAII for owned resources and read-only views for synchronous operations. Any job that can outlive a call must own or share an immutable snapshot. A worker must never keep a view into a released UI buffer.
+
+- [ ] [MAP-009] Make input size, token count and comparison work explicit budgets. Check products and sums before allocating dynamic-programming tables.
+- [ ] [MAP-005] Define source locations in bytes and token ordinals. Translate to display coordinates in the client and test non-ASCII text, combining marks and mixed line endings.
+- [ ] [MAP-036] Use cancellable workers with `std::jthread` and `std::stop_token` where suitable. Return immutable result objects to the UI thread and discard work for closed project revisions.
+- [ ] [MAP-027] Use typed results for missing data, unsupported profiles, cancellation and limit errors. Map them to CLI exit codes and desktop explanations in one place.
+- [ ] [MAP-028] Add a debug CI configuration with AddressSanitizer and UndefinedBehaviorSanitizer on a supported Clang toolchain. Check parsing, cancellation, project close and migration tests.
+- [ ] [MAP-038] Pin dependencies, inventory each license and review [Qt distribution options](https://doc.qt.io/qt-6/licensing.html) for the selected modules before shipping binaries.
+
+### Native build and test workflow
+
+Commit [CMake presets](https://cmake.org/cmake/help/latest/manual/cmake-presets.7.html) for a headless developer build, a desktop build, a sanitizer build and release packaging. Keep machine-specific paths in ignored user presets. The following is the proposed contributor workflow once MAP-004 lands.
+
+```sh
+cmake --preset core-debug
+cmake --build --preset core-debug
+ctest --preset core-debug --output-on-failure
+```
+
+The equivalent single command should be `cmake --workflow --preset check-core`. The `core-debug` configuration must work without Qt. Add `desktop-debug` in M3 and run the same contract tests before any Qt-specific checks.
+
+| Platform | Toolchain | Earliest gate |
+| --- | --- | --- |
+| Windows x64 | MSVC, CMake and Ninja | M0 core build, M3 desktop smoke test |
+| Linux x64 | GCC and a separate Clang check | M0 GCC build, M1 sanitizer tests, M3 desktop smoke test |
+| macOS arm64 | Apple Clang and CMake | M3 prototype, M7 distribution and upgrade checks |
+
+Set the language standard per target and disable compiler-specific language extensions in portable code. Run `clang-format` and focused `clang-tidy` checks on project sources. Keep compiler warnings from vendored dependencies separate from the project's own warning policy.
+
+### Data flow
+
+```text
+User-selected local files
+         │
+         ▼
+Bounded reader ──→ validation and privacy policy ──→ exclusion counts
+                                  │
+                                  ▼
+                       approved occurrences
+                                  │
+                    ┌─────────────┴─────────────┐
+                    ▼                           ▼
+             project snapshots          bounded history
+                    │                           │
+                    └─────────────┬─────────────┘
+                                  ▼
+                 selection + profile + assumptions
+                                  │
+                                  ▼
+                       comparison engine
+                         │            │
+                         ▼            ▼
+                    CLI / desktop    export projection
+                                          │
+                                          ▼
+                                 recompute and preview
+                                          │
+                                          ▼
+                                  portable evidence
+```
+
+The reader may handle source values transiently. Only policy-approved values may reach storage, search, logs, previews or client renderers. Import reports should use stable reason codes and source positions instead of echoing rejected content.
+
+### Proposed repository layout
+
+```text
+MAPP/
+├── README.md
+├── ROADMAP.md
+├── CMakeLists.txt
+├── CMakePresets.json
+├── libs/                 # C++ targets with include/mapp/ and src/
+│   ├── model/            # occurrences, profiles, observations and results
+│   ├── import/           # local formats, validation and policy projection
+│   ├── history/          # admission, FIFO retention and accounting
+│   ├── compare/          # exact alignments and structured comparisons
+│   ├── reports/          # correspondence constraints and attainable scores
+│   ├── project/          # storage, revisions, jobs and migrations
+│   └── evidence/         # portable bundles and verification
+├── apps/
+│   ├── cli/              # native C++ executable
+│   └── desktop/          # C++ Qt Widgets application
+├── tests/                # CTest suites and cross-client checks
+├── schemas/              # language-independent contracts
+├── fixtures/             # small public inputs and reviewed expected answers
+├── reference/            # standalone C++ enumerators
+├── benchmarks/           # generators, protocols and published results
+└── docs/
+    ├── decisions/
+    ├── research/
+    ├── guides/
+    └── formats/
+```
+
+Create directories when their first working feature lands. M0 needs the build files, model, comparison library, CLI, test harness, public fixtures and the first decision records.
+
+### Data model and invariants
+
+| Object | Identity | Invariant |
+| --- | --- | --- |
+| [MAP-016] Project | Local opaque identifier | Every read, write and background job has an explicit project context. |
+| [MAP-016] Snapshot | Project and immutable revision | Changing admission or redaction creates a new revision. A bounded history must be frozen before comparison. |
+| Occurrence | Snapshot and source ordinal | Identical records remain independently addressable. Sorting cannot change identity. |
+| Observation | Occurrence and field path | A value has a declared representation or an explicit absence reason. |
+| Profile | Name, version and normalized options | Changing any rule invalidates cached results based on the previous rule. |
+| Comparison | Inputs, selection, profile and assumptions | The result includes its scope, evidence and completion state. |
+| Annotation | Author label, result revision and selected occurrence | Commentary cannot mutate evidence or silently move to another pairing. |
+| Bundle | Format version and manifest | Every included file has a declared purpose. Unexpected content triggers review. |
+
+Keep stable comparison data separate from run metadata such as machine paths, local project IDs, wall-clock times and environment details. Two clean runs can then agree on the canonical result while preserving distinct local diagnostics.
+
+### CLI contract
+
+The following commands describe the proposed interface. They become runnable as the corresponding milestones ship.
+
+```console
+$ mapp compare before.txt after.txt --profile lines-v1 --explain
+Different under lines-v1
+3 lines before, 2 after, 2 retained
+Required match     3 → 2
+Possible matches   1 → 1 or 2 → 1
+One occurrence was removed. Its original position is ambiguous.
+
+$ mapp import release.har --policy review-v1 --project delivery
+$ mapp compare before.txt after.txt --profile lines-v1 --format json
+$ mapp verify delivery.mappbundle
+$ mapp profile describe lines-v1
+```
+
+| Comparison exit | Meaning | CI treatment |
+| --- | --- | --- |
+| `0` | Required observations agree under the selected profile | Pass the declared comparison. |
+| `1` | A required difference is established | Present the difference for review. |
+| `2` | Input, profile or assumption error | Correct the invocation or conflicting constraints. |
+| `3` | Incomplete, indeterminate or over budget | Require review and keep the baseline unchanged. |
+| `4` | Internal or storage failure | Preserve the previous committed state and report a safe diagnostic. |
+
+The codes above apply to a comparison with an explicit agreement criterion. A bounds report can complete successfully while the answer to a particular criterion is indeterminate. Store computation status separately from the conclusion. For mixed cases, report every known difference but return incomplete when any required observation remains unresolved.
+
+### Portable evidence format
+
+A `.mappbundle` is a proposed self-contained package. The minimum reproducible bundle has a manifest, permitted input excerpts sufficient for the declared comparison, versioned rules, an expected result and a human-readable explanation. For a global alignment, a few nearby lines may be insufficient. Include the complete approved sequences or narrow the claim.
+
+- [ ] [MAP-051] Specify deterministic ordering, encoding, size limits and supported format versions. Include content digests for detecting accidental changes.
+- [ ] [MAP-052] Use local bundle-relative IDs. Exclude absolute paths, workstation names, unrelated project identifiers and unreviewed annotations.
+- [ ] [MAP-053] Validate file counts, expanded sizes, names and duplicates before opening content. Render text as inert data.
+- [ ] [MAP-058] Distinguish structural validity, content integrity, recomputation and author identity in the verifier. Matching a saved digest alone cannot establish authorship.
+- [ ] [MAP-054] Support read-only inspection when possible for newer versions. Never discard unknown fields and save over the original.
+
+### Privacy and recovery
+
+| Boundary | Default | Required failure behavior |
+| --- | --- | --- |
+| Import | Retain approved metadata only. Omit raw query values, cookies, authorization data and free-form bodies by default. | Reject or omit unsupported fields with a visible reason. |
+| Local storage | Keep project databases, indexes and temporary work separate. Document the protection assumed from the host account and filesystem. | Cancel partial imports transactionally. Do not retain source snippets in diagnostics. |
+| Display | Treat saved markup, links and attachments as inert. | Use a safe text fallback or show unavailable. |
+| Clipboard | Copy only the reviewed selection on explicit action. | Warn when a selection includes user-authored free text. |
+| Export | Build a fresh allowlisted package from the chosen revision. | If review and output differ, invalidate approval and regenerate the preview. |
+| Diagnostics | Local counts, version and error codes. No automatic uploads. | Give users a complete preview before they save a diagnostic file. |
+| Upgrade | Check compatibility and create a recoverable copy before migration. | Keep the prior project readable if migration fails. |
+
+Before the first public desktop release, publish exactly where MAPP stores data, how long each category remains, what deletion does, and what remains in source files, backups and exports. Include a warning for project directories managed by external sync software. An offline application cannot control what the host does with a file.
+
+## How we measure progress
+
+A feature earns a place in the default workflow by making a real task faster, clearer or more reliable. Publish the evidence for each claim. Keep the numbers below labeled **targets** until the team has measurements.
+
+### Public datasets
+
+| Corpus | Contents | Purpose |
+| --- | --- | --- |
+| Tiny | Hand-reviewed empty, repeated, incomplete and contradictory examples | Explain semantics in one screen. |
+| Exhaustive | All binary token sequences up to length 6, small retention streams and small pairing tables | Detect disagreement with independent reference calculations. |
+| [MAP-013] Everyday | 10,000 synthetic saved HTTP entries with known duplicates, missing fields and varying durations | Measure typical navigation, filtering and import. |
+| [MAP-013] Large | 100,000 synthetic metadata entries, approximately 100 MiB on disk, with a fixed generator seed | Measure responsiveness, memory and cancellation. |
+| Ambiguous | Long runs of repeated labels, reordered groups and profiles that merge labels | Verify limits and truthful fallback behavior. |
+| [MAP-039] Privacy | Unique fictional markers in omitted fields, filenames, notes and separate projects | Check storage, logs, indexes, previews, exports and recovery artifacts. |
+| [MAP-076] Compatibility | One small project and bundle per supported format version | Verify migrations, read-only fallback and canonical output. |
+
+### Proposed performance budgets
+
+[MAP-075] Build a reproducible harness covering every task in the table below. Use a documented reference machine with four CPU cores, 16 GiB RAM and an SSD. Record the processor model, OS build, storage, power mode and application revision. Keep cold and warm runs separate. Report median and 95th percentile over at least 30 runs per configuration, with raw observations available.
+
+| Task | Initial target | How to count it |
+| --- | --- | --- |
+| Open an existing Everyday project | p95 under 2 s | Process launch to keyboard-ready first rows |
+| Filter Large by indexed status | p95 under 150 ms | Last input to correct rows and count painted |
+| Open one approved 100 KiB text item | p95 under 150 ms | Selection to readable content |
+| Compare two 500-line files in exact mode | p95 under 500 ms | Include required-pair classification on a fixed repeated-line fixture |
+| Import Large | p95 under 15 s | First read through committed, searchable snapshot |
+| Browse Large | Peak below 512 MiB | Sum the application and its dedicated rendering processes under the published measurement method |
+| Cancel a long comparison | UI acknowledges within 100 ms, worker stops within 1 s | Check both the interface and outstanding work |
+
+Record the first baseline before optimizing. If a target is unrealistic, publish the measurement and the revised budget together. Skipping work, losing rows or silently changing the comparison model invalidates the run.
+
+### Comparison with existing workflows
+
+Run a small, counterbalanced usability study once the desktop beta is stable. Aim for at least 12 participants across the intended user groups. Use matched synthetic examples and the same permitted inputs for each tool. Rotate tool order and example variants to reduce practice effects.
+
+1. Find a specific saved response and explain why the visible count differs from the original total.
+2. Compare two text samples with repeated lines and identify which match is certain.
+3. Give another participant a minimal reviewed artifact and ask them to reproduce the conclusion.
+
+Record completion, time to a correct answer, incorrect certainty, help requests and the recipient's success. Publish task scripts, versions, editions, permitted preparation time and anonymized aggregate results. If a tool lacks a directly comparable workflow, describe the gap separately. Do not assign an invented time penalty.
+
+**Beta decision** — Aim for at least 10 of 12 participants to complete each core task without assistance. Seek a 25% reduction in median time on at least one matched task with no reduction in correct completion. Treat a small study as directional evidence. Limit public claims to the tested tasks and report regressions alongside improvements.
+
+### Release checklist
+
+- [ ] [MAP-086] Every public example has a reviewed expected result. The independent small-case calculations agree with the release build.
+- [ ] [MAP-086] CLI, desktop and CI produce matching canonical results under the same profile.
+- [ ] [MAP-082] No known false agreement, unintended project crossover, silent data loss or unauthorized export remains open for the supported workflows.
+- [ ] [MAP-080] Every supported format can be opened, migrated or rejected with an actionable explanation. Recovery has been tested from a failed migration.
+- [ ] [MAP-087] The public example works with networking unavailable. The application makes no automatic network requests in the supported offline workflow.
+- [ ] [MAP-079] Every benchmark includes the build, machine, data generator, sample count and known limitations.
+- [ ] [MAP-088] Each supported platform has a completed keyboard walkthrough, assistive-technology review and clean installation test.
+- [ ] [MAP-090] Release artifacts include source, checksums, dependency inventory, build instructions, compatibility notes and recovery instructions.
+- [ ] [MAP-085] The release notes distinguish new behavior, changed assumptions, known limitations and unresolved research questions.
+
+## Open source project
+
+**Proposed commitment** — Everything needed to build, use, inspect, extend and verify the local workbench is available under an open-source license. The CLI, desktop, evidence verifier, importers, schemas, test data and migration utilities ship together. Core privacy and comparison features stay available to everyone.
+
+### Before accepting outside code
+
+- [ ] [MAP-001] Have the maintainers choose a code license and add a real `LICENSE` file. [Apache-2.0](https://opensource.org/license/apache-2.0) is the initial candidate for discussion. This roadmap does not grant a license.
+- [ ] [MAP-022] Confirm redistribution rights separately for the existing artwork, documentation, examples and any future research releases.
+- [ ] [MAP-021] Add `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md` and a short governance document with decision owners and a private reporting channel.
+- [ ] [MAP-024] Provide contributor setup on supported operating systems, a single local test command and a guide to adding a fixture without installing the desktop stack.
+- [ ] [MAP-023] Use issue templates that request synthetic reproductions and explicitly discourage uploading customer archives, private projects or unreviewed diagnostics.
+
+### Maintainer responsibilities
+
+| Area | Owns | Evidence required for approval |
+| --- | --- | --- |
+| Product and design | Workflow priorities, terminology and accessibility | Task walkthrough and user feedback |
+| Core and research | Profiles, models, reference calculations and correctness | Assumptions, examples and independent checks |
+| Data and privacy | Imports, storage, deletion, isolation and exports | Field matrix, privacy fixtures and recovery results |
+| Release engineering | Builds, compatibility, packaging and rollback | Clean build log, upgrade test and artifact inventory |
+| Documentation and community | Tutorials, public decisions and contributor experience | A contributor can follow the guide from a clean checkout. |
+
+These are roles, not staffing commitments. One person may cover several areas. For changes to comparison meaning, data disclosure or stored project formats, seek a second reviewer and record the reason for the decision.
+
+### Contribution paths
+
+- **First contribution** — Improve a confusing explanation, add a small synthetic example or document a platform-specific setup issue.
+- **Format contributor** — Supply a public sample, field map, handling of missing data, privacy defaults and expected output.
+- **Research contributor** — Identify a claim, state its assumptions, provide an example that fails when an assumption is removed and compare two independent calculations.
+- **Performance contributor** — Reproduce a published benchmark, identify the bottleneck and demonstrate unchanged results before presenting a speedup.
+- **Accessibility contributor** — Document one complete task with the platform, assistive technology, observed problem and expected reading order.
+
+Review the roadmap after each milestone. Link completed items to the pull request, the public example and the release containing them. Keep unimplemented proposals open and visible.
+
+## Working on GitHub
+
+[All roadmap issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Aroadmap) · [Ready for an agent](https://github.com/stamp-red/MAPP/issues?q=is%3Aopen+label%3Astate%3Aready+no%3Aassignee) · [Waiting for a maintainer](https://github.com/stamp-red/MAPP/issues?q=is%3Aopen+label%3Astate%3Amaintainer) · [Milestones](https://github.com/stamp-red/MAPP/milestones) · [Task workflow](https://github.com/stamp-red/MAPP/actions/workflows/roadmap.yml)
+
+Each **MAP** link identifies one unit of work. Several checkboxes can belong to the same issue. The MAP key is stable even if the GitHub issue number differs. GitHub tracks current ownership and progress. Check a roadmap box in the pull request that delivers its evidence. Keep the key in place.
+
+### Claim one task
+
+1. Choose an unassigned `state:ready` issue. Read the acceptance test and check that all prerequisite issues closed as completed. A closed duplicate or canceled task needs maintainer review. `state:later` means the proposal still needs promotion. `kind:decision` requires a human decision.
+2. With repository write access, run the **MAPP roadmap** workflow on `main`. Choose `claim`, supply the MAP key and a unique, non-sensitive agent identifier. Use a distinct identifier for each agent even if they share a GitHub login. The workflow serializes claims and records the agent on the issue.
+3. Wait for success and reread the issue. Start only if the claim names your agent and GitHub login. If another agent won, pick another task. Contributors without write access can request assignment in a comment and wait for confirmation.
+
+Example for an available MAP-002, using a distinct agent identifier for this run.
+
+```sh
+gh workflow run roadmap.yml --ref main -f operation=claim -f task=MAP-002 -f agent=editor-42
+```
+
+### Branch, work and open a pull request
+
+Use a clean checkout or a separate worktree for each issue. Fetch the latest default branch. The branch name must identify this task and be yours alone. If a branch already exists, check for ongoing work before continuing.
+
+```sh
+git fetch origin main
+git switch -c work/map-002-lines-spec origin/main
+# Implement the scoped change and run the checks described in the issue.
+git add -- <changed-files>
+git commit -m "MAP-002 Define Lines v1 comparison semantics"
+git push -u origin work/map-002-lines-spec
+gh pr create --base main --title "MAP-002 Define Lines v1" --body-file <review-notes-file>
+```
+
+Replace the angle-bracket placeholders with actual file paths. Include `Closes #<issue-number>` using the GitHub number, a summary, verification commands and results, remaining risks and any affected fixtures. Use synthetic data. Run `node .github/roadmap.mjs check` for roadmap edits and the native test preset once MAP-004 supplies it. Do not mark checks as passed if they were unavailable.
+
+- **Review** · Link the PR in the issue and run `review` with the same task and agent inputs. Resolve feedback on the same branch. A claim grants no additional repository permissions.
+- **Handoff** · If work stops, comment with progress, tests, branch, PR and remaining blockers. Use `release` with the same inputs to free your claim. Preserve unfinished work. A maintainer can recover an abandoned claim after confirming the prior owner has stopped.
+- **Merge** · An authorized maintainer or agent may merge after required checks and independent review pass, the acceptance test is met and any human approvals are recorded. Respect repository rules. Never approve your own change. Use `gh pr merge <pr-number> --squash --delete-branch` for the reviewed task branch when authorized.
+- **Cleanup** · Verify the PR is merged into `main`, the issue closed as completed and the remote task branch is gone. Fetch with `git fetch --prune origin`. Return to `main` and update with `git pull --ff-only` in a clean checkout. Only remove the merged task's own branch. Keep unrelated branches and worktrees intact.
+- **Unblock** · Closing or reopening a tracked issue refreshes eligibility. If an automated closure produces no workflow run, use `refresh` on `main`. Check the dependent issues before claiming the next task.
+
+### Maintaining the backlog
+
+The [task catalog](.github/roadmap.tsv) supplies area, kind, prerequisites and acceptance tests. The roadmap supplies the scope. Priority P0 covers the foundation and CLI, P1 covers history, P2 covers the later releases and P3 covers proposals after 1.0. Milestones organize the release sequence. Tasks can proceed in parallel when their prerequisites allow it.
+
+Use `publish` to create missing bot-authored issues, milestones and labels after a reviewed catalog change. Existing issues retain their discussion and edited descriptions. Use `refresh` to recalculate availability without publishing new work. The workflow has read access to repository contents and write access to issues. It cannot merge pull requests, push code or delete branches. Those operations use the working agent's authorized GitHub identity.
+
+## First implementation backlog
+
+The first twenty issues establish the core workflows. Each link opens its GitHub task. **P0** blocks the first CLI release. **P1** starts the HTTP workbench. **P2** prepares the desktop and export work.
+
+| ID | Priority | Deliverable | Depends on | Acceptance test |
+| --- | --- | --- | --- | --- |
+| [MAP-001] | P0 | Approve scope, licensing and contribution rules | — | Public checkout contains the approved policies and build prerequisites. |
+| [MAP-002] | P0 | Write Lines v1 specification | — | Empty, repeated, missing and final-newline examples have explicit answers. |
+| [MAP-003] | P0 | Publish the delivery exercise | 002 | One required pair and two optional pairs are documented by hand. |
+| [MAP-004] | P0 | Bootstrap C++20 targets, CMake presets and CTest | 001 | A single workflow builds and tests the project on MSVC and GCC without Qt. |
+| [MAP-005] | P0 | Define occurrence IDs and result schema | 002, 004 | A simple reader can distinguish missing text from an empty file. |
+| [MAP-006] | P0 | Build the standalone C++ alignment enumerator | 002, 003, 004 | The reference calculation passes hand-reviewed examples without linking the engine. |
+| [MAP-007] | P0 | Implement the bounded exact engine | 005, 006 | All 16,129 ordered binary-sequence pairs agree with the reference. |
+| [MAP-008] | P0 | Add alternative alignment explanations | 007 | The delivery example shows both valid choices and the same required pair. |
+| [MAP-009] | P0 | Add computation limits and cancellation | 007 | A stopped comparison yields an incomplete result and no stale conclusion. |
+| [MAP-010] | P0 | Implement terminal and JSON output | 005, 008, 009, 026, 027 | Exit status and structured result match for all documented cases. |
+| [MAP-011] | P0 | Publish a CLI walkthrough and packages | 010, 024, 028, 029 | A new user reproduces the example from the release download. |
+| [MAP-012] | P1 | Document HAR subset and privacy policy | 005 | Every known field has a retention or omission decision. |
+| [MAP-013] | P1 | Generate the synthetic HTTP datasets | 012 | Entry counts, marker positions and expected outcomes are reproducible. |
+| [MAP-014] | P1 | Implement bounded import and exclusion reporting | 012, 013 | The 100-entry accounting example reconciles before retention. |
+| [MAP-015] | P1 | Implement FIFO retention and reversible filters | 014, 030 | RET-01 and every tested stream prefix match the reference queue. |
+| [MAP-016] | P1 | Create project storage and snapshot revisions | 005, 012 | An interrupted import leaves the last committed revision intact. |
+| [MAP-017] | P1 | Compare two selected HTTP observations | 010, 015, 016, 031, 032, 033 | A removed body yields incomplete when body equality is required. |
+| [MAP-018] | P2 | Prototype Qt Widgets history and comparison | 003, 013 | Users can navigate the exercise without a mouse. |
+| [MAP-019] | P2 | Add project isolation transcript tests | 016, 018, 036 | ISO-01 passes and ISO-02 detects the known discrepancy. |
+| [MAP-020] | P2 | Specify the minimal bundle and verifier | 005, 012 | A second reader reproduces an approved example and flags a missing input. |
+
+### First four pull requests
+
+1. **Project agreement** · MAP-001. Establish what contributors can build and redistribute.
+2. **The answer before the algorithm** · MAP-002 and MAP-003. Review the expected results without implementation details.
+3. **A build and a data contract** · MAP-004 and MAP-005. Produce the first valid result object from a fixed fixture.
+4. **An independent reference** · MAP-006. Make the smallest examples executable before optimizing anything.
+
+After these merge, the exact engine, terminal design and HTTP field mapping can proceed in parallel. Delay a polished desktop shell until the CLI explains the central example correctly.
+
+## Decisions and risks
+
+### Decisions to record
+
+| Decision | Working proposal | Decide by | Revisit when |
+| --- | --- | --- | --- |
+| Code license | Apache-2.0 candidate, pending maintainer approval | M0 | Distribution or contributor requirements change. |
+| First supported platforms | Windows and Linux for development, macOS included in beta validation | M0 | Maintainers lack reliable testing on a platform. |
+| First data source | User-selected text, followed by sanitized HAR | M1 | Early users cannot complete the core exercise with these formats. |
+| C++ standard and desktop toolkit | C++20 baseline and Qt 6 Widgets | M0 for standard, M3 for UI | Compiler support or the UI prototype falls short of published requirements. |
+| Retention | Immutable approved snapshots by default, bounded history by choice | M2 | Disk usage or expected query behavior conflicts with the model. |
+| Sharing | Explicit offline bundles, no mandatory service | M4 | Reviewers demonstrate a need for managed access and a viable privacy model. |
+| Extensions | Declarative mappings and profiles only through 1.0 | M6 | A recurring use case cannot be represented safely. |
+
+### Risks worth acting on early
+
+| Risk | Early signal | Response |
+| --- | --- | --- |
+| Trying to match an entire commercial suite before shipping | A new panel lands while the first example remains unexplained. | Freeze additional panels until the next end-to-end demonstration works. |
+| Research claims outrun the implementation | A result is labeled exact without a stated profile or independent check. | Downgrade the label and add a counterexample before restoring it. |
+| Exact comparison consumes too much memory | Repeated inputs cause unbounded allocations or a stalled window. | Enforce work budgets, make cancellation reliable and show incomplete results. |
+| Privacy filtering changes the answer | A recipient sees agreement where the local comparison showed a difference. | Recompute after projection and display the changed scope before writing the file. |
+| Formats become a maintenance burden | A contributor needs private knowledge to interpret a bundle. | Require a second reader and public compatibility examples before freezing the format. |
+| Too few maintainers can release | Only one machine or person can build a package. | Rehearse a release from another environment and document each manual step. |
+
+### If capacity is limited
+
+Protect the exact CLI, the privacy boundary, the count reconciliation and the ability to reopen evidence. Defer advanced timelines, additional import formats, visual customization and multi-date report statistics first. If the team has only one active developer, publish M1 as a complete standalone tool and gather feedback before committing to desktop packaging.
+
+### After 1.0
+
+| Candidate | Start only when | First experiment |
+| --- | --- | --- |
+| [MAP-091] Application diagnostics | Teams need a simpler way to supply approved records. | Read a local append-only file emitted by a sample application, with the same admission policy as imported history. |
+| [MAP-092] Additional formats | Two independent contributors provide a public example and expected mapping. | Add a single new reader against the existing compatibility suite. |
+| [MAP-093] Large-project summaries | Published measurements show storage or query cost is a real bottleneck. | Compare one fixed family of count queries against the full ordered reference from STAMP I. |
+| [MAP-094] Multi-release reports | Users can explain two-snapshot bounds reliably. | Show which three-date histories are compatible with all observed rows. |
+| [MAP-095] Team workspaces | The local bundle workflow has clear unmet needs and a separate privacy review. | Prototype the STAMP IV permission preview and STAMP III inventory on fictional projects. |
+| [MAP-096] Research releases | Publication rights and independent review are documented. | Publish one self-contained model, its limitations and public reproduction package. |
+
+---
+
+**The first public proof of value is small.** Give someone the two delivery files and the C++ CLI. Let them see what changed, what remains ambiguous and how to verify the answer themselves. Build the rest of MAPP around that experience.
