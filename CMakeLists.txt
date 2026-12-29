@@ -43,6 +43,11 @@ if(BUILD_TESTING)
     set_tests_properties(har_import PROPERTIES FIXTURES_REQUIRED har_data)
 
     # Keep the exhaustive reference independent of all production libraries.
+    add_executable(mapp_retention_reference reference/retention.cpp)
+    add_test(NAME retention_reference COMMAND ${CMAKE_COMMAND}
+        "-DREFERENCE=$<TARGET_FILE:mapp_retention_reference>"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/retention-reference.cmake")
+
     add_executable(mapp_reference reference/lines.cpp)
     add_test(NAME reference COMMAND ${CMAKE_COMMAND}
         "-DREFERENCE=$<TARGET_FILE:mapp_reference>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference.cmake")

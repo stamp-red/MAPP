@@ -425,7 +425,7 @@ Define a bounded log by admission policy, arrival order, a fixed positive intege
 
 Applying the tag filter before retention would incorrectly leave A and C. Trimming the blocks `[A]` and `[B,C]` separately and concatenating their survivors makes the same mistake. This example blocks an attractive but incorrect parallel import optimization.
 
-- [ ] [MAP-030] Use a simple ordered queue as the reference. Compare every prefix of a generated stream against it.
+- [x] [MAP-030] Use a simple ordered queue as the reference. Compare every prefix of a generated stream against it. [Reference traces](docs/retention.md)
 - [x] [MAP-014] Define how oversize records are rejected before admission. Keep the rejection visible in the import summary.
 - [ ] [MAP-034] Require any compact summary to specify the queries and future operations it supports. Keep original permitted rows when arbitrary future predicates are part of the promise.
 - [ ] [MAP-015] Disable chunk merging until every tested split point agrees with processing in order.
