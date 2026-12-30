@@ -529,6 +529,8 @@ The workbench should feel like a fast editor. A user can move from a row to a co
 
 ### Visual direction from STAMP and MAPP
 
+[Explore the desktop concepts](concept-art/README.md) for a visual walkthrough of the delivery demo. These mockups show proposed screens using fictional data.
+
 The [STAMP profile](https://github.com/stamp-red) frames one luminous moth between two reaching hands. In the [MAPP README](README.md), the dark disc stays fixed while white moths cross the corona. Both compositions use deep black, grainy light, generous space and a single focal point. Both banners measure 1152 × 432 pixels, run for eight seconds and have still alternatives. The README adds one bold question, a short explanation and a quiet attribution line.
 
 Use the eclipse as MAPP’s own visual signature. The hands belong to the parent organization. In the application, carry the same hierarchy from the welcome screen into the work itself.
