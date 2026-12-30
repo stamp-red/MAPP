@@ -8,7 +8,7 @@ The headless build needs a C++20 compiler, CMake 3.25 or newer (including CTest)
 | --- | --- | --- |
 | Windows x64 | Install Visual Studio 2022 with Desktop development with C++, the Windows SDK and C++ CMake tools. Open **Developer PowerShell for VS 2022** targeting x64. Ensure Ninja and CMake are on PATH. | `cl` |
 | Linux x64 | Use a recent GCC with its C++ standard library. On Ubuntu install `build-essential cmake ninja-build git libsqlite3-dev` and verify the CMake version. | `g++ --version` |
-| macOS arm64 | Install Xcode 26.3 or a newer compatible Xcode, CMake and Ninja. Select that Xcode with `DEVELOPER_DIR` before configuring; use its SDK SQLite headers and library. The [cross-platform CI](../toolchain.md#cross-platform-core-ci) exercises AppleClang on a native arm64 runner. | `xcrun --find clang++` |
+| macOS 26 arm64 | Install Xcode 26.3 or a newer compatible Xcode, CMake and Ninja. Select that Xcode with `DEVELOPER_DIR` before configuring; use its SDK SQLite headers and library. The [cross-platform CI](../toolchain.md#cross-platform-core-ci) exercises AppleClang on a native arm64 runner with a macOS 26 deployment target. | `xcrun --find clang++` |
 
 Check `cmake --version` and `ninja --version` in that same shell. If CMake finds a different compiler than expected, select the desired compiler in a fresh checkout before configuring. On Linux use `export CXX=g++`. On Windows use `$env:CXX = 'cl'` in Developer PowerShell.
 
