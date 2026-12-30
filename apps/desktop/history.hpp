@@ -29,6 +29,9 @@ class Rows final : public QAbstractTableModel {
     std::optional<Identity> at(int row) const;
     const Record* lookup(const Identity&) const;
     int position(const Identity&) const;
+    const Snapshot& snapshot() const {
+        return *source;
+    }
     int total() const {
         return int(selection.ordinals.size());
     }

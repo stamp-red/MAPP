@@ -140,6 +140,7 @@ Workspace::Workspace() {
     split->setSizes({350, 680});
     menuBar()->setNativeMenuBar(false);
     auto* file = menuBar()->addMenu("&File");
+    auto* projects = menuBar()->addMenu("&Project");
     auto* view = menuBar()->addMenu("&History");
     auto* compareMenu = menuBar()->addMenu("&Compare");
     auto add = [this](QMenu* menu, QString name, QString key, auto fn) {
@@ -172,6 +173,16 @@ Workspace::Workspace() {
         if (!path.isEmpty())
             openLarge(path);
     });
+    add(projects, "New window", "Ctrl+N", [] {
+        auto* other = new Workspace;
+        other->setAttribute(Qt::WA_DeleteOnClose);
+        other->show();
+    });
+    add(projects, "Create project", "Ctrl+Shift+N", [this] { chooseProject(true); });
+    add(projects, "Open project", "Ctrl+Shift+O", [this] { chooseProject(false); });
+    add(projects, "Commit text pair", "Ctrl+Alt+S", [this] { commitPair(); });
+    add(projects, "Recover last commit", "Ctrl+Shift+R", [this] { recoverProject(); });
+    add(projects, "Close project", "Ctrl+W", [this] { closeProject(); });
     add(view, "Focus history", "Ctrl+H", [this] { history->setFocus(); });
     add(view, "Filter history", "Ctrl+F", [this] {
         filter->setFocus();
@@ -212,8 +223,10 @@ Workspace::Workspace() {
     connect(filter, &QLineEdit::textChanged, this, &Workspace::reorder);
     connect(filter, &QLineEdit::returnPressed, history, [this] { history->setFocus(); });
     connect(&rows, &QAbstractItemModel::rowsInserted, this, [this] {
-        statusBar()->showMessage(
-            QString("%1 of %2 rows   /   Local session").arg(rows.rowCount()).arg(rows.total()));
+        statusBar()->showMessage(QString("%1 of %2 rows   /   %3")
+                                     .arg(rows.rowCount())
+                                     .arg(rows.total())
+                                     .arg(context()));
     });
     statusBar()->showMessage(
         "Open the delivery example with Ctrl+D or two local texts with Ctrl+O.");
@@ -226,10 +239,12 @@ void Workspace::resizeEvent(QResizeEvent* event) {
 void Workspace::delivery() {
     showSource(texts("standard\nstandard\nexpress\n", "standard\nexpress\n"), session(),
                "Delivery example");
+    draft = true;
 }
 void Workspace::openPair(const QString& a, const QString& b) {
     try {
         showSource(texts(readText(a), readText(b)), session(), "Local texts");
+        draft = true;
     } catch (const std::length_error&) {
         statusBar()->showMessage("Use two texts up to 16 MiB each.");
     }
@@ -258,6 +273,7 @@ void Workspace::openLarge(QString path) {
 }
 void Workspace::showSource(Snapshot data, mapp::Revision revision, QString name) {
     ++generation;
+    draft = false;
     views.clear();
     chosen.reset();
     slotA.reset();
@@ -266,7 +282,12 @@ void Workspace::showSource(Snapshot data, mapp::Revision revision, QString name)
     QSignalBlocker guard(filter);
     filter->clear();
     reverse->setChecked(false);
-    title->setText(QString("MAPP   /   %1   ·   r%2").arg(name).arg(revision.number));
+    if (project && revision.project != project->id())
+        name += " (session only)";
+    title->setText(project ? QString("MAPP   /   %1   ·   %2").arg(context(), name)
+                   : revision.number
+                       ? QString("MAPP   /   %1   ·   r%2").arg(name).arg(revision.number)
+                       : "MAPP   /   " + name);
     rows.reset(std::move(data), std::move(revision));
     history->setCurrentIndex(rows.index(0, 0));
     history->setFocus();
@@ -290,10 +311,11 @@ void Workspace::refresh() {
     preview->setPlainText(r && r->body == mapp::har::BodyState::present
                               ? QString::fromStdString(r->text)
                               : QString());
-    statusBar()->showMessage(QString("%1 of %2 rows   /   %3   /   Local session")
+    statusBar()->showMessage(QString("%1 of %2 rows   /   %3   /   %4")
                                  .arg(rows.rowCount())
                                  .arg(rows.total())
-                                 .arg(reverse->isChecked() ? "Reverse order" : "Source order"));
+                                 .arg(reverse->isChecked() ? "Reverse order" : "Source order")
+                                 .arg(context()));
 }
 void Workspace::reorder() {
     auto previous = chosen;

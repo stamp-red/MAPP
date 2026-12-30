@@ -13,8 +13,13 @@ class Workspace final : public QMainWindow {
     void showSource(Snapshot data, mapp::Revision revision, QString name);
     void openPair(const QString& a, const QString& b);
     void openLarge(QString path);
+    bool createProject(const QString& path);
+    bool openProject(const QString& path);
+    void recoverProject();
+    void closeProject();
 
   protected:
+    void closeEvent(QCloseEvent*) override;
     void resizeEvent(QResizeEvent*) override;
 
   private:
@@ -25,6 +30,12 @@ class Workspace final : public QMainWindow {
     QMap<QString, Bookmark> views;
     Rows rows;
     std::optional<Identity> chosen, slotA, slotB;
+    std::unique_ptr<mapp::Project> project;
+    bool draft = false;
+    void commitPair();
+    void chooseProject(bool create);
+    void restore(Snapshot snapshot, const mapp::Revision& revision);
+    QString context() const;
     quint64 generation = 0;
     QTableView* history;
     QSplitter* split;

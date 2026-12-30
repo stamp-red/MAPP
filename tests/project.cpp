@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 
 using namespace mapp;
@@ -30,6 +31,11 @@ int main() {
         "storage-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     check(fs::create_directory(dir));
     const auto path = dir / "example.db";
+    rejected([&] { Project missing(path, Project::Open::existing); });
+    check(!fs::exists(path));
+    std::ofstream(path).close();
+    rejected([&] { Project blank(path, Project::Open::existing); });
+    check(fs::file_size(path) == 0);
     har::Snapshot input;
     input.rows = {
         {2, "GET", "delivery", 200, 1.5, har::MediaType::text_plain, har::BodyState::present,
@@ -54,7 +60,7 @@ int main() {
         check(project.latest() == first);
     }
     {
-        Project reopened(path);
+        Project reopened(path, Project::Open::existing);
         check(reopened.latest() == first && reopened.id() == first.project);
         auto prior = reopened.load(first);
         check(prior.policy == input.policy && prior.rows == input.rows &&
@@ -76,7 +82,7 @@ int main() {
         rejected([&] { (void)reopened.load({first.project, 99}); });
     }
     {
-        Project reopened(path);
+        Project reopened(path, Project::Open::existing);
         check(reopened.latest() == second && reopened.load(first).rows == input.rows);
         check(reopened.load(second).rows[0].body == har::BodyState::removed);
     }

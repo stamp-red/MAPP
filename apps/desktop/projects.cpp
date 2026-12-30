@@ -1,0 +1,169 @@
+#include "workspace.hpp"
+#include <QApplication>
+#include <QCloseEvent>
+#include <QFileInfo>
+#include <QInputDialog>
+#include <QMessageBox>
+#include <QStatusBar>
+#include <QTemporaryFile>
+#include <QTimer>
+#include <vector>
+
+namespace desktop {
+namespace {
+using Project = mapp::Project;
+
+std::filesystem::path localPath(const QString& name) {
+    return QFileInfo(name).filesystemAbsoluteFilePath();
+}
+
+mapp::Revision latest(const Project& file) {
+    return file.latest().value_or(mapp::Revision{file.id(), 0});
+}
+
+Snapshot read(const Project& file, const mapp::Revision& key) {
+    return key.number ? file.load(key) : Snapshot{};
+}
+} // namespace
+
+QString Workspace::context() const {
+    return project ? "Project " + QString::fromStdString(project->id()).left(10) : "Local session";
+}
+
+void Workspace::chooseProject(bool create) {
+    const auto ticket = generation;
+    // Do not add project paths to a persistent recent-files list.
+    const auto path = QInputDialog::getText(this, create ? "Create project" : "Open project",
+                                            create ? "New local file path (existing files are kept)"
+                                                   : "Existing local MAPP file path");
+    activateWindow();
+    if (ticket != generation || path.isEmpty())
+        return;
+    if (create)
+        createProject(path);
+    else
+        openProject(path);
+}
+
+bool Workspace::createProject(const QString& path) {
+    if (path.isEmpty())
+        return false;
+    // Initialize privately next to the destination. rename refuses an existing target.
+    QTemporaryFile temp(QFileInfo(path).absolutePath() + "/.mapp-XXXXXX");
+    if (temp.open()) {
+        temp.close();
+        try {
+            {
+                Project initialized(localPath(temp.fileName()));
+            }
+            if (temp.rename(path)) {
+                temp.setAutoRemove(false);
+                return openProject(path);
+            }
+        } catch (const mapp::ProjectError&) {
+        }
+    }
+    statusBar()->showMessage("Cannot create project. Choose a new name in a writable folder.");
+    return false;
+}
+
+bool Workspace::openProject(const QString& path) {
+    if (!QFileInfo(path).isFile()) {
+        statusBar()->showMessage("Project file missing. Check the path or use Create project.");
+        return false;
+    }
+    try {
+        std::vector<std::string> active;
+        for (auto* widget : QApplication::topLevelWidgets()) {
+            auto* owner = dynamic_cast<Workspace*>(widget);
+            if (owner && owner->project)
+                active.push_back(owner->project->id());
+        }
+        auto file = std::make_unique<Project>(localPath(path), Project::Open::existing, active);
+        auto key = latest(*file);
+        auto snapshot = read(*file, key);
+        project = std::move(file);
+        restore(std::move(snapshot), key);
+        return true;
+    } catch (const mapp::ProjectInUse&) {
+        statusBar()->showMessage("This project is already open. Close it before opening a copy.");
+        return false;
+    } catch (const mapp::ProjectError&) {
+        statusBar()->showMessage(
+            "Cannot open project. Choose a readable, supported MAPP database.");
+        return false;
+    }
+}
+
+void Workspace::restore(Snapshot snapshot, const mapp::Revision& revision) {
+    setWindowTitle("MAPP   /   " + QString::fromStdString(revision.project));
+    showSource(std::move(snapshot), revision,
+               revision.number ? QString("Committed r%1").arg(revision.number)
+                               : QString("Empty project"));
+    if (!revision.number)
+        statusBar()->showMessage(
+            "Open a fictional text pair, then use Project → Commit text pair.");
+}
+
+void Workspace::commitPair() {
+    if (!project || !draft) {
+        statusBar()->showMessage(
+            "Open a project first, then open two fictional texts or the delivery example.");
+        return;
+    }
+    auto ticket = generation;
+    auto answer = QMessageBox::question(
+        this, "Commit text pair",
+        context() + "\nStore both full fictional texts, including filtered rows, in clear text? "
+                    "Approve only content you have reviewed.",
+        QMessageBox::Save | QMessageBox::Cancel, QMessageBox::Cancel);
+    activateWindow();
+    if (ticket != generation || answer != QMessageBox::Save)
+        return;
+    try {
+        auto pair = rows.snapshot();
+        pair.policy = "desktop-pair-v1";
+        if (auto key = project->save(pair))
+            restore(std::move(pair), *key);
+    } catch (const mapp::ProjectError&) {
+        statusBar()->showMessage("Commit failed. Check access and free space before retrying.");
+    }
+}
+
+void Workspace::recoverProject() {
+    if (!project) {
+        statusBar()->showMessage("Open a project to recover its last commit.");
+        return;
+    }
+    const auto ticket = ++generation;
+    const auto revision = rows.revision();
+    QTimer::singleShot(0, this, [this, ticket, revision] {
+        if (!project || generation != ticket || rows.revision() != revision)
+            return;
+        try {
+            auto key = latest(*project);
+            restore(read(*project, key), key);
+        } catch (const mapp::ProjectError&) {
+            statusBar()->showMessage("Cannot recover. Check the database and retry.");
+        }
+    });
+}
+
+void Workspace::closeProject() {
+    if (!project) {
+        statusBar()->showMessage("No project is open in this window.");
+        return;
+    }
+    project.reset();
+    setWindowTitle("MAPP   /   Comparison workspace");
+    showSource({}, {"", 0}, "Local workspace");
+    statusBar()->showMessage("Project closed. Use Open project to recover its last commit.");
+}
+
+void Workspace::closeEvent(QCloseEvent* event) {
+    ++generation;
+    if (project)
+        closeProject();
+    QMainWindow::closeEvent(event);
+}
+} // namespace desktop

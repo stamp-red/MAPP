@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <stop_token>
 #include <string>
@@ -21,10 +22,15 @@ struct ProjectError : std::runtime_error {
     ProjectError() : std::runtime_error("Project storage operation failed") {}
 };
 
+struct ProjectInUse : ProjectError {};
+
 // One local SQLite file per project. Use a connection from one thread at a time.
 class Project {
   public:
-    explicit Project(const std::filesystem::path& file);
+    enum class Open { initialize, existing };
+    // Refuse an active ID before committing any migration, including copies of an open file.
+    explicit Project(const std::filesystem::path& file, Open mode = Open::initialize,
+                     std::span<const std::string> active = {});
     ~Project();
     [[nodiscard]] const std::string& id() const noexcept;
     [[nodiscard]] std::optional<Revision> latest() const;

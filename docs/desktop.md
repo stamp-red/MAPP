@@ -5,7 +5,7 @@ Install Qt 6.5 or later with Widgets and Qt Test alongside the [core toolchain](
 ```sh
 cmake --workflow --preset check-core
 cmake -S . -B build/ui -G Ninja -DMAPP_DESKTOP=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build build/ui --target mapp_desktop test_desktop
+cmake --build build/ui --target mapp_desktop test_desktop test_projects
 MAPP_LARGE="$PWD/build/core-debug/large.har" ctest --test-dir build/ui -L desktop --no-tests=error --output-on-failure
 build/ui/apps/desktop/mapp_desktop
 ```
@@ -20,3 +20,12 @@ Use a display or prefix the test command with `xvfb-run -a env` on Linux. Withou
 4. Use Ctrl+L for the generated Large v1 file or pass `--large build/core-debug/large.har`. Only the exact pinned archive is accepted. Reading and validation run in the background. All 100,000 metadata records and an ordinal index reside in memory. The table initially exposes up to 256 rows, then appends at most 256 per fetch while scrolling or using Ctrl+Page Down. A final fetch adds 160. No text is supplied for these records. Their comparisons are incomplete.
 
 For an independent check, run `build/core-debug/mapp compare fixtures/lines-v1/before.txt fixtures/lines-v1/after.txt --explain`. Expect Different, exit 1, two retained lines and the required and optional pairs above.
+
+## Project recovery
+
+1. Use Ctrl+Shift+N to create a project at a new local file path. Open the delivery example or a fictional text pair. The title marks this as session only. Review both texts before using Ctrl+Alt+S to commit. Cancel is the default. Save includes both full texts even when filtered. This stores approved content in clear text under policy `desktop-pair-v1`. Use a private folder.
+2. Use Ctrl+N for another window. Create a second project with a different file name. Each title bar shows the full project ID. Each window owns its SQLite connection on the UI thread. Large databases can take time to open.
+3. Ctrl+Shift+R replaces the current source with the last committed snapshot. Ctrl+W closes this window's project. Ctrl+Shift+O opens an existing project at its latest revision. These operations discard session-only inputs, views and slots. No automatic save or recovery of unsaved changes is provided.
+4. Use trusted [MAPP databases](project.md) only. Opening requires an initialized database, retains version 1 migration and refuses unknown versions. Copies keep their ID. Only one window per ID can open a project in this process. Avoid concurrent edits from other processes.
+
+Run `ctest --test-dir build/ui -R '^desktop_projects$' --no-tests=error -V` on a display for cancellation, isolation, marker controls, reopening in a child process and invalid files.
