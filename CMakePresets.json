@@ -15,12 +15,25 @@
         "CMAKE_BUILD_TYPE": "Debug",
         "BUILD_TESTING": "ON"
       }
+    },
+    {
+      "name": "core-sanitizers",
+      "displayName": "Linux Clang debug with ASan and UBSan",
+      "inherits": "core-debug",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "clang++",
+        "MAPP_SANITIZERS": "ON"
+      }
     }
   ],
   "buildPresets": [
     {
       "name": "core-debug",
       "configurePreset": "core-debug"
+    },
+    {
+      "name": "core-sanitizers",
+      "configurePreset": "core-sanitizers"
     }
   ],
   "testPresets": [
@@ -32,6 +45,15 @@
       },
       "execution": {
         "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "core-sanitizers",
+      "inherits": "core-debug",
+      "configurePreset": "core-sanitizers",
+      "environment": {
+        "ASAN_OPTIONS": "halt_on_error=1:abort_on_error=1:detect_leaks=1",
+        "UBSAN_OPTIONS": "halt_on_error=1:abort_on_error=1:print_stacktrace=1"
       }
     }
   ],
@@ -50,6 +72,23 @@
         {
           "type": "test",
           "name": "core-debug"
+        }
+      ]
+    },
+    {
+      "name": "check-sanitizers",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "core-sanitizers"
+        },
+        {
+          "type": "build",
+          "name": "core-sanitizers"
+        },
+        {
+          "type": "test",
+          "name": "core-sanitizers"
         }
       ]
     }
