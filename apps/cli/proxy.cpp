@@ -149,9 +149,13 @@ class CaptureLease {
                               nullptr);
         if (handle_ == INVALID_HANDLE_VALUE)
             throw std::runtime_error("Project proxy is already in use");
+        const bool existed = GetLastError() == ERROR_ALREADY_EXISTS;
         const auto attributes = GetFileAttributesW(path.c_str());
+        BY_HANDLE_FILE_INFORMATION information{};
         if (attributes == INVALID_FILE_ATTRIBUTES ||
-            (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+            (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
+            !GetFileInformationByHandle(handle_, &information) ||
+            information.nNumberOfLinks != 1) {
             CloseHandle(handle_);
             handle_ = INVALID_HANDLE_VALUE;
             throw std::runtime_error("Unsafe proxy lock path");
@@ -161,7 +165,10 @@ class CaptureLease {
             if (!LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
                             0, 1, 0, &lock_region))
                 throw std::runtime_error("Project proxy is already in use");
-            restrict_current_user_acl(path);
+            if (existed && !private_current_user_acl(path))
+                throw std::runtime_error("Unsafe proxy lock ACL");
+            if (!existed)
+                restrict_current_user_acl(path);
             if (!private_current_user_acl(path))
                 throw std::runtime_error("Unsafe proxy lock ACL");
         } catch (...) {

@@ -407,6 +407,29 @@ class ProductProxyHistoryTests(unittest.TestCase):
                 if project_hardlink.exists():
                     project_hardlink.unlink()
                 self.assertEqual(first.command("HISTORY", "history")["rows"], [])
+            if sys.platform == "win32":
+                lock_path = Path(str(project) + ".proxy.lock")
+                subprocess.run(["icacls", str(lock_path), "/grant", "*S-1-1-0:R"],
+                               text=True, capture_output=True, check=True)
+                unsafe_lock = subprocess.run(args, input="", text=True,
+                                             capture_output=True,
+                                             timeout=fixture.SOCKET_TIMEOUT)
+                self.assertNotEqual(unsafe_lock.returncode, 0)
+                self.assertIn("Unsafe proxy lock ACL", unsafe_lock.stderr)
+                secure_windows_path(lock_path, directory=False)
+                lock_hardlink = root / "lock-hardlink"
+                try:
+                    os.link(lock_path, lock_hardlink)
+                    linked_lock = subprocess.run(args, input="", text=True,
+                                                 capture_output=True,
+                                                 timeout=fixture.SOCKET_TIMEOUT)
+                    self.assertNotEqual(linked_lock.returncode, 0)
+                    self.assertIn("Unsafe proxy lock path", linked_lock.stderr)
+                except OSError:
+                    pass  # A filesystem may disallow hard links for this account.
+                finally:
+                    if lock_hardlink.exists():
+                        lock_hardlink.unlink()
             with ProductProxy(project, token_file, origin) as second:
                 second_generation = second.command("STATUS", "status")["generation"]
                 self.assertGreater(second_generation, first_generation)

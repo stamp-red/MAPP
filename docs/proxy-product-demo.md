@@ -28,7 +28,8 @@ and evidence exports. On Linux, the directory must be owned by you with mode
 `0700` (or stricter), and the bearer file must have mode `0600`. On
 Windows, the directory and bearer file must have a protected Current User-only
 ACL; the acceptance test's `secure_project_directory` and `secure_token_file`
-helpers show the exact `icacls` setup for its isolated test account. MAPP
+helpers show the protected Current User-only `Set-Acl` setup for its isolated
+test account. MAPP
 refuses unsafe project, lock, token, and public CA export paths.
 
 Start the owned HTTP origin first and note its loopback port. For HTTPS,
