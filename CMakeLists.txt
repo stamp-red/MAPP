@@ -58,6 +58,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_import_revision PRIVATE mapp_project)
     add_test(NAME import_revision COMMAND test_import_revision)
 
+    add_executable(test_privacy_markers tests/privacy-markers.cpp)
+    target_include_directories(test_privacy_markers PRIVATE fixtures/har-v1)
+    target_link_libraries(test_privacy_markers PRIVATE mapp_project)
+    add_test(NAME privacy_markers COMMAND test_privacy_markers)
+
     add_executable(test_accounting tests/accounting.cpp)
     target_link_libraries(test_accounting PRIVATE mapp_history)
     add_test(NAME accounting COMMAND test_accounting accounting.har)

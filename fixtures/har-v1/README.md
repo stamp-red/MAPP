@@ -18,6 +18,22 @@ The local review selects ordinals 11–100 and approves text on all selected row
 
 With unit charges and capacity 75, the first 15 admitted rows leave the queue. Ordinals 26–100 remain. Filtering for status 201 keeps exactly 81–100 visible and hides 55. Clearing that filter restores all 75.
 
+## Privacy marker corpus
+
+`privacy-markers.hpp` defines stable, fictional marker IDs and exact byte values for the `privacy_markers` CTest. The test generates two small HAR inputs inside its own temporary directory. Each input has a separately approved body value at ordinal 1, a withheld body at ordinal 2, an invalid row at ordinal 3 and an excluded row at ordinal 4. Omitted notes, comments, unsupported keys and source filenames have distinct markers. No source value grants approval.
+
+| Marker IDs | Required source | Permitted derived location |
+| --- | --- | --- |
+| `source-a`, `source-b` | Respective HAR filename | None |
+| `note-*`, `comment-*`, `unsupported-key-*`, `withheld-*`, `invalid-*`, `excluded-*` | Respective HAR contents | None |
+| `approved-a` | A HAR contents | A's logical rows, SQLite file and any A sidecars only |
+| `approved-b` | B HAR contents | B's logical rows, SQLite file and any B sidecars only |
+| `contamination` | Deliberately contaminated report copy | None in genuine outputs |
+
+These expected locations are fixed independently of importer output. The test checks both reopen orders and requires each approved body to survive. It scans every produced project artifact after closing SQLite, including any remaining sidecars. The same scanner must identify the contaminated copy's marker ID and report class.
+
+Run `ctest --preset core-debug -R '^privacy_markers$' --no-tests=error --output-on-failure` after building. The current headless import path produces SQLite project files and `describe_import` diagnostics; its import and project libraries emit no stdout or stderr log. It produces no preview, export or recovery bundle, so this test makes no claim about those formats. Approved text is stored in clear text, and an exact marker search does not prove erasure of earlier bytes or detect transformed values.
+
 ## Everyday and Large
 
 The example review selects every row and permits available text. All statuses are 200.
