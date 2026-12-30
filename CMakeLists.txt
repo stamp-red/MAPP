@@ -30,12 +30,74 @@ target_link_libraries(mapp_compare PUBLIC mapp_model)
 target_include_directories(mapp_compare PUBLIC libs/compare/include)
 target_compile_features(mapp_compare PUBLIC cxx_std_20)
 
+add_library(mapp_import STATIC libs/import/src/har.cpp)
+target_include_directories(mapp_import PUBLIC libs/import/include)
+target_link_libraries(mapp_import PUBLIC mapp_model)
+
+add_library(mapp_history STATIC
+    libs/history/src/history.cpp libs/history/src/saved_view.cpp libs/history/src/accounting.cpp)
+target_include_directories(mapp_history PUBLIC libs/history/include)
+target_link_libraries(mapp_history PUBLIC mapp_import mapp_project)
+
+add_library(mapp_project STATIC libs/project/src/project.cpp libs/project/src/import_revision.cpp)
+target_include_directories(mapp_project PUBLIC libs/project/include)
+target_link_libraries(mapp_project PUBLIC mapp_import)
+if(MSVC)
+    target_link_libraries(mapp_project PRIVATE winsqlite3)
+else()
+    find_package(SQLite3 REQUIRED)
+    target_link_libraries(mapp_project PRIVATE SQLite::SQLite3)
+endif()
+
 add_executable(mapp apps/cli/main.cpp)
 target_link_libraries(mapp PRIVATE mapp_compare)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(test_import_revision tests/import-revision.cpp)
+    target_link_libraries(test_import_revision PRIVATE mapp_project)
+    add_test(NAME import_revision COMMAND test_import_revision)
+
+    add_executable(test_accounting tests/accounting.cpp)
+    target_link_libraries(test_accounting PRIVATE mapp_history)
+    add_test(NAME accounting COMMAND test_accounting accounting.har)
+    set_tests_properties(accounting PROPERTIES FIXTURES_REQUIRED har_data)
+
+    add_executable(test_body tests/body.cpp)
+    target_link_libraries(test_body PRIVATE mapp_history)
+    add_test(NAME body COMMAND test_body "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/har-v1/bodies.har")
+
+    add_executable(test_saved_view tests/saved-view.cpp)
+    target_link_libraries(test_saved_view PRIVATE mapp_history)
+    add_test(NAME saved_view COMMAND test_saved_view)
+
+    add_executable(test_project tests/project.cpp)
+    target_link_libraries(test_project PRIVATE mapp_project)
+    add_test(NAME project COMMAND test_project)
+
+    add_test(NAME har_policy COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/har-policy.cmake")
+
+    add_executable(mapp_fixtures fixtures/har-v1/generate.cpp)
+    add_test(NAME har_corpora COMMAND ${CMAKE_COMMAND}
+        "-DGENERATOR=$<TARGET_FILE:mapp_fixtures>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/har-corpora.cmake")
+    set_tests_properties(har_corpora PROPERTIES FIXTURES_SETUP har_data)
+
+    add_executable(test_har_import tests/har-import.cpp)
+    target_link_libraries(test_har_import PRIVATE mapp_import)
+    add_test(NAME har_import COMMAND test_har_import accounting.har)
+    set_tests_properties(har_import PROPERTIES FIXTURES_REQUIRED har_data)
+
     # Keep the exhaustive reference independent of all production libraries.
+    add_executable(mapp_retention_reference reference/retention.cpp)
+    add_test(NAME retention_reference COMMAND ${CMAKE_COMMAND}
+        "-DREFERENCE=$<TARGET_FILE:mapp_retention_reference>"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/retention-reference.cmake")
+    set_tests_properties(retention_reference PROPERTIES FIXTURES_SETUP retention_data)
+    add_executable(test_history tests/history.cpp)
+    target_link_libraries(test_history PRIVATE mapp_history)
+    add_test(NAME history COMMAND test_history retention.txt)
+    set_tests_properties(history PROPERTIES FIXTURES_REQUIRED retention_data)
+
     add_executable(mapp_reference reference/lines.cpp)
     add_test(NAME reference COMMAND ${CMAKE_COMMAND}
         "-DREFERENCE=$<TARGET_FILE:mapp_reference>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference.cmake")

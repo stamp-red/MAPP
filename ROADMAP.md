@@ -121,12 +121,12 @@ Deliver the smallest useful part of MAPP as a CLI. Publish a machine-readable re
 
 Use a documented subset of [HTTP Archive (HAR)](https://webperfwg.org/specs/HAR/Overview.html) as the first interchange format. Publish an example from a fictional application. [Chrome documents a sanitized HAR export](https://developer.chrome.com/docs/devtools/network/reference/) that omits certain sensitive headers. MAPP must still review every field it retains.
 
-- [ ] [MAP-012] Publish a field matrix covering retained, transformed, omitted, unavailable and unsupported values. Begin with method, approved route label, status, duration, media type and explicitly approved text.
-- [ ] [MAP-014] Stream entries through input limits and a privacy policy before storage or indexing. Keep original files unchanged.
-- [ ] [MAP-031] Preserve source order and occurrence identity. Let timestamp sorting change only the view.
-- [ ] [MAP-032] Distinguish an empty response, an absent body, a removed body, an unsupported encoding and a truncated body.
-- [ ] [MAP-015] Add a lossless-within-policy snapshot mode and an explicitly bounded oldest-first history mode. Make snapshot mode the default.
-- [ ] [MAP-033] Explain skipped entries, eviction, retained rows and filtered rows in a single accounting view.
+- [x] [MAP-012] Publish a field matrix covering retained, transformed, omitted, unavailable and unsupported values. Begin with method, approved route label, status, duration, media type and explicitly approved text. [Field matrix and checkout example](docs/har-v1.md)
+- [x] [MAP-014] Stream entries through input limits and a privacy policy before storage or indexing. Keep original files unchanged. [Bounded import](docs/har-v1.md#bounded-import)
+- [x] [MAP-031] Preserve source order and occurrence identity. Let timestamp sorting change only the [view](docs/project.md#saved-views).
+- [x] [MAP-032] Distinguish an empty response, an absent body, a removed body, an unsupported encoding and a truncated body. [Comparison fixture](fixtures/har-v1/bodies.har)
+- [x] [MAP-015] Add a lossless-within-policy snapshot mode and an explicitly bounded oldest-first history mode. Make snapshot mode the default. [History modes](docs/retention.md#history-modes)
+- [x] [MAP-033] Explain skipped entries, eviction, retained rows and filtered rows in a single [accounting view](docs/retention.md#accounting-for-a-frozen-history).
 - [ ] [MAP-017] Offer a local import summary and a comparison of two explicitly selected records. Keep all URLs inert.
 
 **Exit demonstration** — Forward the local HTTP and HTTPS fixtures through MAPP and reopen their captured history offline. Import a fixture with 100 entries. Reject 4 invalid entries and exclude 6 by policy. In bounded mode evict 15 of the 90 admitted entries. A filter hides 55 of the remaining 75. The view shows 20 and clearing it restores 75. Reopening the snapshot preserves these counts.
@@ -291,7 +291,7 @@ Record the reference version, test data, platforms, expected result and observed
 
 - [ ] [MAP-101] **M2** · Create two saved delivery snapshots with seven named cases, a versioned field selection and independently reviewed expected answers.
 - [ ] [MAP-102] **M2** · Exercise importer compatibility with optional page references, vendor fields and reordered JSON members in saved files.
-- [ ] [MAP-103] **M2** · Separate whole-file rejection from recoverable entry exclusions and offer a corrected-file retry as a new revision.
+- [x] [MAP-103] **M2** · Separate whole-file rejection from recoverable entry exclusions and offer a [corrected-file retry](docs/project.md#importing-a-corrected-file) as a new revision.
 - [ ] [MAP-104] **M2** · Keep the selected example ID separate from the source ordinal and record its originating field and import policy version.
 - [ ] [MAP-105] **M2** · Preserve per-side field names, value occurrences, source positions and absence reasons for permitted request and response data.
 - [ ] [MAP-106] **M2** · Record whether approved content came from preserved bytes, exported text or a derived display transformation.
@@ -425,10 +425,10 @@ Define a bounded log by admission policy, arrival order, a fixed positive intege
 
 Applying the tag filter before retention would incorrectly leave A and C. Trimming the blocks `[A]` and `[B,C]` separately and concatenating their survivors makes the same mistake. This example blocks an attractive but incorrect parallel import optimization.
 
-- [ ] [MAP-030] Use a simple ordered queue as the reference. Compare every prefix of a generated stream against it.
-- [ ] [MAP-014] Define how oversize records are rejected before admission. Keep the rejection visible in the import summary.
+- [x] [MAP-030] Use a simple ordered queue as the reference. Compare every prefix of a generated stream against it. [Reference traces](docs/retention.md)
+- [x] [MAP-014] Define how oversize records are rejected before admission. Keep the rejection visible in the import summary.
 - [ ] [MAP-034] Require any compact summary to specify the queries and future operations it supports. Keep original permitted rows when arbitrary future predicates are part of the promise.
-- [ ] [MAP-015] Disable chunk merging until every tested split point agrees with processing in order.
+- [x] [MAP-015] Disable chunk merging until every tested split point agrees with processing in order.
 
 ### II. Explain repeated text
 
@@ -762,7 +762,7 @@ Create directories when their first working feature lands. M0 needs the build fi
 
 | Object | Identity | Invariant |
 | --- | --- | --- |
-| [MAP-016] Project | Local opaque identifier | Every read, write and background job has an explicit project context. |
+| [MAP-016] Project | Local opaque identifier | Every read, write and background job has an explicit [project context](docs/project.md). |
 | [MAP-016] Snapshot | Project and immutable revision | Changing admission or redaction creates a new revision. A bounded history must be frozen before comparison. |
 | Occurrence | Snapshot and source ordinal | Identical records remain independently addressable. Sorting cannot change identity. |
 | Observation | Occurrence and field path | A value has a declared representation or an explicit absence reason. |
@@ -837,8 +837,8 @@ A feature earns a place in the default workflow by making a real task faster, cl
 | --- | --- | --- |
 | Tiny | Hand-reviewed empty, repeated, incomplete and contradictory examples | Explain semantics in one screen. |
 | Exhaustive | All binary token sequences up to length 6, small retention streams and small pairing tables | Detect disagreement with independent reference calculations. |
-| [MAP-013] Everyday | 10,000 synthetic saved HTTP entries with known duplicates, missing fields and varying durations | Measure typical navigation, filtering and import. |
-| [MAP-013] Large | 100,000 synthetic metadata entries, approximately 100 MiB on disk, with a fixed generator seed | Measure responsiveness, memory and cancellation. |
+| [MAP-013] Everyday | 10,000 synthetic saved HTTP entries with known duplicates, missing fields and varying durations | Measure typical navigation, filtering and import. [Generator and counts](fixtures/har-v1/README.md) |
+| [MAP-013] Large | 100,000 synthetic metadata entries, approximately 100 MiB on disk, with a fixed generator seed | Measure responsiveness, memory and cancellation. [Reproduction steps](fixtures/har-v1/README.md) |
 | Ambiguous | Long runs of repeated labels, reordered groups and profiles that merge labels | Verify limits and truthful fallback behavior. |
 | [MAP-039] Privacy | Unique fictional markers in omitted fields, filenames, notes and separate projects | Check storage, logs, indexes, previews, exports and recovery artifacts. |
 | [MAP-076] Compatibility | One small project and bundle per supported format version | Verify migrations, read-only fallback and canonical output. |

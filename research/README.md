@@ -6,6 +6,8 @@
 
 [STAMP](https://github.com/stamp-red) · [MAPP](../README.md) · Private review edition · 28 December 2026
 
+<a name="gh-light-mode-only"></a><a name="gh-dark-mode-only"></a>
+
 ## Choose a paper
 
 Open a title to read on GitHub or use the PDF link to download the full paper. The illustrations lead to the result indexes.
