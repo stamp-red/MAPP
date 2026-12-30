@@ -19,6 +19,14 @@ response, cancellation, project isolation, and that credentials and body
 bytes are absent from history output and project storage. The origin fixture's
 transcript is only a wire oracle; it is not substituted for MAPP history.
 
+All product E2E cases use `product_directory()` to resolve the existing temporary
+root before constructing project, token, or CA paths. Reuse that helper for new
+cases: macOS temporary paths can traverse `/var` to `/private/var`, while the CA
+store deliberately rejects symlinked ancestors. A POSIX regression supplies an
+explicitly symlinked temporary parent, verifies real HTTPS forwarding through the
+resolved fixture paths, and checks that an explicitly symlinked CA path still
+fails. This also catches the macOS path mistake on Linux.
+
 ## Using the headless product command
 
 Use only an origin and client you own or are explicitly authorized to test.

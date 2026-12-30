@@ -6,6 +6,8 @@ reads live and frozen paired history from the actual product command.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import http.client
 import json
 import os
@@ -77,6 +79,16 @@ def secure_token_file(path: Path) -> None:
         path.chmod(0o600)
     elif sys.platform == "win32":
         secure_windows_path(path, directory=False)
+
+
+@contextmanager
+def product_directory(parent: Optional[Path] = None):
+    # Resolve the fixture root once before deriving any product paths. macOS
+    # temp roots can traverse /var -> /private/var; CA stores reject symlinks.
+    with tempfile.TemporaryDirectory(prefix="mapp-product-e2e-", dir=parent) as directory:
+        root = Path(directory).resolve(strict=True)
+        secure_project_directory(root)
+        yield root
 
 
 class ProductProxy:
@@ -249,12 +261,50 @@ def wait_for_tls_diagnostic(product: ProductProxy, expected: str) -> dict:
 
 
 class ProductProxyHistoryTests(unittest.TestCase):
+    @unittest.skipIf(sys.platform == "win32", "POSIX symlink-parent regression")
+    def test_https_with_symlinked_temporary_parent(self):
+        with product_directory() as parent:
+            actual = parent / "actual"
+            actual.mkdir(mode=0o700)
+            alias = parent / "alias"
+            alias.symlink_to(actual, target_is_directory=True)
+            # Reproduce macOS's aliased temp parent on every POSIX CI runner.
+            with product_directory(parent=alias) as root, \
+                    fixture.OriginFixture("product-temp-alias-A",
+                                          "inspection_origin_valid") as origin:
+                token_file = root / "bearer-token.txt"
+                token_file.write_text(TOKEN, encoding="ascii")
+                secure_token_file(token_file)
+                project = root / "project.db"
+                public_ca = root / "public-local-ca.crt"
+                origin_ca = fixture.inspection_origin_roles()["inspection_origin_valid"]["trust_certificate"]
+                with ProductProxy(project, token_file, origin, root / "installation-ca",
+                                  public_ca, origin_ca) as product:
+                    self.assertEqual(inspected_request(product.port, origin.port("https"),
+                                                       public_ca, "GET", "/ok"), (200, b"OK"))
+                    wait_for_idle(product)
+                    self.assertEqual(product.command("HISTORY", "history")["admitted"], 1)
+
+                # Only fixture construction resolves paths. A caller-supplied
+                # symlinked CA path must still be rejected by the real CLI.
+                unsafe_ca = alias / root.name / "rejected-ca"
+                rejected = subprocess.run(
+                    [MAPP, "proxy", "serve", "--project", str(project),
+                     "--bearer-file", str(token_file),
+                     "--http-origin", str(origin.port("http")),
+                     "--https-origin", str(origin.port("https")),
+                     "--origin-ca", str(origin_ca), "--ca-store", str(unsafe_ca),
+                     "--public-ca", str(root / "rejected-public.crt")],
+                    input="", text=True, capture_output=True, timeout=fixture.SOCKET_TIMEOUT)
+                self.assertEqual(rejected.returncode, 3, rejected.stderr)
+                self.assertEqual(rejected.stderr.strip(), "Proxy operation failed.")
+                self.assertFalse((root / "rejected-ca").exists())
+                self.assertFalse((root / "rejected-public.crt").exists())
+
     def test_wrong_host_origin_rejected_before_connect_or_capture(self):
-        with tempfile.TemporaryDirectory(prefix="mapp-product-e2e-") as directory, \
+        with product_directory() as root, \
                 fixture.OriginFixture("product-wrong-host-A",
                                       "inspection_origin_wrong_host") as origin:
-            root = Path(directory)
-            secure_project_directory(root)
             token_file = root / "bearer-token.txt"
             token_file.write_text(TOKEN, encoding="ascii")
             secure_token_file(token_file)
@@ -276,11 +326,9 @@ class ProductProxyHistoryTests(unittest.TestCase):
                 product.command("STOP", "stopped")
 
     def test_untrusted_client_rejected_before_inner_http_or_capture(self):
-        with tempfile.TemporaryDirectory(prefix="mapp-product-e2e-") as directory, \
+        with product_directory() as root, \
                 fixture.OriginFixture("product-untrusted-client-A",
                                       "inspection_origin_valid") as origin:
-            root = Path(directory)
-            secure_project_directory(root)
             token_file = root / "bearer-token.txt"
             token_file.write_text(TOKEN, encoding="ascii")
             secure_token_file(token_file)
@@ -311,10 +359,8 @@ class ProductProxyHistoryTests(unittest.TestCase):
                 product.command("STOP", "stopped")
 
     def test_stop_recovers_an_inflight_response_before_freeze(self):
-        with tempfile.TemporaryDirectory(prefix="mapp-product-e2e-") as directory, \
+        with product_directory() as root, \
                 fixture.OriginFixture("product-stop-recovery-A") as origin:
-            root = Path(directory)
-            secure_project_directory(root)
             token_file = root / "bearer-token.txt"
             token_file.write_text(TOKEN, encoding="ascii")
             secure_token_file(token_file)
@@ -366,10 +412,8 @@ class ProductProxyHistoryTests(unittest.TestCase):
             self.assertEqual(json.loads(reopened.stdout)["rows"], after["rows"])
 
     def test_project_lease_and_generation_survive_process_restart(self):
-        with tempfile.TemporaryDirectory(prefix="mapp-product-e2e-") as directory, \
+        with product_directory() as root, \
                 fixture.OriginFixture("product-restart-A") as origin:
-            root = Path(directory)
-            secure_project_directory(root)
             project = root / "project.db"
             token_file = root / "bearer-token.txt"
             token_file.write_text(TOKEN, encoding="ascii")
@@ -445,11 +489,9 @@ class ProductProxyHistoryTests(unittest.TestCase):
                 second.command("FREEZE", "frozen")
 
     def test_public_ca_export_rejects_private_file_aliases(self):
-        with tempfile.TemporaryDirectory(prefix="mapp-product-e2e-") as directory, \
+        with product_directory() as root, \
                 fixture.OriginFixture("product-export-path-A",
                                       "inspection_origin_valid") as origin:
-            root = Path(directory)
-            secure_project_directory(root)
             project = root / "project.db"
             token_file = root / "bearer-token.txt"
             token_file.write_text(TOKEN, encoding="ascii")
@@ -500,10 +542,8 @@ class ProductProxyHistoryTests(unittest.TestCase):
                 self.assertFalse(project.exists())
 
     def test_chunked_origin_response_refines_unknown_length(self):
-        with tempfile.TemporaryDirectory(prefix="mapp-product-e2e-") as directory, \
+        with product_directory() as root, \
                 fixture.OriginFixture("product-chunked-A") as origin:
-            root = Path(directory)
-            secure_project_directory(root)
             token_file = root / "bearer-token.txt"
             token_file.write_text(TOKEN, encoding="ascii")
             secure_token_file(token_file)
@@ -528,10 +568,8 @@ class ProductProxyHistoryTests(unittest.TestCase):
                 product.command("FREEZE", "frozen")
 
     def test_http_only_mode_needs_no_local_ca(self):
-        with tempfile.TemporaryDirectory(prefix="mapp-product-e2e-") as directory, \
+        with product_directory() as root, \
                 fixture.OriginFixture("product-http-only-A") as origin:
-            root = Path(directory)
-            secure_project_directory(root)
             token_file = root / "bearer-token.txt"
             token_file.write_text(TOKEN, encoding="ascii")
             secure_token_file(token_file)
@@ -558,10 +596,8 @@ class ProductProxyHistoryTests(unittest.TestCase):
                 self.assertNotIn(QUERY_SECRET.encode("ascii"), file.read_bytes())
 
     def test_origin_disconnect_preserves_incomplete_pair(self):
-        with tempfile.TemporaryDirectory(prefix="mapp-product-e2e-") as directory, \
+        with product_directory() as root, \
                 fixture.OriginFixture("product-disconnect-A", "inspection_origin_valid") as origin:
-            root = Path(directory)
-            secure_project_directory(root)
             project = root / "project.db"
             token_file = root / "bearer-token.txt"
             token_file.write_text(TOKEN, encoding="ascii")
@@ -612,10 +648,8 @@ class ProductProxyHistoryTests(unittest.TestCase):
             self.assertEqual(json.loads(reopened.stdout)["rows"], live["rows"])
 
     def test_seven_paired_exchanges_filter_freeze_and_reopen(self):
-        with tempfile.TemporaryDirectory(prefix="mapp-product-e2e-") as directory, \
+        with product_directory() as root, \
                 fixture.OriginFixture("product-history-A", "inspection_origin_valid") as origin:
-            root = Path(directory)
-            secure_project_directory(root)
             project = root / "project.db"
             token_file = root / "bearer-token.txt"
             token_file.write_text(TOKEN + "\n", encoding="ascii")
