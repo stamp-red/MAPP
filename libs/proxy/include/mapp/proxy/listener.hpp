@@ -1,0 +1,81 @@
+#pragma once
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+
+namespace mapp::proxy {
+
+// A faulted listener has closed ingress; stop() clears remaining session state.
+enum class ListenerState { stopped, running, draining, faulted };
+
+enum class StartError {
+    none,
+    invalid_project_id,
+    invalid_generation,
+    invalid_address,
+    invalid_limits,
+    remote_auth_unavailable,
+    already_running,
+    worker_failed,
+    port_in_use,
+    bind_failed,
+    resource_failure,
+};
+
+enum class StopOutcome { already_stopped, drained, forced };
+
+// Only a numeric loopback address is accepted until remote authentication and
+// destination policy are implemented. No listener in this milestone forwards.
+struct ListenerConfig {
+    std::string project_id;
+    std::uint64_t generation = 0;
+    std::string bind_address = "127.0.0.1";
+    std::uint16_t port = 0;
+    std::size_t connection_limit = 128;
+    std::chrono::milliseconds idle_timeout{5000};
+};
+
+struct ListenerStatus {
+    ListenerState state = ListenerState::stopped;
+    std::string project_id;
+    std::uint64_t generation = 0;
+    std::string bind_address;
+    std::uint16_t requested_port = 0;
+    std::uint16_t port = 0;
+    std::size_t active_connections = 0;
+    std::size_t connection_limit = 0;
+    std::chrono::milliseconds idle_timeout{0};
+};
+
+struct StartResult {
+    StartError error = StartError::none;
+    ListenerStatus status;
+    [[nodiscard]] explicit operator bool() const noexcept {
+        return error == StartError::none;
+    }
+};
+
+// The control methods are serialized. status() may be read concurrently with
+// incoming connections and stop(). Destruction closes all owned sockets.
+class Listener {
+  public:
+    Listener();
+    ~Listener() noexcept;
+    Listener(const Listener&) = delete;
+    Listener& operator=(const Listener&) = delete;
+
+    [[nodiscard]] StartResult start(const ListenerConfig& config);
+    [[nodiscard]] ListenerStatus status() const;
+    [[nodiscard]] StopOutcome stop(std::chrono::milliseconds grace = std::chrono::milliseconds{
+                                       1000});
+    void emergency_stop();
+
+  private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace mapp::proxy

@@ -229,7 +229,7 @@ The self-hosted Linux service has a separate deployment gate. The 24 tasks do no
 
 #### Transport and live capture
 
-- [ ] [MAP-177] **M2** · Implement configurable listeners, active connection counts, per-project ownership, graceful stop and emergency stop. Surface the effective bind address and port.
+- [ ] [MAP-177] **M2** · Implement configurable listeners, active connection counts, per-project ownership, graceful stop and emergency stop. Surface the effective bind address and port. [In-progress platform status](docs/proxy-listener.md)
 - [ ] [MAP-178] **M2** · Implement bidirectional HTTP/1.1 forwarding with correct authority handling, message boundaries and hop-by-hop fields. Preserve duplicate field values where the protocol permits them.
 - [ ] [MAP-179] **M2** · Add CONNECT tunneling and explicit host-based TLS passthrough. Distinguish tunnel metadata from readable HTTP history.
 - [ ] [MAP-180] **M2** · Implement local CA lifecycle and explicit trust installation and removal instructions for supported systems and browsers. Use established TLS libraries and supported trust mechanisms.
