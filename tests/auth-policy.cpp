@@ -49,6 +49,7 @@ int main() {
         mapp::proxy::AccessConfig config{std::string(project), 7, token,
                                          {{"127.0.0.1", 31337}, {"::1", 31337}}, {}};
         config.tls_passthrough.push_back({"service.test", 443, {"127.0.0.1", 443}});
+        config.tls_inspection.push_back({"Inspect.Test", 443, {"127.0.0.1", 443}});
         const mapp::proxy::AccessGate gate(config);
         require(gate.configured(), "valid access gate should be configured");
         const mapp::proxy::AccessGate copy = gate;
@@ -120,6 +121,72 @@ int main() {
         require(tunnel.origin.address == "127.0.0.1" && tunnel.origin.port == 443,
                 "CONNECT must return the pinned numeric dial endpoint, not the outer authority");
         require(tunnel.origin_target.empty(), "opaque CONNECT has no readable HTTP target");
+        require(tunnel.connect_mode == mapp::proxy::ConnectMode::passthrough,
+                "opaque CONNECT must remain a passthrough route");
+
+        const auto inspected = gate.authorize_connect(project, 7, valid,
+                                                       "inspect.test:443", "INSPECT.TEST:443");
+        require(static_cast<bool>(inspected) &&
+                    inspected.connect_mode == mapp::proxy::ConnectMode::inspect &&
+                    inspected.tls_hostname == "Inspect.Test" &&
+                    inspected.origin.address == "127.0.0.1" && inspected.origin.port == 443,
+                "inspection CONNECT must return the configured SNI name and pinned endpoint");
+        const auto inner = gate.authorize_inspected_http(inspected, missing, "/ok?x=1",
+                                                         "inspect.test");
+        require(static_cast<bool>(inner) && inner.origin_target == "/ok?x=1" &&
+                    inner.origin.address == "127.0.0.1" && inner.origin.port == 443,
+                "decrypted origin-form request needs no second bearer and keeps its pin");
+        require(static_cast<bool>(gate.authorize_inspected_http(
+                    inspected, missing, "/upload", "INSPECT.TEST:443")),
+                "matching explicit inner Host port must authorize");
+        require(gate.authorize_inspected_http(inspected, valid, "/ok", "inspect.test").error ==
+                    mapp::proxy::AccessError::invalid_credential,
+                "inner Proxy-Authorization must be rejected, never forwarded");
+        require(gate.authorize_inspected_http(inspected, duplicate, "/ok", "inspect.test").error ==
+                    mapp::proxy::AccessError::invalid_credential,
+                "duplicate inner Proxy-Authorization must be rejected");
+        for (std::string_view wrong_host : {"other.test", "other.test:443",
+                                            "inspect.test:444", "inspect.test:0443",
+                                            "inspect.test,other.test"}) {
+            require(gate.authorize_inspected_http(inspected, missing, "/ok", wrong_host).error ==
+                        mapp::proxy::AccessError::authority_mismatch,
+                    "inner Host must match the authorized outer CONNECT authority");
+        }
+        for (std::string_view wrong_target : {"http://inspect.test/ok", "//other.test/ok",
+                                              "*", "/ok#fragment", "/ok\\evil",
+                                              "/ok\r\nInjected: yes"}) {
+            require(gate.authorize_inspected_http(inspected, missing, wrong_target,
+                                                   "inspect.test").error ==
+                        mapp::proxy::AccessError::malformed_target,
+                    "inner request must use safe origin-form only");
+        }
+        require(gate.authorize_inspected_http(tunnel, missing, "/ok", "service.test").error ==
+                    mapp::proxy::AccessError::destination_denied,
+                "opaque passthrough grant must not authorize readable inner HTTP");
+        mapp::proxy::Authorization forged{mapp::proxy::AccessError::none, {},
+                                          {"127.0.0.1", 443},
+                                          mapp::proxy::ConnectMode::inspect, "Inspect.Test"};
+        require(gate.authorize_inspected_http(forged, missing, "/ok", "inspect.test").error ==
+                    mapp::proxy::AccessError::destination_denied,
+                "public result fields cannot synthesize a successful outer bearer grant");
+        const mapp::proxy::AccessGate other_gate(config);
+        require(other_gate.authorize_inspected_http(inspected, missing, "/ok",
+                                                    "inspect.test").error ==
+                    mapp::proxy::AccessError::destination_denied,
+                "inspection grant cannot cross access-gate instances");
+        auto tampered = inspected;
+        tampered.tls_hostname = "other.test";
+        require(gate.authorize_inspected_http(tampered, missing, "/ok", "inspect.test").error ==
+                    mapp::proxy::AccessError::destination_denied,
+                "altered outer inspection result must not redirect the inner request");
+        require(gate.authorize_connect(project, 8, valid,
+                                       "inspect.test:443", "inspect.test:443").error ==
+                    mapp::proxy::AccessError::wrong_session,
+                "inspection CONNECT must reject stale project generation");
+        require(gate.authorize_connect(project, 7, invalid,
+                                       "inspect.test:443", "inspect.test:443").error ==
+                    mapp::proxy::AccessError::invalid_credential,
+                "inspection CONNECT must reject a wrong outer bearer");
 
         expect_connect(mapp::proxy::AccessError::missing_or_duplicate_credential, gate,
                        project, 7, missing, "service.test:443", "service.test:443",
@@ -188,6 +255,15 @@ int main() {
         tls_only.tls_passthrough.front().origin = {"192.0.2.1", 443};
         require(!mapp::proxy::AccessGate(tls_only).configured(),
                 "non-loopback TLS pin configuration must fail closed");
+
+        auto overlap = config;
+        overlap.tls_inspection.push_back({"SERVICE.TEST", 443, {"127.0.0.1", 443}});
+        require(!mapp::proxy::AccessGate(overlap).configured(),
+                "inspection and passthrough cannot overlap on outer host and port");
+        auto bad_inspection = config;
+        bad_inspection.tls_inspection.front().origin = {"192.0.2.1", 443};
+        require(!mapp::proxy::AccessGate(bad_inspection).configured(),
+                "inspection must reject a non-loopback pin");
 
         config.bearer_token = "short";
         const mapp::proxy::AccessGate weak(config);

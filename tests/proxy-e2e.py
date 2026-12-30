@@ -1,8 +1,8 @@
-"""Real MAP-178/179 loopback client -> MAPP -> owned origin acceptance.
+"""Real MAP-178/179/181 loopback client -> MAPP -> owned origin acceptance.
 
 The host executable links the product mapp_proxy library. This test never uses
 the fixture's stub HeaderProbe and never treats an origin transcript as MAPP
-live history. CONNECT tests verify opaque passthrough, not HTTPS inspection.
+live history. MAP-179 passthrough and MAP-181 HTTPS inspection are separate modes.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -34,10 +35,23 @@ HOST_BINARY = ""
 class ProductHost:
     """Own the real C++ listener in a separate process with bounded cleanup."""
 
-    def __init__(self, origin_port: int, tls_port: Optional[int] = None):
+    def __init__(self, origin_port: int, tls_port: Optional[int] = None, *,
+                 inspect_port: Optional[int] = None,
+                 origin_ca: Optional[Path] = None,
+                 ca_store: Optional[Path] = None,
+                 public_ca: Optional[Path] = None,
+                 passthrough_port: Optional[int] = None):
         args = [HOST_BINARY, str(origin_port)]
-        if tls_port is not None:
+        if inspect_port is not None:
+            if tls_port is not None or None in (origin_ca, ca_store, public_ca):
+                raise ValueError("inspection needs explicit origin trust and CA test paths")
+            args.extend(("inspect", str(inspect_port), str(origin_ca),
+                         str(ca_store), str(public_ca)))
+            if passthrough_port is not None:
+                args.append(str(passthrough_port))
+        elif tls_port is not None:
             args.append(str(tls_port))
+        self.public_ca = public_ca
         self.process = subprocess.Popen(
             args, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
@@ -96,6 +110,13 @@ class ProductHost:
             raise AssertionError(f"invalid MAPP tunnel status: {parts}")
         return int(parts[1]), int(parts[2]), int(parts[3])
 
+    def inspection_status(self) -> tuple[int, int, int, int, int, str]:
+        parts = self.command("INSPECT", "INSPECT").split()
+        if len(parts) != 7:
+            raise AssertionError(f"invalid MAPP inspection status: {parts}")
+        return (int(parts[1]), int(parts[2]), int(parts[3]),
+                int(parts[4]), int(parts[5]), parts[6])
+
     def close(self):
         if self.process.poll() is None:
             try:
@@ -128,6 +149,25 @@ def wait_for_active(host: ProductHost, expected: int):
             return
         time.sleep(0.02)
     raise AssertionError(f"MAPP active count did not become {expected}; last={host.status()}")
+
+
+def wait_for_inspection(host: ProductHost, active: int, *,
+                        diagnostic: Optional[str] = None):
+    deadline = time.monotonic() + fixture.SOCKET_TIMEOUT
+    while time.monotonic() < deadline:
+        result = host.inspection_status()
+        if result[1] == active and (diagnostic is None or result[5] == diagnostic):
+            return result
+        time.sleep(0.02)
+    raise AssertionError(f"inspection status did not settle: {host.inspection_status()}")
+
+
+def inspection_client_context(public_ca: Path) -> ssl.SSLContext:
+    """Trust only the public, per-installation MAPP CA in this test client."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations(cafile=str(public_ca))
+    assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
+    return context
 
 
 def read_raw_head(stream) -> tuple[int, list[tuple[str, str]]]:
@@ -226,6 +266,92 @@ def recv_exact(connection: socket.socket, size: int) -> bytes:
             raise AssertionError(f"tunnel closed after {len(result)} of {size} expected bytes")
         result.extend(part)
     return bytes(result)
+
+
+def inspected_tls_connection(host: ProductHost, origin_port: int,
+                             public_ca: Path, server_hostname: str = "localhost"):
+    connection, status, _ = connect_head(host.port, f"localhost:{origin_port}")
+    if status != 200:
+        connection.close()
+        raise AssertionError(f"verified inspection CONNECT returned {status}")
+    try:
+        return inspection_client_context(public_ca).wrap_socket(
+            connection, server_hostname=server_hostname)
+    except Exception:
+        connection.close()
+        raise
+
+
+class EarlyTlsClient:
+    """Generate a real ClientHello before CONNECT using Python's TLS engine."""
+
+    def __init__(self, context: ssl.SSLContext):
+        self.incoming = ssl.MemoryBIO()
+        self.outgoing = ssl.MemoryBIO()
+        self.tls = context.wrap_bio(self.incoming, self.outgoing,
+                                    server_side=False, server_hostname="localhost")
+
+    def first_client_hello(self) -> bytes:
+        try:
+            self.tls.do_handshake()
+        except ssl.SSLWantReadError:
+            pass
+        hello = self.outgoing.read()
+        if not hello.startswith(b"\x16\x03"):
+            raise AssertionError("test client did not emit a TLS ClientHello")
+        return hello
+
+    def _flush(self, connection: socket.socket) -> None:
+        while self.outgoing.pending:
+            connection.sendall(self.outgoing.read())
+
+    def _receive(self, connection: socket.socket) -> None:
+        ciphertext = connection.recv(16384)
+        if not ciphertext:
+            raise AssertionError("inspection TLS connection closed unexpectedly")
+        self.incoming.write(ciphertext)
+
+    def handshake(self, connection: socket.socket) -> None:
+        for _ in range(100):
+            try:
+                self.tls.do_handshake()
+                self._flush(connection)
+                return
+            except ssl.SSLWantWriteError:
+                self._flush(connection)
+            except ssl.SSLWantReadError:
+                self._flush(connection)
+                self._receive(connection)
+        raise AssertionError("inspection TLS handshake exceeded test step bound")
+
+    def request(self, connection: socket.socket, wire_request: bytes) -> bytes:
+        sent = 0
+        while sent < len(wire_request):
+            try:
+                sent += self.tls.write(wire_request[sent:])
+                self._flush(connection)
+            except ssl.SSLWantWriteError:
+                self._flush(connection)
+            except ssl.SSLWantReadError:
+                self._flush(connection)
+                self._receive(connection)
+        plain = bytearray()
+        for _ in range(100):
+            try:
+                plain.extend(self.tls.read(16384))
+            except ssl.SSLWantReadError:
+                self._flush(connection)
+                self._receive(connection)
+                continue
+            if b"\r\n\r\n" in plain:
+                head, body = bytes(plain).split(b"\r\n\r\n", 1)
+                length_fields = [line for line in head.split(b"\r\n")
+                                 if line.lower().startswith(b"content-length:")]
+                if len(length_fields) == 1:
+                    length = int(length_fields[0].split(b":", 1)[1].strip())
+                    if len(body) >= length:
+                        return head + b"\r\n\r\n" + body[:length]
+        raise AssertionError("inspection response exceeded test step bound")
 
 
 class RealProductHttpTests(unittest.TestCase):
@@ -901,6 +1027,254 @@ class RealProductConnectTests(unittest.TestCase):
             finally:
                 tunnel.close()
             fixture.assert_ports_released((host.port,))
+
+
+class RealProductInspectionTests(unittest.TestCase):
+    @staticmethod
+    def paths(directory: str) -> tuple[Path, Path, Path]:
+        root = Path(directory)
+        return (root / "installation-ca", root / "public-local-ca.crt",
+                fixture.inspection_origin_roles()["inspection_origin_valid"]["trust_certificate"])
+
+    def test_verified_https_and_untrusted_client_fail_closed(self):
+        payload = b"inspection\x00binary\xffbody"
+        with tempfile.TemporaryDirectory(prefix="mapp-inspect-e2e-") as directory, \
+                fixture.OriginFixture("inspect-valid-A", "inspection_origin_valid") as origin:
+            ca_store, public_ca, origin_ca = self.paths(directory)
+            with ProductHost(origin.port("http"), inspect_port=origin.port("https"),
+                             origin_ca=origin_ca, ca_store=ca_store, public_ca=public_ca) as host:
+                self.assertTrue(public_ca.is_file())
+                pem = public_ca.read_text(encoding="ascii")
+                self.assertIn("-----BEGIN CERTIFICATE-----", pem)
+                self.assertNotIn("PRIVATE KEY", pem)
+                self.assertEqual(host.inspection_status(), (1, 0, 0, 0, 0, "none"))
+                self.assertEqual(host.tunnel_status(), (0, 0, 0))
+
+                authority = f"localhost:{origin.port('https')}"
+                for target, auth, expected in (
+                    (authority, None, 407),
+                    (authority, "0" * 64, 407),
+                    (f"127.0.0.1:{origin.port('https')}", TEST_TOKEN, 403),
+                ):
+                    denied, status, _ = connect_head(host.port, target, auth)
+                    denied.close()
+                    self.assertEqual(status, expected)
+                    self.assertEqual(origin.accepted_connections("https"), 0)
+
+                with inspected_tls_connection(host, origin.port("https"), public_ca) as tls:
+                    self.assertIn(("DNS", "localhost"),
+                                  tls.getpeercert()["subjectAltName"])
+                    request = (b"POST /upload HTTP/1.1\r\nHost: localhost:"
+                               + str(origin.port("https")).encode("ascii")
+                               + b"\r\nContent-Length: " + str(len(payload)).encode("ascii")
+                               + b"\r\nConnection: close\r\n\r\n" + payload)
+                    tls.sendall(request)
+                    response = http.client.HTTPResponse(tls)
+                    response.begin()
+                    self.assertEqual((response.status, response.read()), (201, b"UPLOADED"))
+                received = origin.transcript.snapshot()
+                self.assertEqual(len(received), 1)
+                self.assertEqual(received[0].transport, "https")
+                self.assertEqual(received[0].request_line, b"POST /upload HTTP/1.1\r\n")
+                self.assertEqual((received[0].body, received[0].wire_body), (payload, payload))
+                self.assertFalse(any(name.lower() == "proxy-authorization"
+                                     for name, _ in received[0].headers))
+                self.assertEqual(origin.server_names(), ("localhost",))
+                wait_for_inspection(host, 0)
+
+                # The decrypted request must remain origin-form, bound to the
+                # authorized outer Host, and free of proxy credentials.
+                host_field = f"localhost:{origin.port('https')}".encode("ascii")
+                denied_inner = (
+                    b"GET /ok HTTP/1.1\r\nHost: wrong-inner.example.invalid\r\n"
+                    b"Connection: close\r\n\r\n",
+                    b"GET https://" + host_field + b"/ok HTTP/1.1\r\nHost: "
+                    + host_field + b"\r\nConnection: close\r\n\r\n",
+                    b"GET /ok HTTP/1.1\r\nHost: " + host_field
+                    + b"\r\nProxy-Authorization: Bearer " + TEST_TOKEN.encode("ascii")
+                    + b"\r\nConnection: close\r\n\r\n",
+                )
+                for request in denied_inner:
+                    with inspected_tls_connection(host, origin.port("https"), public_ca) as tls:
+                        tls.sendall(request)
+                        response = http.client.HTTPResponse(tls)
+                        response.begin()
+                        self.assertIn(response.status, (400, 403))
+                        response.read()
+                    self.assertEqual(len(origin.transcript.snapshot()), 1)
+
+                # No platform or browser roots are loaded by this client.
+                # It must reject MAPP's dynamically issued certificate.
+                connection, status, _ = connect_head(
+                    host.port, f"localhost:{origin.port('https')}")
+                try:
+                    self.assertEqual(status, 200)
+                    untrusted = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                    self.assertEqual(untrusted.verify_mode, ssl.CERT_REQUIRED)
+                    with self.assertRaises(ssl.SSLCertVerificationError):
+                        untrusted.wrap_socket(connection, server_hostname="localhost")
+                finally:
+                    connection.close()
+                self.assertEqual(len(origin.transcript.snapshot()), 1)
+                self.assertEqual(origin.server_names(), ("localhost",) * 5)
+                status = wait_for_inspection(host, 0, diagnostic="client_handshake_failed")
+                self.assertEqual(status[4], 1)
+
+                # A trusted CA still cannot authenticate a certificate for a
+                # different client-side SNI/hostname.
+                connection, status, _ = connect_head(
+                    host.port, f"localhost:{origin.port('https')}")
+                try:
+                    self.assertEqual(status, 200)
+                    with self.assertRaises(ssl.SSLError):
+                        inspection_client_context(public_ca).wrap_socket(
+                            connection, server_hostname="wrong-client.example.invalid")
+                finally:
+                    connection.close()
+                self.assertEqual(len(origin.transcript.snapshot()), 1)
+                wait_for_inspection(host, 0)
+
+    def test_origin_verification_rejects_expired_wrong_host_and_untrusted(self):
+        failures = (
+            ("inspection_origin_expired", "origin_expired"),
+            ("inspection_origin_wrong_host", "origin_name_mismatch"),
+            ("inspection_origin_untrusted", "origin_untrusted"),
+        )
+        for role, diagnostic in failures:
+            with self.subTest(role=role), \
+                    tempfile.TemporaryDirectory(prefix="mapp-inspect-e2e-") as directory, \
+                    fixture.OriginFixture(role, role) as origin:
+                ca_store, public_ca, origin_ca = self.paths(directory)
+                with ProductHost(origin.port("http"), inspect_port=origin.port("https"),
+                                 origin_ca=origin_ca, ca_store=ca_store,
+                                 public_ca=public_ca) as host:
+                    connection, status, _ = connect_head(
+                        host.port, f"localhost:{origin.port('https')}")
+                    connection.close()
+                    self.assertEqual(status, 502)
+                    self.assertEqual(origin.accepted_connections("https"), 1)
+                    self.assertEqual(origin.server_names(), ("localhost",))
+                    self.assertEqual(origin.transcript.snapshot(), ())
+                    result = wait_for_inspection(host, 0, diagnostic=diagnostic)
+                    self.assertEqual(result[2:5], (1, 0, 0))
+                    wait_for_active(host, 0)
+
+    def test_client_hello_read_ahead_is_preserved(self):
+        with tempfile.TemporaryDirectory(prefix="mapp-inspect-e2e-") as directory, \
+                fixture.OriginFixture("inspect-read-ahead-A", "inspection_origin_valid") as origin:
+            ca_store, public_ca, origin_ca = self.paths(directory)
+            with ProductHost(origin.port("http"), inspect_port=origin.port("https"),
+                             origin_ca=origin_ca, ca_store=ca_store, public_ca=public_ca) as host:
+                client = EarlyTlsClient(inspection_client_context(public_ca))
+                hello = client.first_client_hello()
+                connection, status, _ = connect_head(
+                    host.port, f"localhost:{origin.port('https')}", early_payload=hello)
+                try:
+                    self.assertEqual(status, 200)
+                    client.handshake(connection)
+                    request = (b"GET /binary HTTP/1.1\r\nHost: localhost:"
+                               + str(origin.port("https")).encode("ascii")
+                               + b"\r\nConnection: close\r\n\r\n")
+                    response = client.request(connection, request)
+                    self.assertTrue(response.startswith(b"HTTP/1.1 200 "))
+                    self.assertTrue(response.endswith(b"\r\n\r\n\x00\xffOK"))
+                    self.assertEqual(origin.transcript.snapshot()[0].request_line,
+                                     b"GET /binary HTTP/1.1\r\n")
+                    self.assertEqual(origin.server_names(), ("localhost",))
+                finally:
+                    connection.close()
+                wait_for_inspection(host, 0)
+
+    def test_inspection_cancellation_rotation_and_passthrough_coexistence(self):
+        with tempfile.TemporaryDirectory(prefix="mapp-inspect-e2e-") as directory, \
+                fixture.OriginFixture("inspect-lifecycle-A", "inspection_origin_valid") as origin, \
+                fixture.OriginFixture("inspect-passthrough-B") as passthrough:
+            ca_store, public_ca, origin_ca = self.paths(directory)
+            old_ca = Path(directory) / "old-local-ca.crt"
+            with ProductHost(origin.port("http"), inspect_port=origin.port("https"),
+                             origin_ca=origin_ca, ca_store=ca_store, public_ca=public_ca,
+                             passthrough_port=passthrough.port("https")) as host:
+                old_ca.write_bytes(public_ca.read_bytes())
+                self.assertEqual(host.tunnel_status(), (1, 0, 0))
+
+                # A separate approved CONNECT rule remains an opaque tunnel.
+                connection, status, _ = connect_head(
+                    host.port, f"localhost:{passthrough.port('https')}")
+                try:
+                    self.assertEqual(status, 200)
+                    with fixture.origin_client_context().wrap_socket(
+                            connection, server_hostname="localhost") as tunnel:
+                        tunnel.sendall(b"GET /binary HTTP/1.1\r\nHost: localhost\r\n"
+                                       b"Connection: close\r\n\r\n")
+                        response = http.client.HTTPResponse(tunnel)
+                        response.begin()
+                        self.assertEqual((response.status, response.read()),
+                                         (200, b"\x00\xffOK"))
+                finally:
+                    connection.close()
+                self.assertEqual(len(passthrough.transcript.snapshot()), 1)
+                self.assertEqual(origin.transcript.snapshot(), ())
+                wait_for_active(host, 0)
+                self.assertEqual(host.tunnel_status(), (1, 0, 0))
+                self.assertEqual(host.inspection_status(), (1, 0, 0, 0, 0, "none"))
+
+                def held_inspection():
+                    tls = inspected_tls_connection(host, origin.port("https"), public_ca)
+                    tls.settimeout(fixture.SOCKET_TIMEOUT)
+                    tls.sendall(b"GET /hold HTTP/1.1\r\nHost: localhost:"
+                                + str(origin.port("https")).encode("ascii")
+                                + b"\r\n\r\n")
+                    response = http.client.HTTPResponse(tls)
+                    response.begin()
+                    self.assertEqual((response.status, response.read()), (200, b""))
+                    self.assertTrue(origin.held_request_ready.wait(fixture.SOCKET_TIMEOUT))
+                    wait_for_active(host, 1)
+                    wait_for_inspection(host, 1)
+                    return tls
+
+                tls = held_inspection()
+                self.assertEqual(host.command("ROTATE", "ROTATE_ERROR"), "ROTATE_ERROR")
+                self.assertEqual(public_ca.read_bytes(), old_ca.read_bytes())
+                tls.close()
+                self.assertTrue(origin.held_peer_closed.wait(fixture.SOCKET_TIMEOUT))
+                wait_for_inspection(host, 0)
+                wait_for_active(host, 0)
+
+                origin.held_request_ready.clear()
+                origin.held_peer_closed.clear()
+                tls = held_inspection()
+                try:
+                    stopped = host.command("STOP", "STOPPED").split()
+                    self.assertEqual(stopped[1:], ["forced", "0", "0"])
+                    self.assertTrue(origin.held_peer_closed.wait(fixture.SOCKET_TIMEOUT))
+                    self.assertEqual(host.inspection_status()[1], 0)
+                finally:
+                    tls.close()
+                fixture.assert_ports_released((host.port,))
+
+                rotated = host.command("ROTATE", "ROTATED").split()
+                self.assertEqual(len(rotated), 2)
+                self.assertNotEqual(public_ca.read_bytes(), old_ca.read_bytes())
+                ready = host.command("RESTART", "READY").split()
+                self.assertEqual(ready, ["READY", "running", "0", str(host.port)])
+                connection, status, _ = connect_head(
+                    host.port, f"localhost:{origin.port('https')}")
+                try:
+                    self.assertEqual(status, 200)
+                    with self.assertRaises(ssl.SSLCertVerificationError):
+                        inspection_client_context(old_ca).wrap_socket(
+                            connection, server_hostname="localhost")
+                finally:
+                    connection.close()
+                with inspected_tls_connection(host, origin.port("https"), public_ca) as tls:
+                    tls.sendall(b"GET /ok HTTP/1.1\r\nHost: localhost:"
+                                + str(origin.port("https")).encode("ascii")
+                                + b"\r\nConnection: close\r\n\r\n")
+                    response = http.client.HTTPResponse(tls)
+                    response.begin()
+                    self.assertEqual((response.status, response.read()), (200, b"OK"))
+                self.assertEqual(len(origin.transcript.snapshot()), 3)
+                wait_for_inspection(host, 0)
 
 
 if __name__ == "__main__":

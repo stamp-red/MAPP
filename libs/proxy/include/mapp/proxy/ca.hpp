@@ -41,7 +41,25 @@ class ServerCertificate {
 // system or browser store automatically. Supply an absolute store path without
 // symlink components; the API does not resolve user-supplied aliases.
 class LocalCa {
+    struct ListenerUseState;
+
   public:
+    // A running listener holds this lease so rotation cannot replace its
+    // trust anchor while previously issued TLS identities are still in use.
+    class ListenerLease {
+      public:
+        ListenerLease(ListenerLease&&) noexcept = default;
+        ListenerLease& operator=(ListenerLease&&) = delete;
+        ~ListenerLease();
+        ListenerLease(const ListenerLease&) = delete;
+        ListenerLease& operator=(const ListenerLease&) = delete;
+
+      private:
+        explicit ListenerLease(std::shared_ptr<ListenerUseState> state) noexcept;
+        std::shared_ptr<ListenerUseState> state_;
+        friend class LocalCa;
+    };
+
     static LocalCa
     open_or_create(const std::filesystem::path& store_dir,
                    std::chrono::system_clock::time_point now = std::chrono::system_clock::now());
@@ -54,8 +72,10 @@ class LocalCa {
     [[nodiscard]] std::string public_certificate_pem() const;
     [[nodiscard]] std::string public_fingerprint_sha256() const;
     [[nodiscard]] bool valid_at(std::chrono::system_clock::time_point when) const noexcept;
+    [[nodiscard]] ListenerLease acquire_listener_lease() const;
     // Explicitly replaces the installation trust anchor. Existing clients
     // must remove the old public CA and install this new public certificate.
+    // Rotation fails while a listener holds this CA's use lease.
     void rotate(std::chrono::system_clock::time_point now);
     [[nodiscard]] ServerCertificate issue_server_certificate(
         std::string_view hostname,

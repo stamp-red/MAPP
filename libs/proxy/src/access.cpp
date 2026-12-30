@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <iterator>
 #include <optional>
 #include <utility>
 
@@ -148,6 +149,13 @@ struct ConnectAuthority {
     std::uint16_t port;
 };
 
+[[nodiscard]] bool same_connect_authority(std::string_view left_host,
+                                           std::uint16_t left_port,
+                                           std::string_view right_host,
+                                           std::uint16_t right_port) {
+    return left_port == right_port && ascii_equal_ignore_case(left_host, right_host);
+}
+
 [[nodiscard]] bool valid_connect_host(std::string_view host) {
     if (host == "::1") {
         return true;
@@ -212,6 +220,37 @@ struct ConnectAuthority {
     return ConnectAuthority{host, *port};
 }
 
+[[nodiscard]] std::optional<ConnectAuthority> parse_inner_host(
+    std::string_view header, std::uint16_t outer_port) {
+    if (const auto explicit_host = parse_connect_authority(header)) {
+        return explicit_host;
+    }
+    if (outer_port != 443 || header.empty()) {
+        return std::nullopt;
+    }
+    if (header.front() == '[' && header.back() == ']' &&
+        header.substr(1, header.size() - 2) == "::1") {
+        return ConnectAuthority{header.substr(1, header.size() - 2), 443};
+    }
+    if (header.find(':') != std::string_view::npos || !valid_connect_host(header)) {
+        return std::nullopt;
+    }
+    return ConnectAuthority{header, 443};
+}
+
+[[nodiscard]] bool valid_origin_form(std::string_view target) {
+    if (target.empty() || target.size() > 8192 || target.front() != '/' ||
+        target.starts_with("//")) {
+        return false;
+    }
+    for (unsigned char c : target) {
+        if (c <= 0x20 || c == 0x7f || c == '\\' || c == '#') {
+            return false;
+        }
+    }
+    return true;
+}
+
 struct ParsedTarget {
     AllowedOrigin origin;
     std::string origin_target;
@@ -256,6 +295,13 @@ struct ParsedTarget {
            origin.port != 0;
 }
 
+[[nodiscard]] bool valid_tls_rule(std::string_view host, std::uint16_t port,
+                                  const AllowedOrigin& origin) {
+    return valid_connect_host(host) && port != 0 && port == origin.port &&
+           loopback_origin(origin) &&
+           (!(canonical_ipv4(host) || host == "::1") || host == origin.address);
+}
+
 } // namespace
 
 struct AccessGate::Impl {
@@ -264,6 +310,7 @@ struct AccessGate::Impl {
     std::string token;
     std::vector<AllowedOrigin> origins;
     std::vector<TlsPassthroughRule> tls_passthrough;
+    std::vector<TlsInspectionRule> tls_inspection;
     bool valid = false;
 
     ~Impl() {
@@ -282,10 +329,13 @@ AccessGate::AccessGate(const AccessConfig& config) {
     impl->token = config.bearer_token;
     impl->origins = config.origins;
     impl->tls_passthrough = config.tls_passthrough;
+    impl->tls_inspection = config.tls_inspection;
     impl->valid = valid_project_id(impl->project_id) && impl->generation != 0 &&
                   valid_token(impl->token) &&
-                  (!impl->origins.empty() || !impl->tls_passthrough.empty()) &&
-                  impl->origins.size() <= 64 && impl->tls_passthrough.size() <= 64;
+                  (!impl->origins.empty() || !impl->tls_passthrough.empty() ||
+                   !impl->tls_inspection.empty()) &&
+                  impl->origins.size() <= 64 && impl->tls_passthrough.size() <= 64 &&
+                  impl->tls_inspection.size() <= 64;
     if (impl->valid) {
         for (std::size_t index = 0; index < impl->origins.size(); ++index) {
             if (!loopback_origin(impl->origins[index])) {
@@ -301,22 +351,39 @@ AccessGate::AccessGate(const AccessConfig& config) {
         }
         for (std::size_t index = 0; index < impl->tls_passthrough.size(); ++index) {
             const auto& rule = impl->tls_passthrough[index];
-            if (!valid_connect_host(rule.host) || rule.port == 0 ||
-                rule.port != rule.origin.port ||
-                !loopback_origin(rule.origin)) {
-                impl->valid = false;
-                break;
-            }
-            // Numeric authority text cannot alias a different pinned address.
-            if ((canonical_ipv4(rule.host) || rule.host == "::1") &&
-                rule.host != rule.origin.address) {
+            if (!valid_tls_rule(rule.host, rule.port, rule.origin)) {
                 impl->valid = false;
                 break;
             }
             for (std::size_t prior = 0; prior < index; ++prior) {
                 const auto& earlier = impl->tls_passthrough[prior];
-                if (rule.port == earlier.port &&
-                    ascii_equal_ignore_case(rule.host, earlier.host)) {
+                if (same_connect_authority(rule.host, rule.port,
+                                           earlier.host, earlier.port)) {
+                    impl->valid = false;
+                    break;
+                }
+            }
+            if (!impl->valid) {
+                break;
+            }
+        }
+        for (std::size_t index = 0; index < impl->tls_inspection.size(); ++index) {
+            const auto& rule = impl->tls_inspection[index];
+            if (!valid_tls_rule(rule.host, rule.port, rule.origin)) {
+                impl->valid = false;
+                break;
+            }
+            for (std::size_t prior = 0; prior < index; ++prior) {
+                const auto& earlier = impl->tls_inspection[prior];
+                if (same_connect_authority(rule.host, rule.port,
+                                           earlier.host, earlier.port)) {
+                    impl->valid = false;
+                    break;
+                }
+            }
+            for (const auto& opaque : impl->tls_passthrough) {
+                if (same_connect_authority(rule.host, rule.port,
+                                           opaque.host, opaque.port)) {
                     impl->valid = false;
                     break;
                 }
@@ -398,16 +465,64 @@ Authorization AccessGate::authorize_connect(
         !ascii_equal_ignore_case(host->host, target->host)) {
         return {AccessError::authority_mismatch, {}, {}};
     }
-    const auto match = std::find_if(impl_->tls_passthrough.begin(),
-                                    impl_->tls_passthrough.end(),
-                                    [&](const TlsPassthroughRule& rule) {
-                                        return rule.port == target->port &&
-                                               ascii_equal_ignore_case(rule.host, target->host);
-                                    });
-    if (match == impl_->tls_passthrough.end()) {
+    const auto opaque = std::find_if(impl_->tls_passthrough.begin(),
+                                      impl_->tls_passthrough.end(),
+                                      [&](const TlsPassthroughRule& rule) {
+                                          return same_connect_authority(
+                                              rule.host, rule.port, target->host, target->port);
+                                      });
+    if (opaque != impl_->tls_passthrough.end()) {
+        return {AccessError::none, {}, opaque->origin, ConnectMode::passthrough,
+                opaque->host};
+    }
+    const auto inspect = std::find_if(impl_->tls_inspection.begin(),
+                                       impl_->tls_inspection.end(),
+                                       [&](const TlsInspectionRule& rule) {
+                                           return same_connect_authority(
+                                               rule.host, rule.port, target->host, target->port);
+                                       });
+    if (inspect == impl_->tls_inspection.end()) {
         return {AccessError::destination_denied, {}, {}};
     }
-    return {AccessError::none, {}, match->origin};
+    Authorization authorized{AccessError::none, {}, inspect->origin,
+                             ConnectMode::inspect, inspect->host};
+    authorized.inspection_grant_ = impl_;
+    authorized.inspection_rule_index_ = static_cast<std::size_t>(
+        std::distance(impl_->tls_inspection.begin(), inspect));
+    return authorized;
+}
+
+Authorization AccessGate::authorize_inspected_http(
+    const Authorization& outer,
+    std::span<const std::string_view> inner_proxy_authorization_values,
+    std::string_view origin_form_target, std::string_view host_header) const {
+    if (!configured()) {
+        return {AccessError::not_configured, {}, {}};
+    }
+    if (!outer || outer.connect_mode != ConnectMode::inspect ||
+        outer.inspection_grant_.get() != impl_.get() ||
+        outer.inspection_rule_index_ >= impl_->tls_inspection.size()) {
+        return {AccessError::destination_denied, {}, {}};
+    }
+    // The CONNECT bearer is the only proxy credential in an inspected flow.
+    // Never forward a nested proxy credential to the origin.
+    if (!inner_proxy_authorization_values.empty()) {
+        return {AccessError::invalid_credential, {}, {}};
+    }
+    if (!valid_origin_form(origin_form_target)) {
+        return {AccessError::malformed_target, {}, {}};
+    }
+    const auto& rule = impl_->tls_inspection[outer.inspection_rule_index_];
+    if (rule.host != outer.tls_hostname || !same_origin(rule.origin, outer.origin)) {
+        return {AccessError::destination_denied, {}, {}};
+    }
+    const auto host = parse_inner_host(host_header, rule.port);
+    if (!host || !same_connect_authority(host->host, host->port,
+                                         rule.host, rule.port)) {
+        return {AccessError::authority_mismatch, {}, {}};
+    }
+    return {AccessError::none, std::string(origin_form_target), rule.origin,
+            ConnectMode::inspect, rule.host};
 }
 
 } // namespace mapp::proxy

@@ -1,10 +1,14 @@
 #include "mapp/proxy/access.hpp"
+#include "mapp/proxy/ca.hpp"
 #include "mapp/proxy/listener.hpp"
 
 #include <charconv>
 #include <chrono>
 #include <cstdint>
+#include <fstream>
 #include <iostream>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -37,6 +41,20 @@ std::string_view stop_name(mapp::proxy::StopOutcome outcome) {
     return "unknown";
 }
 
+std::string_view diagnostic_name(mapp::proxy::TlsDiagnostic diagnostic) {
+    using mapp::proxy::TlsDiagnostic;
+    switch (diagnostic) {
+    case TlsDiagnostic::none: return "none";
+    case TlsDiagnostic::origin_untrusted: return "origin_untrusted";
+    case TlsDiagnostic::origin_expired: return "origin_expired";
+    case TlsDiagnostic::origin_name_mismatch: return "origin_name_mismatch";
+    case TlsDiagnostic::origin_handshake_failed: return "origin_handshake_failed";
+    case TlsDiagnostic::client_handshake_failed: return "client_handshake_failed";
+    case TlsDiagnostic::local_certificate_unavailable: return "local_certificate_unavailable";
+    }
+    return "unknown";
+}
+
 void print_status(const mapp::proxy::ListenerStatus& status, std::string_view prefix) {
     std::cout << prefix << ' ' << state_name(status.state) << ' '
               << status.active_connections << ' ' << status.port << std::endl;
@@ -45,8 +63,11 @@ void print_status(const mapp::proxy::ListenerStatus& status, std::string_view pr
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 2 && argc != 3) {
-        std::cerr << "usage: proxy-e2e-host <owned-http-origin-port> [<owned-tls-origin-port>]\n";
+    const bool inspect = argc >= 3 && std::string_view(argv[2]) == "inspect";
+    if ((!inspect && argc != 2 && argc != 3) || (inspect && argc != 7 && argc != 8)) {
+        std::cerr << "usage: proxy-e2e-host <http-port> [<passthrough-port>] | "
+                     "<http-port> inspect <tls-port> <origin-ca-pem> <ca-store> "
+                     "<public-ca-pem> [<passthrough-port>]\n";
         return 2;
     }
     const auto parse_port = [](const char* text, unsigned& port_number) {
@@ -58,10 +79,34 @@ int main(int argc, char** argv) {
     };
     unsigned port_number = 0;
     unsigned tls_port_number = 0;
+    unsigned passthrough_port_number = 0;
     if (!parse_port(argv[1], port_number) ||
-        (argc == 3 && !parse_port(argv[2], tls_port_number))) {
+        (inspect && !parse_port(argv[3], tls_port_number)) ||
+        (inspect && argc == 8 && !parse_port(argv[7], passthrough_port_number)) ||
+        (!inspect && argc == 3 && !parse_port(argv[2], passthrough_port_number))) {
         std::cerr << "invalid owned origin port\n";
         return 2;
+    }
+
+    std::shared_ptr<mapp::proxy::LocalCa> inspection_ca;
+    const auto export_public_ca = [&](const mapp::proxy::LocalCa& ca) {
+        std::ofstream public_pem(argv[6], std::ios::binary | std::ios::trunc);
+        public_pem << ca.public_certificate_pem();
+        public_pem.close();
+        if (!public_pem)
+            throw std::runtime_error("public CA test export failed");
+    };
+    if (inspect) {
+        try {
+            inspection_ca = std::make_shared<mapp::proxy::LocalCa>(
+                mapp::proxy::LocalCa::open_or_create(argv[5]));
+            // This is a test-only public certificate export. The CA private
+            // state remains in its isolated installation store.
+            export_public_ca(*inspection_ca);
+        } catch (const std::exception& error) {
+            std::cerr << "test CA setup failed: " << error.what() << '\n';
+            return 1;
+        }
     }
 
     mapp::proxy::Listener listener;
@@ -77,12 +122,19 @@ int main(int argc, char** argv) {
     access.generation = config.generation;
     access.bearer_token = std::string(test_token);
     access.origins.push_back({"127.0.0.1", static_cast<std::uint16_t>(port_number)});
-    if (argc == 3) {
+    if (passthrough_port_number != 0) {
         // The outer CONNECT authority is explicit; the actual dial uses this
         // approved numeric address and never resolves the authority hostname.
         access.tls_passthrough.push_back({
+            "localhost", static_cast<std::uint16_t>(passthrough_port_number),
+            {"127.0.0.1", static_cast<std::uint16_t>(passthrough_port_number)}});
+    }
+    if (inspect) {
+        access.tls_inspection.push_back({
             "localhost", static_cast<std::uint16_t>(tls_port_number),
             {"127.0.0.1", static_cast<std::uint16_t>(tls_port_number)}});
+        config.inspection_ca = std::move(inspection_ca);
+        config.inspection_origin_ca_pem = argv[4];
     }
     config.forwarding_access = access;
 
@@ -103,6 +155,23 @@ int main(int argc, char** argv) {
             std::cout << "TUNNEL " << status.tls_passthrough_enabled << ' '
                       << status.active_tunnels << ' '
                       << status.tunnel_payload_available << std::endl;
+        } else if (command == "INSPECT") {
+            const auto status = listener.status();
+            std::cout << "INSPECT " << status.tls_inspection_enabled << ' '
+                      << status.active_inspections << ' '
+                      << status.origin_tls_verification_failures << ' '
+                      << status.origin_tls_handshake_failures << ' '
+                      << status.client_tls_handshake_failures << ' '
+                      << diagnostic_name(status.last_tls_diagnostic) << std::endl;
+        } else if (command == "ROTATE" && inspect) {
+            try {
+                config.inspection_ca->rotate(std::chrono::system_clock::now());
+                export_public_ca(*config.inspection_ca);
+                std::cout << "ROTATED "
+                          << config.inspection_ca->public_fingerprint_sha256() << std::endl;
+            } catch (const std::exception&) {
+                std::cout << "ROTATE_ERROR" << std::endl;
+            }
         } else if (command == "STOP") {
             const auto outcome = listener.stop(std::chrono::milliseconds(1000));
             const auto status = listener.status();
