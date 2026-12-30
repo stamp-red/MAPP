@@ -63,9 +63,8 @@ enum class ConnectMode { none, passthrough, inspect };
 
 struct Authorization {
     Authorization() = default;
-    Authorization(AccessError error_value, std::string target_value,
-                  AllowedOrigin origin_value, ConnectMode mode_value = ConnectMode::none,
-                  std::string hostname_value = {})
+    Authorization(AccessError error_value, std::string target_value, AllowedOrigin origin_value,
+                  ConnectMode mode_value = ConnectMode::none, std::string hostname_value = {})
         : error(error_value), origin_target(std::move(target_value)),
           origin(std::move(origin_value)), connect_mode(mode_value),
           tls_hostname(std::move(hostname_value)) {}
@@ -98,21 +97,22 @@ class AccessGate {
     explicit AccessGate(const AccessConfig& config);
 
     [[nodiscard]] bool configured() const noexcept;
-    [[nodiscard]] Authorization authorize_http(
-        std::string_view project_id, std::uint64_t generation,
-        std::span<const std::string_view> proxy_authorization_values,
-        std::string_view absolute_target, std::string_view host_header) const;
-    [[nodiscard]] Authorization authorize_connect(
-        std::string_view project_id, std::uint64_t generation,
-        std::span<const std::string_view> proxy_authorization_values,
-        std::string_view connect_authority, std::string_view host_header) const;
+    [[nodiscard]] Authorization
+    authorize_http(std::string_view project_id, std::uint64_t generation,
+                   std::span<const std::string_view> proxy_authorization_values,
+                   std::string_view absolute_target, std::string_view host_header) const;
+    [[nodiscard]] Authorization
+    authorize_connect(std::string_view project_id, std::uint64_t generation,
+                      std::span<const std::string_view> proxy_authorization_values,
+                      std::string_view connect_authority, std::string_view host_header) const;
     // Call only after authorize_connect returned inspect for this connection.
     // The decrypted request needs no second proxy bearer. Any inner proxy
     // credential or authority change is denied before origin bytes are sent.
-    [[nodiscard]] Authorization authorize_inspected_http(
-        const Authorization& outer,
-        std::span<const std::string_view> inner_proxy_authorization_values,
-        std::string_view origin_form_target, std::string_view host_header) const;
+    [[nodiscard]] Authorization
+    authorize_inspected_http(const Authorization& outer,
+                             std::span<const std::string_view> inner_proxy_authorization_values,
+                             std::string_view origin_form_target,
+                             std::string_view host_header) const;
 
   private:
     struct Impl;

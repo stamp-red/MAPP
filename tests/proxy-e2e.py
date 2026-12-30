@@ -1032,7 +1032,9 @@ class RealProductConnectTests(unittest.TestCase):
 class RealProductInspectionTests(unittest.TestCase):
     @staticmethod
     def paths(directory: str) -> tuple[Path, Path, Path]:
-        root = Path(directory)
+        # macOS temp roots can include /var -> /private/var. Resolve the
+        # fixture root without relaxing the product's CA-store path checks.
+        root = Path(directory).resolve(strict=True)
         return (root / "installation-ca", root / "public-local-ca.crt",
                 fixture.inspection_origin_roles()["inspection_origin_valid"]["trust_certificate"])
 

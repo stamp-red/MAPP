@@ -11,9 +11,8 @@ namespace mapp::proxy {
 namespace {
 
 [[nodiscard]] bool lower_hex(std::string_view value) {
-    return std::all_of(value.begin(), value.end(), [](char c) {
-        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-    });
+    return std::all_of(value.begin(), value.end(),
+                       [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
 }
 
 [[nodiscard]] bool valid_project_id(std::string_view value) {
@@ -46,9 +45,8 @@ namespace {
     // if the candidate has the wrong length; never stop at the first mismatch.
     std::size_t difference = candidate.size() ^ expected.size();
     for (std::size_t index = 0; index < 64; ++index) {
-        const unsigned char actual = index < candidate.size()
-                                         ? static_cast<unsigned char>(candidate[index])
-                                         : 0;
+        const unsigned char actual =
+            index < candidate.size() ? static_cast<unsigned char>(candidate[index]) : 0;
         const unsigned char wanted = static_cast<unsigned char>(expected[index]);
         difference |= static_cast<std::size_t>(actual ^ wanted);
     }
@@ -83,8 +81,7 @@ namespace {
 }
 
 [[nodiscard]] std::optional<std::uint16_t> parse_port(std::string_view digits) {
-    if (digits.empty() || digits.size() > 5 ||
-        (digits.size() > 1 && digits.front() == '0')) {
+    if (digits.empty() || digits.size() > 5 || (digits.size() > 1 && digits.front() == '0')) {
         return std::nullopt;
     }
     unsigned int port = 0;
@@ -135,9 +132,8 @@ namespace {
             port_text = authority.substr(separator + 1);
         }
     }
-    const std::optional<std::uint16_t> port = explicit_port
-                                                  ? parse_port(port_text)
-                                                  : std::optional<std::uint16_t>{80};
+    const std::optional<std::uint16_t> port =
+        explicit_port ? parse_port(port_text) : std::optional<std::uint16_t>{80};
     if (!port) {
         return std::nullopt;
     }
@@ -149,10 +145,8 @@ struct ConnectAuthority {
     std::uint16_t port;
 };
 
-[[nodiscard]] bool same_connect_authority(std::string_view left_host,
-                                           std::uint16_t left_port,
-                                           std::string_view right_host,
-                                           std::uint16_t right_port) {
+[[nodiscard]] bool same_connect_authority(std::string_view left_host, std::uint16_t left_port,
+                                          std::string_view right_host, std::uint16_t right_port) {
     return left_port == right_port && ascii_equal_ignore_case(left_host, right_host);
 }
 
@@ -177,8 +171,8 @@ struct ConnectAuthority {
         if (++label_length > 63) {
             return false;
         }
-        const bool alphanumeric = (c >= 'A' && c <= 'Z') ||
-                                  (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+        const bool alphanumeric =
+            (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
         if (!alphanumeric && (c != '-' || label_length == 1)) {
             return false;
         }
@@ -187,14 +181,12 @@ struct ConnectAuthority {
     return label_end;
 }
 
-[[nodiscard]] std::optional<ConnectAuthority> parse_connect_authority(
-    std::string_view authority) {
+[[nodiscard]] std::optional<ConnectAuthority> parse_connect_authority(std::string_view authority) {
     std::string_view host;
     std::string_view port_text;
     if (authority.starts_with('[')) {
         const auto close = authority.find(']');
-        if (close == std::string_view::npos ||
-            authority.substr(close + 1, 1) != ":") {
+        if (close == std::string_view::npos || authority.substr(close + 1, 1) != ":") {
             return std::nullopt;
         }
         host = authority.substr(1, close - 1);
@@ -220,8 +212,8 @@ struct ConnectAuthority {
     return ConnectAuthority{host, *port};
 }
 
-[[nodiscard]] std::optional<ConnectAuthority> parse_inner_host(
-    std::string_view header, std::uint16_t outer_port) {
+[[nodiscard]] std::optional<ConnectAuthority> parse_inner_host(std::string_view header,
+                                                               std::uint16_t outer_port) {
     if (const auto explicit_host = parse_connect_authority(header)) {
         return explicit_host;
     }
@@ -291,8 +283,7 @@ struct ParsedTarget {
 }
 
 [[nodiscard]] bool loopback_origin(const AllowedOrigin& origin) {
-    return (origin.address == "127.0.0.1" || origin.address == "::1") &&
-           origin.port != 0;
+    return (origin.address == "127.0.0.1" || origin.address == "::1") && origin.port != 0;
 }
 
 [[nodiscard]] bool valid_tls_rule(std::string_view host, std::uint16_t port,
@@ -357,8 +348,7 @@ AccessGate::AccessGate(const AccessConfig& config) {
             }
             for (std::size_t prior = 0; prior < index; ++prior) {
                 const auto& earlier = impl->tls_passthrough[prior];
-                if (same_connect_authority(rule.host, rule.port,
-                                           earlier.host, earlier.port)) {
+                if (same_connect_authority(rule.host, rule.port, earlier.host, earlier.port)) {
                     impl->valid = false;
                     break;
                 }
@@ -375,15 +365,13 @@ AccessGate::AccessGate(const AccessConfig& config) {
             }
             for (std::size_t prior = 0; prior < index; ++prior) {
                 const auto& earlier = impl->tls_inspection[prior];
-                if (same_connect_authority(rule.host, rule.port,
-                                           earlier.host, earlier.port)) {
+                if (same_connect_authority(rule.host, rule.port, earlier.host, earlier.port)) {
                     impl->valid = false;
                     break;
                 }
             }
             for (const auto& opaque : impl->tls_passthrough) {
-                if (same_connect_authority(rule.host, rule.port,
-                                           opaque.host, opaque.port)) {
+                if (same_connect_authority(rule.host, rule.port, opaque.host, opaque.port)) {
                     impl->valid = false;
                     break;
                 }
@@ -400,10 +388,10 @@ bool AccessGate::configured() const noexcept {
     return impl_ && impl_->valid;
 }
 
-Authorization AccessGate::authorize_http(
-    std::string_view project_id, std::uint64_t generation,
-    std::span<const std::string_view> proxy_authorization_values,
-    std::string_view absolute_target, std::string_view host_header) const {
+Authorization
+AccessGate::authorize_http(std::string_view project_id, std::uint64_t generation,
+                           std::span<const std::string_view> proxy_authorization_values,
+                           std::string_view absolute_target, std::string_view host_header) const {
     if (!configured()) {
         return {AccessError::not_configured, {}, {}};
     }
@@ -415,8 +403,7 @@ Authorization AccessGate::authorize_http(
     }
     const std::string_view field = proxy_authorization_values.front();
     if (field.size() < 7 || !ascii_equal_ignore_case(field.substr(0, 6), "Bearer") ||
-        field[6] != ' ' ||
-        !constant_time_token_equal(field.substr(7), impl_->token)) {
+        field[6] != ' ' || !constant_time_token_equal(field.substr(7), impl_->token)) {
         return {AccessError::invalid_credential, {}, {}};
     }
     const std::optional<ParsedTarget> target = parse_absolute_http(absolute_target);
@@ -427,20 +414,20 @@ Authorization AccessGate::authorize_http(
     if (!host || !same_origin(*host, target->origin)) {
         return {AccessError::authority_mismatch, {}, {}};
     }
-    const auto match = std::find_if(impl_->origins.begin(), impl_->origins.end(),
-                                    [&](const AllowedOrigin& origin) {
-                                        return same_origin(origin, target->origin);
-                                    });
+    const auto match = std::find_if(
+        impl_->origins.begin(), impl_->origins.end(),
+        [&](const AllowedOrigin& origin) { return same_origin(origin, target->origin); });
     if (match == impl_->origins.end()) {
         return {AccessError::destination_denied, {}, {}};
     }
     return {AccessError::none, target->origin_target, *match};
 }
 
-Authorization AccessGate::authorize_connect(
-    std::string_view project_id, std::uint64_t generation,
-    std::span<const std::string_view> proxy_authorization_values,
-    std::string_view connect_authority, std::string_view host_header) const {
+Authorization
+AccessGate::authorize_connect(std::string_view project_id, std::uint64_t generation,
+                              std::span<const std::string_view> proxy_authorization_values,
+                              std::string_view connect_authority,
+                              std::string_view host_header) const {
     if (!configured()) {
         return {AccessError::not_configured, {}, {}};
     }
@@ -452,8 +439,7 @@ Authorization AccessGate::authorize_connect(
     }
     const std::string_view field = proxy_authorization_values.front();
     if (field.size() < 7 || !ascii_equal_ignore_case(field.substr(0, 6), "Bearer") ||
-        field[6] != ' ' ||
-        !constant_time_token_equal(field.substr(7), impl_->token)) {
+        field[6] != ' ' || !constant_time_token_equal(field.substr(7), impl_->token)) {
         return {AccessError::invalid_credential, {}, {}};
     }
     const auto target = parse_connect_authority(connect_authority);
@@ -461,40 +447,35 @@ Authorization AccessGate::authorize_connect(
         return {AccessError::malformed_target, {}, {}};
     }
     const auto host = parse_connect_authority(host_header);
-    if (!host || host->port != target->port ||
-        !ascii_equal_ignore_case(host->host, target->host)) {
+    if (!host || host->port != target->port || !ascii_equal_ignore_case(host->host, target->host)) {
         return {AccessError::authority_mismatch, {}, {}};
     }
-    const auto opaque = std::find_if(impl_->tls_passthrough.begin(),
-                                      impl_->tls_passthrough.end(),
-                                      [&](const TlsPassthroughRule& rule) {
-                                          return same_connect_authority(
-                                              rule.host, rule.port, target->host, target->port);
-                                      });
+    const auto opaque = std::find_if(impl_->tls_passthrough.begin(), impl_->tls_passthrough.end(),
+                                     [&](const TlsPassthroughRule& rule) {
+                                         return same_connect_authority(rule.host, rule.port,
+                                                                       target->host, target->port);
+                                     });
     if (opaque != impl_->tls_passthrough.end()) {
-        return {AccessError::none, {}, opaque->origin, ConnectMode::passthrough,
-                opaque->host};
+        return {AccessError::none, {}, opaque->origin, ConnectMode::passthrough, opaque->host};
     }
-    const auto inspect = std::find_if(impl_->tls_inspection.begin(),
-                                       impl_->tls_inspection.end(),
-                                       [&](const TlsInspectionRule& rule) {
-                                           return same_connect_authority(
-                                               rule.host, rule.port, target->host, target->port);
-                                       });
+    const auto inspect = std::find_if(impl_->tls_inspection.begin(), impl_->tls_inspection.end(),
+                                      [&](const TlsInspectionRule& rule) {
+                                          return same_connect_authority(rule.host, rule.port,
+                                                                        target->host, target->port);
+                                      });
     if (inspect == impl_->tls_inspection.end()) {
         return {AccessError::destination_denied, {}, {}};
     }
-    Authorization authorized{AccessError::none, {}, inspect->origin,
-                             ConnectMode::inspect, inspect->host};
+    Authorization authorized{
+        AccessError::none, {}, inspect->origin, ConnectMode::inspect, inspect->host};
     authorized.inspection_grant_ = impl_;
-    authorized.inspection_rule_index_ = static_cast<std::size_t>(
-        std::distance(impl_->tls_inspection.begin(), inspect));
+    authorized.inspection_rule_index_ =
+        static_cast<std::size_t>(std::distance(impl_->tls_inspection.begin(), inspect));
     return authorized;
 }
 
 Authorization AccessGate::authorize_inspected_http(
-    const Authorization& outer,
-    std::span<const std::string_view> inner_proxy_authorization_values,
+    const Authorization& outer, std::span<const std::string_view> inner_proxy_authorization_values,
     std::string_view origin_form_target, std::string_view host_header) const {
     if (!configured()) {
         return {AccessError::not_configured, {}, {}};
@@ -517,12 +498,11 @@ Authorization AccessGate::authorize_inspected_http(
         return {AccessError::destination_denied, {}, {}};
     }
     const auto host = parse_inner_host(host_header, rule.port);
-    if (!host || !same_connect_authority(host->host, host->port,
-                                         rule.host, rule.port)) {
+    if (!host || !same_connect_authority(host->host, host->port, rule.host, rule.port)) {
         return {AccessError::authority_mismatch, {}, {}};
     }
-    return {AccessError::none, std::string(origin_form_target), rule.origin,
-            ConnectMode::inspect, rule.host};
+    return {AccessError::none, std::string(origin_form_target), rule.origin, ConnectMode::inspect,
+            rule.host};
 }
 
 } // namespace mapp::proxy
