@@ -32,7 +32,8 @@ helpers show the exact `icacls` setup for its isolated test account. MAPP
 refuses unsafe project, lock, token, and public CA export paths.
 
 Start the owned HTTP origin first and note its loopback port. For HTTPS,
-provide its loopback port and an explicit **public** origin CA PEM. Keep the
+provide its loopback port and an explicit **public** origin CA PEM. Use an
+absolute, symlink-free path for `--ca-store`, and keep that private
 installation CA store outside the project file or any review export:
 
 ```text
