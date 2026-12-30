@@ -1,0 +1,59 @@
+# Proxy v1 offline fixture
+
+Run `python3 tests/proxy-fixture.py` from the repository root. The same test is
+registered as `proxy_fixture` in the headless CTest preset. It uses Python 3.9+
+standard library modules, IPv4 loopback, ephemeral ports, and checked-in
+synthetic certificates. It makes no internet connection and needs no TLS tools
+at test runtime.
+
+`fixture.py` exposes `OriginFixture(project_id)`, `request_once(...)`,
+`request_via_proxy_once(...)`, `origin_client_context()`,
+`remote_proxy_client_context()`, `tls_roles()`, and `assert_ports_released(...)`.
+Each project fixture starts one HTTP and one HTTPS origin on `127.0.0.1` and
+owns its own thread-safe `Transcript`. The transcript
+keeps the exact request line, ordered field names and repeated values, decoded
+body bytes, HTTP chunk framing bytes, and trailer fields received by that
+origin. `write_json()` stores body bytes as Base64 and replaces ephemeral port
+numbers with `<port>` in the portable evidence record. Tests compare the live
+bytes before normalization. The parser exposes structured header fields; it
+does not preserve insignificant raw header whitespace.
+
+| Endpoint | Synthetic response | Acceptance observation |
+| --- | --- | --- |
+| `/ok` | `200`, body `OK` | Origin-form line, `X-Case: one`, no proxy credential |
+| `/upload` | `201`, body `UPLOADED` | Fixed and chunked binary uploads, ordered repeated headers, trailers |
+| `/cookie` | `200`, two `Set-Cookie` fields | Cookie input and repeated response fields |
+| `/repeat` | `200`, two `X-Repeat` fields | Ordered repeated request and response fields |
+| `/binary` | `200`, body bytes `00 ff 4f 4b` | Exact binary request and response bodies |
+| `/events` | `200`, two chunked SSE events | First event arrives before the test releases the second |
+| `/disconnect` | Advertises 12 bytes, sends `part` | Client sees `IncompleteRead` with exactly four partial bytes |
+
+Both HTTP and HTTPS run the same endpoint checks. The HTTPS client trusts only
+the synthetic origin certificate and verifies its IP name. A wrong-host TLS
+handshake fails before the origin receives any HTTP request. Project A and B
+have separate transcripts and listener ports. Teardown joins server threads,
+checks that the old listeners reject connections, and starts new listeners on
+all released ports. A local header probe verifies the client emits absolute-form
+HTTP requests and an HTTPS `CONNECT` preface when a proxy port is explicitly
+configured. That probe never forwards traffic.
+
+## Test-only TLS roles
+
+`tls-roles.json` identifies four separate credential pairs: origin, proxy
+server, mTLS client, and inspection CA. Every credential filename has a `-test`
+stem, and every certificate subject says `MAPP TEST ONLY`. These private keys are public
+test data. Never install them as real trust roots, load them in a production
+listener, or use them to secure a deployed service. The certificates include
+the `localhost` and `127.0.0.1` names where a server role needs them and have
+validity through December 2126 to keep offline CI reproducible. Only the origin
+role completes a TLS handshake in this test. `remote_proxy_client_context()`
+loads the separate proxy trust and mTLS client identity, but its handshake and
+the inspection CA remain for later proxy and Linux service integration tests.
+
+This harness does not implement MAPP forwarding, interception, a loopback
+authentication token, remote outer mTLS, HTTPS inspection, history events, or
+storage admission. Those outcomes remain pending product tests. In particular,
+the [MAP-175 synthetic trace](../../docs/proxy-architecture.md#synthetic-trace-for-map-176)
+requires a future `mapp_proxy` integration test to assert its event order,
+drop/disconnect behavior, project history, and negative authorization cases.
+Fixture-only responses are not evidence that MAPP forwarded an exchange.

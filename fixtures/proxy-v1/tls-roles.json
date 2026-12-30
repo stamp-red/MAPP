@@ -1,0 +1,25 @@
+{
+  "test_only": true,
+  "roles": {
+    "origin": {
+      "purpose": "Local HTTPS origin and explicit client trust store",
+      "certificate": "origin-test.crt",
+      "private_key": "origin-test.key"
+    },
+    "proxy_server": {
+      "purpose": "Future remote proxy outer TLS listener",
+      "certificate": "proxy-server-test.crt",
+      "private_key": "proxy-server-test.key"
+    },
+    "mtls_client": {
+      "purpose": "Future explicitly authorized remote proxy client",
+      "certificate": "mtls-client-test.crt",
+      "private_key": "mtls-client-test.key"
+    },
+    "inspection_ca": {
+      "purpose": "Future opt-in HTTPS inspection trust root",
+      "certificate": "inspection-ca-test.crt",
+      "private_key": "inspection-ca-test.key"
+    }
+  }
+}
