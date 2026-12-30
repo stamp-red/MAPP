@@ -42,6 +42,8 @@ class HeaderProbe:
     def __exit__(self, _kind, _value, _traceback):
         self.listener.close()
         self.thread.join(timeout=fixture.SOCKET_TIMEOUT)
+        if self.listener.fileno() != -1:
+            raise RuntimeError("proxy preface probe listener did not close")
         if self.thread.is_alive():
             raise RuntimeError("proxy preface probe did not stop")
         if self.error:

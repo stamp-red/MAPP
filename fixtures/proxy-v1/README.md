@@ -32,7 +32,7 @@ Both HTTP and HTTPS run the same endpoint checks. The HTTPS client trusts only
 the synthetic origin certificate and verifies its IP name. A wrong-host TLS
 handshake fails before the origin receives any HTTP request. Project A and B
 have separate transcripts and listener ports. Teardown joins server threads,
-checks that the old listeners reject connections, and starts new listeners on
+checks that the original listener sockets closed, and starts new listeners on
 all released ports. A local header probe verifies the client emits absolute-form
 HTTP requests and an HTTPS `CONNECT` preface when a proxy port is explicitly
 configured. That probe never forwards traffic.

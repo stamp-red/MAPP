@@ -325,6 +325,8 @@ class OriginFixture:
             if transport in self._started:
                 server.shutdown()
             server.server_close()
+            if server.socket.fileno() != -1:
+                raise RuntimeError("fixture listener socket did not close")
         for thread in self._threads:
             thread.join(timeout=SOCKET_TIMEOUT)
             if thread.is_alive():
@@ -389,13 +391,13 @@ def request_via_proxy_once(fixture: OriginFixture, transport: str, proxy_port: i
 
 
 def assert_ports_released(ports: tuple[int, ...]) -> None:
-    """Start a new listener on every released address within a short bound."""
+    """Start a new listener on every released address within a short bound.
+
+    Call this after the owning fixture has closed its sockets and joined its
+    server threads. Windows may time out when probing a closed TCP port, so a
+    negative connect result is not used to infer that the old socket closed.
+    """
     for port in ports:
-        try:
-            with socket.create_connection((HOST, port), timeout=0.2):
-                raise AssertionError(f"old listener remains on {HOST}:{port}")
-        except ConnectionRefusedError:
-            pass
         deadline = time.monotonic() + 2.0
         while True:
             try:
