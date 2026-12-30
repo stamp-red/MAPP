@@ -222,7 +222,7 @@ Every task below receives an `area:proxy` label, a kind, priority, availability 
 
 #### Contract and fixtures
 
-- [ ] [MAP-175] **M0** · Design the C++20 proxy as a core product component. Evaluate maintained HTTP, TLS and HTTP/2 libraries, define client and upstream connection ownership, and separate network operations from comparison and storage.
+- [x] [MAP-175] **M0** · Design the C++20 proxy as a core product component. Evaluate maintained HTTP, TLS and HTTP/2 libraries, define client and upstream connection ownership, and separate network operations from comparison and storage. [Architecture decision](docs/proxy-architecture.md)
 - [ ] [MAP-176] **M0** · Build the synthetic origin, test client and project-isolated fixtures used by every proxy task. Include uploads, cookies, repeated fields, binary bodies, streaming events and controlled disconnects.
 
 #### Transport and live capture

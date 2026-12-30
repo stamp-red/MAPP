@@ -41,3 +41,7 @@ For a proposed library, record the consuming target, exact version or revision, 
 An independent C++ reference program should enumerate tiny examples using only the standard library. It can share the input files and the written specification with the production code. It must not link the production comparison library or call its matching or parsing functions. Compare complete sets of optimal pairings before relying on one tie choice. When results differ, preserve a minimal example and investigate both implementations.
 
 The [independent enumerator](../../fixtures/lines-v1/README.md#run-the-reference) checks the hand calculations and supplies the [binary corpus](../lines-v1.md#checking-the-exact-engine) for the engine tests. Report only the examples actually examined. Record the build, platform and corpus for each published measurement.
+
+## 005 · Proxy network and service boundary
+
+**Design contract in MAP-175** · The [proxy architecture](../proxy-architecture.md) defines listener and exchange lifecycles, project ownership, capture events, client authorization, the Linux service boundary and a protocol support matrix. It selects maintained transport libraries and names the local fixture checks required before any live support claim. The current build has no proxy listener or service.
