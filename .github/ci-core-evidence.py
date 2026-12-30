@@ -8,10 +8,12 @@ import subprocess
 import sys
 
 
-def setting(path, name):
+def setting(path, name, required=True):
     match = re.search(r"^set\(" + re.escape(name) + r'\s+"([^\"]*)"\)', path.read_text(), re.MULTILINE)
     if not match:
-        raise RuntimeError(f"CMake did not record {name}")
+        if required:
+            raise RuntimeError(f"CMake did not record {name}")
+        return ""
     return match.group(1)
 
 
@@ -32,7 +34,8 @@ def main():
     compiler = setting(compiler_file, "CMAKE_CXX_COMPILER")
     compiler_id = setting(compiler_file, "CMAKE_CXX_COMPILER_ID")
     compiler_version = setting(compiler_file, "CMAKE_CXX_COMPILER_VERSION")
-    arch_id = setting(compiler_file, "CMAKE_CXX_COMPILER_ARCHITECTURE_ID")
+    # GCC and Clang releases can omit this field; their selected compiler reports its target.
+    arch_id = setting(compiler_file, "CMAKE_CXX_COMPILER_ARCHITECTURE_ID", required=False)
     pointer_bytes = setting(compiler_file, "CMAKE_CXX_SIZEOF_DATA_PTR")
     system = setting(system_file, "CMAKE_SYSTEM_NAME")
     processor = setting(system_file, "CMAKE_SYSTEM_PROCESSOR")
