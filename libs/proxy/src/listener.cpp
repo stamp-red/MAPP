@@ -74,6 +74,7 @@ struct Run : std::enable_shared_from_this<Run> {
     std::atomic<bool> worker_finished{false};
     std::mutex active_mutex;
     std::condition_variable active_changed;
+    bool emergency_requested = false; // protected by active_mutex
 
     explicit Run(const ListenerConfig& config)
         : project_id(config.project_id), generation(config.generation),
@@ -436,7 +437,7 @@ StopOutcome Listener::stop(std::chrono::milliseconds grace) {
     {
         std::unique_lock active_lock(run->active_mutex);
         run->active_changed.wait_for(active_lock, grace, [&] {
-            return run->active.load(std::memory_order_acquire) == 0 ||
+            return run->emergency_requested || run->active.load(std::memory_order_acquire) == 0 ||
                    run->worker_failed.load(std::memory_order_acquire) ||
                    run->worker_finished.load(std::memory_order_acquire);
         });
@@ -452,6 +453,20 @@ StopOutcome Listener::stop(std::chrono::milliseconds grace) {
 }
 
 void Listener::emergency_stop() {
+    std::shared_ptr<Run> run;
+    {
+        std::lock_guard state_lock(impl_->state_mutex);
+        run = impl_->run;
+    }
+    if (run) {
+        // Wake a graceful stop before waiting for its control-method lock.
+        // Keep socket closure and worker teardown in the serialized stop path.
+        {
+            std::lock_guard active_lock(run->active_mutex);
+            run->emergency_requested = true;
+        }
+        run->active_changed.notify_all();
+    }
     (void)stop(std::chrono::milliseconds{0});
 }
 } // namespace mapp::proxy

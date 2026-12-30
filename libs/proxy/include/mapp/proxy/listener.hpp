@@ -58,8 +58,9 @@ struct StartResult {
     }
 };
 
-// The control methods are serialized. status() may be read concurrently with
-// incoming connections and stop(). Destruction closes all owned sockets.
+// Socket control and teardown are serialized. emergency_stop() interrupts an
+// ongoing graceful drain. status() may be read concurrently with incoming
+// connections and stop(). Destruction closes all owned sockets.
 class Listener {
   public:
     Listener();

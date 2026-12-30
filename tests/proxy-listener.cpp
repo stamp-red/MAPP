@@ -259,6 +259,47 @@ void capacity_and_forced_stop() {
     listener.emergency_stop();
 }
 
+void emergency_interrupts_drain() {
+    Listener listener;
+    auto settings = config(project_a);
+    settings.idle_timeout = 60s;
+    auto started = listener.start(settings);
+    require(static_cast<bool>(started), "start emergency drain test");
+    Client client("127.0.0.1", started.status.port);
+    wait_until([&] { return listener.status().active_connections == 1; },
+               "count held client before drain");
+    auto stopping = std::async(std::launch::async, [&] { return listener.stop(30s); });
+    wait_until([&] { return listener.status().state == ListenerState::draining; },
+               "graceful stop begins before emergency command");
+    require(stopping.wait_for(100ms) == std::future_status::timeout,
+            "graceful stop waits for held client");
+
+    const auto began = std::chrono::steady_clock::now();
+    listener.emergency_stop();
+    const auto elapsed = std::chrono::steady_clock::now() - began;
+    require(stopping.get() == StopOutcome::forced, "emergency command forces active drain");
+    require(elapsed < 2s, "emergency command cannot wait the thirty-second grace period");
+    require(listener.status().state == ListenerState::stopped &&
+                listener.status().active_connections == 0 && listener.status().port == 0,
+            "emergency drain leaves no session or bound port");
+    wait_for_peer_close(client.socket, "emergency command closes held client");
+    client.close();
+
+    settings.generation = 2;
+    started = listener.start(settings);
+    require(static_cast<bool>(started), "restart after interrupted drain");
+    Client next("127.0.0.1", started.status.port);
+    wait_until([&] { return listener.status().active_connections == 1; },
+               "count next generation client");
+    auto draining = std::async(std::launch::async, [&] { return listener.stop(1500ms); });
+    wait_until([&] { return listener.status().state == ListenerState::draining; },
+               "next generation begins graceful drain");
+    require(draining.wait_for(100ms) == std::future_status::timeout,
+            "old emergency command cannot interrupt next generation");
+    next.close();
+    require(draining.get() == StopOutcome::drained, "next generation drains normally");
+}
+
 void graceful_close_race() {
     Listener listener;
     for (std::uint64_t generation = 1; generation <= 48; ++generation) {
@@ -350,6 +391,7 @@ int main() {
         ipv6_and_idle_limit();
         ipv6_chosen_port_and_collision();
         capacity_and_forced_stop();
+        emergency_interrupts_drain();
         graceful_close_race();
         connect_stop_race();
         no_origin_forwarding();
