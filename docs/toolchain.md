@@ -1,10 +1,10 @@
 # Headless build
 
-The reference toolchain pins for local reproduction are CMake and CTest 4.0.1, Ninja 1.12.1, clang-format 19.1.5, and either Visual Studio 2022 MSVC 19.44 or GCC 14.2.0. CMake accepts compatible installations from 3.25 onward. The Linux PR runner also exercises the system GCC and tools in its runner image. The headless test suite requires Python 3.9 or newer for its standard-library proxy fixture. There are no downloaded library dependencies.
+The reference toolchain pins for local reproduction are CMake and CTest 4.0.1, Ninja 1.12.1, clang-format 19.1.5, and either Visual Studio 2022 MSVC 19.44 or GCC 14.2.0. CMake accepts compatible installations from 3.25 onward. The Linux PR runner also exercises the system GCC and tools in its runner image. The headless test suite requires Python 3.9 or newer for its standard-library proxy fixture. The proxy certificate library builds [SHA-256-pinned OpenSSL 3.5.10](dependencies/proxy-openssl.md) from source.
 
 From a shell configured for the chosen compiler, run `cmake --workflow --preset check-core`. This configures, builds and tests the static library and command-line client with C++20 and no Qt. Use a fresh build directory when changing compilers. Run `clang-format --dry-run --Werror` on the C++ files you change.
 
-The project library uses SQLite from the Windows 10 or later SDK with MSVC. Other compilers require system SQLite headers and libraries (for example `libsqlite3-dev` on Ubuntu). CMake downloads nothing.
+The project library uses SQLite from the Windows 10 or later SDK with MSVC. Other compilers require system SQLite headers and libraries (for example `libsqlite3-dev` on Ubuntu). CMake configuration downloads nothing; the build downloads the pinned OpenSSL archive only when its verified local cache is absent. Perl and a native Make tool are required for that source build.
 
 ## Cross-platform core CI
 
@@ -14,7 +14,7 @@ The existing roadmap, agent, whitespace and Linux Clang sanitizer checks remain 
 
 Run `build/core-debug/mapp profile describe lines-v1` to see the profile. [Compare the two delivery files](lines-v1.md#compare-files) and check the [fixture answers](../fixtures/lines-v1/README.md).
 
-The `proxy_fixture` CTest runs a synthetic loopback HTTP and HTTPS origin and client without an external network service. Use `ctest --preset core-debug -R '^proxy_fixture$' --output-on-failure` to repeat it after building. Its [fixture contract](../fixtures/proxy-v1/README.md) describes the exact received bytes and cleanup checks. This fixture supplies inputs for later proxy tasks; it does not exercise a MAPP proxy listener yet.
+The `proxy_fixture` CTest runs a synthetic loopback HTTP and HTTPS origin and client without an external network service. Use `ctest --preset core-debug -R '^proxy_fixture$' --output-on-failure` to repeat it after building. Its [fixture contract](../fixtures/proxy-v1/README.md) describes the exact received bytes and cleanup checks. This fixture alone does not exercise a MAPP proxy listener. The separate `proxy_e2e_http` CTest links the product listener and checks HTTP forwarding and opaque CONNECT; it does not establish HTTPS interception or saved live history.
 
 ## Linux Clang sanitizers
 
