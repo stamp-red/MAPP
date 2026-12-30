@@ -1,0 +1,232 @@
+#include "workspace.hpp"
+#include <QtTest>
+class PreferencesTest : public QObject {
+    Q_OBJECT
+  private slots:
+    void matrix();
+    void errors();
+};
+QTEST_MAIN(PreferencesTest)
+#include "preferences_test.moc"
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QTableView>
+using namespace desktop;
+
+#include "../../fixtures/har-v1/privacy-markers.hpp"
+#include <QLockFile>
+namespace {
+QByteArray contents(const QString& path) {
+    QFile f(path);
+    if (!f.open(QFile::ReadOnly))
+        return {};
+    return f.readAll();
+}
+QTableView* table(Workspace& w) {
+    return w.findChild<QTableView*>("history");
+}
+void change(Workspace& w, Scope scope, int value) {
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    bool opened = false;
+    QTimer timer;
+    timer.setSingleShot(true);
+    QObject::connect(&timer, &QTimer::timeout, &w, [&] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        QVERIFY(dialog);
+        opened = true;
+        QTimer::singleShot(1200, dialog, &QDialog::reject);
+        dialog->findChild<QComboBox*>()->setCurrentIndex(scope == Scope::user ? 0 : 1);
+        auto* buttons = dialog->findChild<QDialogButtonBox*>();
+        if (value) {
+            auto* edit = dialog->findChild<QLineEdit*>();
+            edit->setText(QString::number(value));
+            buttons->button(QDialogButtonBox::Save)->click();
+            if (value == 9 || value == 501) {
+                QVERIFY(dialog->isVisible());
+                QVERIFY(dialog->findChild<QLabel*>("warning")->text().contains("whole number"));
+                dialog->reject();
+            }
+        } else {
+            for (auto* button : buttons->buttons())
+                if (buttons->buttonRole(button) == QDialogButtonBox::ActionRole)
+                    button->click();
+        }
+    });
+    timer.start(40);
+    QTest::keyClick(table(w), Qt::Key_Comma, Qt::ControlModifier);
+    QVERIFY(opened);
+}
+void check(Workspace& w, int expected, QString source) {
+    auto text = w.findChild<QLabel*>("visibleRows")->text();
+    QCOMPARE(text, QString("Visible rows  %1 · %2").arg(expected).arg(source));
+    qInfo().noquote() << text << "row height" << table(w)->rowHeight(0);
+}
+void display(Workspace& w) {
+    Snapshot data;
+    for (size_t i = 1; i <= 260; ++i)
+        data.rows.push_back({i, "GET", "Delivery", 200, 1, mapp::har::MediaType::text_plain,
+                             mapp::har::BodyState::present, "same"});
+    w.showSource(std::move(data), {"sample", 1}, "Delivery list");
+    w.resize(1050, 1660);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+}
+} // namespace
+void PreferencesTest::matrix() {
+    auto root = qEnvironmentVariable("MAPP_MATRIX_DIR");
+    if (root.isEmpty()) {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // Each stage exits completely before the next process is launched.
+        for (auto stage : {"start", "reverse", "normal", "clean"}) {
+            QProcess process;
+            auto env = QProcessEnvironment::systemEnvironment();
+            env.insert("MAPP_MATRIX_DIR", dir.path());
+            env.insert("MAPP_MATRIX_STAGE", stage);
+            process.setProcessEnvironment(env);
+            process.setProcessChannelMode(QProcess::MergedChannels);
+            process.start(QCoreApplication::applicationFilePath(), {"matrix"});
+            QVERIFY(process.waitForFinished());
+            auto out = process.readAll();
+            for (const auto& marker : mapp::fixtures::privacy::markers)
+                QVERIFY(!out.contains(QByteArray::fromStdString(std::string(marker.bytes))));
+            qInfo().noquote() << out;
+            QCOMPARE(process.exitStatus(), QProcess::NormalExit);
+            QCOMPARE(process.exitCode(), 0);
+            QVERIFY(out.contains("matrix complete"));
+        }
+        return;
+    }
+    applyTheme();
+    auto stage = qEnvironmentVariable("MAPP_MATRIX_STAGE");
+    auto path = root + "/preferences.json";
+    auto pathA = root + "/a/item", pathB = root + "/b/item", renamed = root + "/a/new";
+    Preferences prefs(path);
+    Workspace a(prefs), b(prefs);
+    QVERIFY(prefs.warning().isEmpty());
+    qInfo().noquote() << "Matrix stage" << stage;
+    if (stage == "start") {
+        QVERIFY(QDir(root).mkdir("a"));
+        QVERIFY(QDir(root).mkdir("b"));
+        QVERIFY(a.createProject(pathA));
+        QVERIFY(b.createProject(pathB));
+    } else if (stage == "reverse") {
+        QVERIFY(QFile::rename(pathA, renamed));
+        QVERIFY(b.openProject(pathB));
+        QVERIFY(a.openProject(renamed));
+    } else {
+        QVERIFY(a.openProject(renamed));
+        QVERIFY(b.openProject(pathB));
+    }
+    auto idA = a.windowTitle().right(32).toStdString(),
+         idB = b.windowTitle().right(32).toStdString();
+    QVERIFY(idA != idB);
+    display(a);
+    display(b);
+    if (stage == "start") {
+        check(a, 50, "Built-in");
+        check(b, 50, "Built-in");
+        change(a, Scope::project, 9);
+        change(a, Scope::user, 501);
+        QVERIFY(!QFile::exists(path));
+        change(b, Scope::user, 60);
+        check(a, 60, "User");
+        check(b, 60, "User");
+        change(a, Scope::project, 80);
+        check(a, 80, "Project");
+        check(b, 60, "User");
+        change(b, Scope::user, 40);
+    }
+    if (stage != "clean") {
+        check(a, 80, "Project");
+        check(b, 40, "User");
+        QVERIFY(table(a)->rowHeight(0) < table(b)->rowHeight(0));
+        QVERIFY(prefs.stored(visibleRows, Scope::project, idA));
+        QVERIFY(!prefs.stored(visibleRows, Scope::project, idB));
+        auto data = contents(path);
+        QVERIFY(data.contains(idA.c_str()));
+        QVERIFY(!data.contains(idB.c_str()));
+        QVERIFY(!data.contains("same"));
+        QVERIFY(!data.contains("item"));
+        for (const auto& marker : mapp::fixtures::privacy::markers)
+            QVERIFY(!data.contains(QByteArray::fromStdString(std::string(marker.bytes))));
+        if (stage == "reverse" && qEnvironmentVariableIsSet("MAPP_SHOTS")) {
+            auto dir = qEnvironmentVariable("MAPP_SHOTS");
+            QVERIFY(a.grab(QRect(0, 0, 1050, 560)).save(dir + "/project.png"));
+            QVERIFY(b.grab(QRect(0, 0, 1050, 560)).save(dir + "/user.png"));
+        }
+    }
+    if (stage == "normal") {
+        change(a, Scope::project, 0);
+        check(a, 40, "User");
+        check(b, 40, "User");
+        change(b, Scope::user, 0);
+    }
+    if (stage == "clean" || stage == "normal") {
+        check(a, 50, "Built-in");
+        check(b, 50, "Built-in");
+        QVERIFY(!contents(path).contains(visibleRows));
+    }
+    for (auto* w : {&a, &b}) {
+        auto* rows = table(*w)->model();
+        while (rows->canFetchMore({}))
+            rows->fetchMore({});
+        QCOMPARE(rows->rowCount(), 260);
+        QCOMPARE(table(*w)->currentIndex().row(), 0);
+    }
+    qInfo() << "matrix complete";
+}
+
+void PreferencesTest::errors() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path = dir.filePath("preferences.json");
+    const std::string id(32, 'a');
+    Preferences prefs(path);
+    auto set = [&](Value value) { return prefs.edit(visibleRows, Scope::user, "", value); };
+    QVERIFY(set(std::int64_t{10}).isEmpty());
+    QCOMPARE(std::get<std::int64_t>(prefs.resolve(visibleRows, id).value), 10);
+    Preferences other(path);
+    QVERIFY(set(std::int64_t{500}).isEmpty());
+    auto original = contents(path);
+    QVERIFY(!original.isEmpty());
+    QVERIFY(!other.edit(visibleRows, Scope::user, "", std::int64_t{80}).isEmpty());
+    QVERIFY(!set(std::int64_t{9}).isEmpty());
+    QVERIFY(!set(std::int64_t{501}).isEmpty());
+    QVERIFY(!set(false).isEmpty());
+    QVERIFY(!set(std::string("60")).isEmpty());
+    QVERIFY(!prefs.edit("appearance.theme", Scope::project, id, std::string("dark")).isEmpty());
+    QVERIFY(!prefs.edit(visibleRows, Scope::project, "", std::int64_t{80}).isEmpty());
+    QLockFile lock(path + ".lock");
+    QVERIFY(lock.tryLock());
+    QVERIFY(!set(std::int64_t{50}).isEmpty());
+    lock.unlock();
+    QCOMPARE(contents(path), original);
+    QCOMPARE(std::get<std::int64_t>(prefs.resolve(visibleRows, id).value), 500);
+    QCOMPARE(std::get<std::int64_t>(Preferences(path).resolve(visibleRows, id).value), 500);
+    Preferences unavailable(path + "/child");
+    QVERIFY(!unavailable.edit(visibleRows, Scope::user, "", std::int64_t{50}).isEmpty());
+    QCOMPARE(unavailable.resolve(visibleRows, id).source, Source::builtin);
+    QCOMPARE(contents(path), original);
+    for (
+        QByteArray bytes :
+        {"{", R"({"schema":2,"values":{}})",
+         R"({"schema":1,"values":{"user":{"tables.visible_rows":"50"}}})",
+         R"({"schema":1,"values":{"user":{"tables.visible_rows":40},"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":{"tables.visible_rows":999}}})"}) {
+        QFile f(path);
+        QVERIFY(f.open(QFile::WriteOnly));
+        QCOMPARE(f.write(bytes), bytes.size());
+        f.close();
+        Preferences rejected(path);
+        QVERIFY(!rejected.warning().isEmpty());
+        QVERIFY(!rejected.edit(visibleRows, Scope::user, "", std::int64_t{60}).isEmpty());
+        QCOMPARE(contents(path), bytes);
+        QCOMPARE(rejected.resolve(visibleRows, id).source,
+                 bytes.contains("999") ? Source::user : Source::builtin);
+    }
+}

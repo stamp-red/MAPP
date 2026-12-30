@@ -5,7 +5,7 @@ Install Qt 6.5 or later with Widgets and Qt Test alongside the [core toolchain](
 ```sh
 cmake --workflow --preset check-core
 cmake -S . -B build/ui -G Ninja -DMAPP_DESKTOP=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build build/ui --target mapp_desktop test_desktop test_projects
+cmake --build build/ui --target mapp_desktop test_desktop test_projects test_preferences
 MAPP_LARGE="$PWD/build/core-debug/large.har" ctest --test-dir build/ui -L desktop --no-tests=error --output-on-failure
 build/ui/apps/desktop/mapp_desktop
 ```
@@ -29,3 +29,13 @@ For an independent check, run `build/core-debug/mapp compare fixtures/lines-v1/b
 4. Use trusted [MAPP databases](project.md) only. Opening requires an initialized database, retains version 1 migration and refuses unknown versions. Copies keep their ID. Only one window per ID can open a project in this process. Avoid concurrent edits from other processes.
 
 Run `ctest --test-dir build/ui -R '^desktop_projects$' --no-tests=error -V` on a display for cancellation, isolation, marker controls, reopening in a child process and invalid files.
+
+## Preferences
+
+Open History → Preferences with Ctrl+, and choose User or the open Project. Enter 10–500 for **Visible rows** and Save, or use the inherited value to remove an override. The label beside the filter shows the effective value and its source. The window checks project, user and built-in values in that order, following the [V1 registry](settings.md). Changing the user value updates all inheriting windows immediately.
+
+This is a target count in the History viewport. Rows fit the available height down to a readable minimum. Small windows and large targets can therefore show the same spacing. Enlarge the window vertically to see the difference between targets such as 40 and 80. Scrolling still reaches every matching occurrence. Retention, the 256-row fetch batch and comparison inputs are independent.
+
+The desktop stores only explicit values in a versioned, clear-text `preferences.json` in the application's local Qt configuration directory. Project overrides follow the ID across renames and copies on that installation. They stay local when a project file moves to another computer. A lock and atomic file replacement protect edits. Restart if another process changed the file. Malformed entries are ignored with a warning and edits are disabled until the file is repaired. Unsupported versions use built-ins and remain untouched.
+
+Use an isolated XDG_CONFIG_HOME for Linux tests. The `desktop_preferences` case exercises two open orders, a renamed file, rejected edits, failed writes and restarts. To capture the two tall windows' History regions, set MAPP_SHOTS to a temporary directory and run `build/ui/apps/desktop/test_preferences matrix` on a 2600 × 1800 display.

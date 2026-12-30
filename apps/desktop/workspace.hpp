@@ -1,5 +1,6 @@
 #pragma once
 #include "comparison.hpp"
+#include "preferences.hpp"
 #include <QMainWindow>
 #include <QMap>
 
@@ -9,7 +10,7 @@ class QPlainTextEdit;
 namespace desktop {
 class Workspace final : public QMainWindow {
   public:
-    Workspace();
+    explicit Workspace(Preferences& preferences = Preferences::local());
     void showSource(Snapshot data, mapp::Revision revision, QString name);
     void openPair(const QString& a, const QString& b);
     void openLarge(QString path);
@@ -29,6 +30,11 @@ class Workspace final : public QMainWindow {
     };
     QMap<QString, Bookmark> views;
     Rows rows;
+    Preferences& preferences;
+    QLabel* visible;
+    void settingsDialog();
+    void showPreferences();
+    std::string projectId() const;
     std::optional<Identity> chosen, slotA, slotB;
     std::unique_ptr<mapp::Project> project;
     bool draft = false;

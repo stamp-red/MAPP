@@ -3,8 +3,10 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QDialog>
+#include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFontDatabase>
+#include <QFormLayout>
 #include <QFutureWatcher>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -15,6 +17,7 @@
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPromise>
+#include <QPushButton>
 #include <QSplitter>
 #include <QStatusBar>
 #include <QStyleHints>
@@ -36,6 +39,34 @@ QLabel* label(QString text, QString id) {
     l->setWordWrap(true);
     return l;
 }
+// Fit the requested number of rows when the viewport permits. Keep smaller
+// windows readable and leave all model rows reachable by scrolling.
+class HistoryTable final : public QTableView {
+  public:
+    void target(int count) {
+        rows = count;
+        setMaximumHeight(rows * qMax(36, fontMetrics().height() + 6) +
+                         horizontalHeader()->height() + 2 * frameWidth());
+        fit();
+    }
+
+  protected:
+    void resizeEvent(QResizeEvent* event) override {
+        QTableView::resizeEvent(event);
+        fit();
+    }
+
+  private:
+    int rows = 50;
+    void fit() {
+        auto* header = verticalHeader();
+        int height = qMax(fontMetrics().height() + 6, viewport()->height() / rows);
+        height = qMax(header->minimumSectionSize(), height);
+        if (header->defaultSectionSize() != height)
+            header->setDefaultSectionSize(height);
+    }
+};
+
 mapp::Revision session() {
     return {QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString(), 1};
 }
@@ -80,7 +111,7 @@ void applyTheme() {
         QTableView:focus, QLineEdit:focus, QComboBox:focus, QToolButton:focus, QPlainTextEdit:focus, QListWidget:focus {border: 1px solid #9cd2ff}
     )");
 }
-Workspace::Workspace() {
+Workspace::Workspace(Preferences& settings) : preferences(settings) {
     setWindowTitle("MAPP   /   Comparison workspace");
     resize(1080, 660);
     auto* center = new QWidget;
@@ -104,7 +135,9 @@ Workspace::Workspace() {
     filter->setPlaceholderText("Filter history");
     filter->setAccessibleName("Filter history by source");
     header->addWidget(filter);
-    history = new QTableView;
+    visible = label("", "visibleRows");
+    header->addWidget(visible);
+    history = new HistoryTable;
     history->setObjectName("history");
     history->setAccessibleName("History");
     history->setModel(&rows);
@@ -173,8 +206,8 @@ Workspace::Workspace() {
         if (!path.isEmpty())
             openLarge(path);
     });
-    add(projects, "New window", "Ctrl+N", [] {
-        auto* other = new Workspace;
+    add(projects, "New window", "Ctrl+N", [this] {
+        auto* other = new Workspace(preferences);
         other->setAttribute(Qt::WA_DeleteOnClose);
         other->show();
     });
@@ -183,6 +216,7 @@ Workspace::Workspace() {
     add(projects, "Commit text pair", "Ctrl+Alt+S", [this] { commitPair(); });
     add(projects, "Recover last commit", "Ctrl+Shift+R", [this] { recoverProject(); });
     add(projects, "Close project", "Ctrl+W", [this] { closeProject(); });
+    add(view, "Preferences", "Ctrl+,", [this] { settingsDialog(); });
     add(view, "Focus history", "Ctrl+H", [this] { history->setFocus(); });
     add(view, "Filter history", "Ctrl+F", [this] {
         filter->setFocus();
@@ -230,6 +264,8 @@ Workspace::Workspace() {
     });
     statusBar()->showMessage(
         "Open the delivery example with Ctrl+D or two local texts with Ctrl+O.");
+    connect(&preferences, &Preferences::changed, this, &Workspace::showPreferences);
+    showPreferences();
     history->setFocus();
 }
 void Workspace::resizeEvent(QResizeEvent* event) {
@@ -289,6 +325,7 @@ void Workspace::showSource(Snapshot data, mapp::Revision revision, QString name)
                        ? QString("MAPP   /   %1   ·   r%2").arg(name).arg(revision.number)
                        : "MAPP   /   " + name);
     rows.reset(std::move(data), std::move(revision));
+    showPreferences();
     history->setCurrentIndex(rows.index(0, 0));
     history->setFocus();
     refresh();
@@ -415,5 +452,85 @@ void Workspace::paletteDialog() {
         prior->setFocus();
     if (accepted && list->currentItem())
         commands.at(list->currentItem()->data(Qt::UserRole).toInt())->trigger();
+}
+std::string Workspace::projectId() const {
+    return project ? project->id() : std::string{};
+}
+
+void Workspace::showPreferences() {
+    auto effective = preferences.resolve(visibleRows, projectId());
+    int count = int(std::get<std::int64_t>(effective.value));
+    visible->setWordWrap(!preferences.warning().isEmpty());
+    visible->setText(QString("Visible rows  %1 · %2").arg(count).arg(sourceName(effective.source)) +
+                     (preferences.warning().isEmpty() ? "" : " · Check preferences"));
+    visible->setToolTip(preferences.warning().isEmpty()
+                            ? "Target rows in History, space permitting. See History → Preferences."
+                            : preferences.warning());
+    static_cast<HistoryTable*>(history)->target(count);
+}
+
+void Workspace::settingsDialog() {
+    const auto id = projectId();
+    QDialog dialog(this);
+    dialog.setWindowTitle("Preferences");
+    auto* form = new QFormLayout(&dialog);
+    auto* source = label(visible->text(), "effective");
+    form->addRow(source);
+    auto* scope = new QComboBox;
+    scope->addItem("User");
+    if (project)
+        scope->addItem("Project");
+    form->addRow("&Scope", scope);
+    auto* count = new QLineEdit;
+    const auto bounds = std::get<mapp::IntegerRange>(preferences.registry.find(visibleRows)->rule);
+    auto hint =
+        QString("Enter a whole number from %1 to %2.").arg(bounds.minimum).arg(bounds.maximum);
+    count->setPlaceholderText(hint);
+    form->addRow("&Visible rows", count);
+    form->addRow(label("Target rows in History when space permits. Smaller windows scroll. All "
+                       "rows stay available.",
+                       "help"));
+    auto* message = label(preferences.warning(), "warning");
+    form->addRow(message);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
+    auto* clear = buttons->addButton("Use inherited value", QDialogButtonBox::ActionRole);
+    form->addRow(buttons);
+    auto selected = [&] { return scope->currentIndex() == 0 ? Scope::user : Scope::project; };
+    auto update = [&] {
+        auto own = preferences.stored(visibleRows, selected(), id);
+        auto inherited = preferences.resolve(visibleRows, selected() == Scope::user ? "" : id);
+        count->setText(QString::number(std::get<std::int64_t>(own.value_or(inherited.value))));
+        clear->setEnabled(own.has_value());
+    };
+    auto apply = [&](bool inherit) {
+        if (id != projectId()) {
+            dialog.reject();
+            return;
+        }
+        std::optional<Value> proposal;
+        if (!inherit) {
+            bool ok;
+            auto parsed = count->text().toLongLong(&ok);
+            if (!ok || parsed < bounds.minimum || parsed > bounds.maximum) {
+                message->setText(hint);
+                count->setFocus();
+                count->selectAll();
+                return;
+            }
+            proposal = std::int64_t{parsed};
+        }
+        auto error = preferences.edit(visibleRows, selected(), id, proposal);
+        if (!error.isEmpty())
+            message->setText(error);
+        else
+            dialog.accept();
+    };
+    update();
+    connect(scope, &QComboBox::currentIndexChanged, &dialog, update);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] { apply(false); });
+    connect(clear, &QPushButton::clicked, &dialog, [&] { apply(true); });
+    dialog.exec();
+    activateWindow();
 }
 } // namespace desktop
