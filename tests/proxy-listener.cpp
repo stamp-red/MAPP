@@ -100,6 +100,12 @@ void invalid_configurations() {
     invalid = config(project_a, 1, "127.0.0.1:8080");
     require(listener.start(invalid).error == StartError::invalid_address,
             "reject address with embedded port");
+    invalid = config(project_a, 1, "127.1");
+    require(listener.start(invalid).error == StartError::invalid_address,
+            "reject ambiguous shortened IPv4 address");
+    invalid = config(project_a, 1, "[::1]:8080");
+    require(listener.start(invalid).error == StartError::invalid_address,
+            "reject bracketed IPv6 address with embedded port");
     for (const auto& address : {"0.0.0.0", "::", "192.0.2.1", "::ffff:127.0.0.1"}) {
         invalid = config(project_a, 1, address);
         require(listener.start(invalid).error == StartError::remote_auth_unavailable,

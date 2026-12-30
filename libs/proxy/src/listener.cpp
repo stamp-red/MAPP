@@ -280,6 +280,17 @@ StartResult Listener::start(const ListenerConfig& config) {
     const auto address = asio::ip::make_address(config.bind_address, error);
     if (error)
         return failed(StartError::invalid_address);
+    // Some native parsers accept an IPv4 address with a port suffix or a
+    // shortened spelling. Keep the port in its separate config field and
+    // require canonical text for IPv4 and any loopback address we may bind.
+    if (address.is_v4() || address.is_loopback()) {
+        try {
+            if (address.to_string() != config.bind_address)
+                return failed(StartError::invalid_address);
+        } catch (...) {
+            return failed(StartError::resource_failure);
+        }
+    }
     // IPv4-mapped IPv6 and wildcard addresses are not loopback under this
     // check. Remote ingress needs authentication and a destination policy.
     if (!address.is_loopback())

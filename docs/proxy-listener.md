@@ -11,7 +11,8 @@ progress. It does not implement HTTP forwarding or the Linux service package.
 | macOS arm64 | Pingplus owns platform work. No listener acceptance evidence is claimed here. | Not done. |
 
 `mapp::proxy::Listener` accepts an explicit numeric IPv4 or IPv6 loopback
-address, requested port, 32-character lowercase hexadecimal project ID,
+address in canonical spelling, requested port in its separate field,
+32-character lowercase hexadecimal project ID,
 session generation, connection limit and idle timeout. `start()` returns a typed error or the
 effective bound address and port. `status()` reports the running, draining,
 faulted or stopped state and active connection count. A faulted worker remains
