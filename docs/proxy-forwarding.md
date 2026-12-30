@@ -4,10 +4,11 @@
 responses between an explicitly configured client and an owned, numeric
 loopback origin. This is an opt-in extension of the
 [listener lifecycle](proxy-listener.md), not the complete proxy or a
-self-hosted service. The listener binds only to a canonical numeric loopback
-address. Its lifecycle-only mode closes incoming data when
-`ListenerConfig.forwarding_access` is absent, and `status()` exposes whether
-forwarding is enabled.
+self-hosted service. [MAP-179 CONNECT passthrough](proxy-connect.md) adds an
+opaque TLS tunnel through the same authorized listener. The listener binds only
+to a canonical numeric loopback address. Its lifecycle-only mode closes
+incoming data when `ListenerConfig.forwarding_access` is absent, and `status()`
+exposes whether forwarding is enabled.
 
 ## Authorization and limits
 
@@ -71,7 +72,8 @@ x64 MSVC core job also passed all 28 CTests, including `proxy_e2e_http`.
 | Linux HTTP/1.1 library forwarding to an owned loopback origin | Verified by the real client-to-MAPP-to-origin local test. |
 | Windows HTTP/1.1 forwarding | Verified by PR #266 native Windows x64 MSVC core CI, including the real product-library forwarding test. |
 | macOS HTTP/1.1 forwarding | Pending; PingPlus owns platform verification. |
-| HTTPS inspection, certificate trust and origin TLS verification | Pending MAP-179–181; this test does not connect through MAPP to the HTTPS fixture. |
+| HTTPS CONNECT passthrough | MAP-179's real client-to-MAPP-to-origin test verifies the opaque tunnel on Linux and native Windows CI; see [CONNECT evidence](proxy-connect.md). |
+| HTTPS inspection, trust installation and origin TLS verification by MAPP | Pending MAP-180–181; CONNECT passthrough does not inspect TLS. |
 | Paired live request/response history and saved project capture | Pending MAP-182 and later tasks; the fixture transcript is an origin-side test oracle only. |
 | HTTP/2, WebSocket, interception and replay | Pending their respective proxy tasks. |
 | Authenticated remote ingress and installed self-hosted Linux service | Pending the separate service gate; this loopback bearer gate does not authorize remote deployment. |

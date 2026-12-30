@@ -45,16 +45,21 @@ void print_status(const mapp::proxy::ListenerStatus& status, std::string_view pr
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::cerr << "usage: proxy-e2e-host <owned-http-origin-port>\n";
+    if (argc != 2 && argc != 3) {
+        std::cerr << "usage: proxy-e2e-host <owned-http-origin-port> [<owned-tls-origin-port>]\n";
         return 2;
     }
+    const auto parse_port = [](const char* text, unsigned& port_number) {
+        const std::string_view port_arg(text);
+        const auto parsed = std::from_chars(port_arg.data(), port_arg.data() + port_arg.size(),
+                                            port_number);
+        return parsed.ec == std::errc{} && parsed.ptr == port_arg.data() + port_arg.size() &&
+               port_number > 0 && port_number <= 65535;
+    };
     unsigned port_number = 0;
-    const std::string_view port_arg(argv[1]);
-    const auto parsed = std::from_chars(port_arg.data(), port_arg.data() + port_arg.size(),
-                                        port_number);
-    if (parsed.ec != std::errc{} || parsed.ptr != port_arg.data() + port_arg.size() ||
-        port_number == 0 || port_number > 65535) {
+    unsigned tls_port_number = 0;
+    if (!parse_port(argv[1], port_number) ||
+        (argc == 3 && !parse_port(argv[2], tls_port_number))) {
         std::cerr << "invalid owned origin port\n";
         return 2;
     }
@@ -72,6 +77,13 @@ int main(int argc, char** argv) {
     access.generation = config.generation;
     access.bearer_token = std::string(test_token);
     access.origins.push_back({"127.0.0.1", static_cast<std::uint16_t>(port_number)});
+    if (argc == 3) {
+        // The outer CONNECT authority is explicit; the actual dial uses this
+        // approved numeric address and never resolves the authority hostname.
+        access.tls_passthrough.push_back({
+            "localhost", static_cast<std::uint16_t>(tls_port_number),
+            {"127.0.0.1", static_cast<std::uint16_t>(tls_port_number)}});
+    }
     config.forwarding_access = access;
 
     auto started = listener.start(config);
@@ -86,6 +98,11 @@ int main(int argc, char** argv) {
     while (std::getline(std::cin, command)) {
         if (command == "STATUS") {
             print_status(listener.status(), "STATUS");
+        } else if (command == "TUNNEL") {
+            const auto status = listener.status();
+            std::cout << "TUNNEL " << status.tls_passthrough_enabled << ' '
+                      << status.active_tunnels << ' '
+                      << status.tunnel_payload_available << std::endl;
         } else if (command == "STOP") {
             const auto outcome = listener.stop(std::chrono::milliseconds(1000));
             const auto status = listener.status();

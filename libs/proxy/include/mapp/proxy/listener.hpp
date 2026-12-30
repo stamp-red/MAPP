@@ -55,6 +55,10 @@ struct ListenerStatus {
     std::size_t connection_limit = 0;
     std::chrono::milliseconds idle_timeout{0};
     bool forwarding_enabled = false;
+    bool tls_passthrough_enabled = false;
+    std::size_t active_tunnels = 0;
+    // Opaque CONNECT never exposes an application's encrypted payload.
+    bool tunnel_payload_available = false;
 };
 
 struct StartResult {

@@ -9,11 +9,20 @@
 
 namespace mapp::proxy {
 
-// MAP-178 admits only explicitly granted numeric loopback origins. The
+// Direct HTTP origins and CONNECT pins are numeric loopback endpoints. The
 // authorized address is also the address to dial: no DNS lookup is involved.
 struct AllowedOrigin {
     std::string address;
     std::uint16_t port = 0;
+};
+
+// Matches only the observable outer CONNECT authority. The destination is an
+// explicitly pinned numeric loopback address and port; no DNS or inspection of
+// the encrypted stream is performed. A rule cannot enforce inner SNI/Host.
+struct TlsPassthroughRule {
+    std::string host;
+    std::uint16_t port = 0;
+    AllowedOrigin origin;
 };
 
 // Provisioning is outside this gate. A caller must supply a 256-bit session
@@ -24,6 +33,7 @@ struct AccessConfig {
     std::uint64_t generation = 0;
     std::string bearer_token;
     std::vector<AllowedOrigin> origins;
+    std::vector<TlsPassthroughRule> tls_passthrough;
 };
 
 enum class AccessError {
@@ -48,10 +58,10 @@ struct Authorization {
 };
 
 // Immutable and cheaply copyable. A malformed configuration is always
-// fail-closed. authorize_http() expects every Proxy-Authorization field value
-// and a single Host field value from a bounded HTTP/1 parser. The caller must
-// reject duplicate Host fields, strip proxy credentials before forwarding,
-// and dial only the returned numeric address and port.
+// fail-closed. Both authorization methods expect every Proxy-Authorization
+// field value and one Host field from a bounded HTTP/1 parser. The caller must
+// reject duplicate Host fields and dial only the returned numeric endpoint.
+// HTTP forwarding must strip proxy credentials; CONNECT must remain opaque.
 class AccessGate {
   public:
     explicit AccessGate(const AccessConfig& config);
@@ -61,6 +71,10 @@ class AccessGate {
         std::string_view project_id, std::uint64_t generation,
         std::span<const std::string_view> proxy_authorization_values,
         std::string_view absolute_target, std::string_view host_header) const;
+    [[nodiscard]] Authorization authorize_connect(
+        std::string_view project_id, std::uint64_t generation,
+        std::span<const std::string_view> proxy_authorization_values,
+        std::string_view connect_authority, std::string_view host_header) const;
 
   private:
     struct Impl;

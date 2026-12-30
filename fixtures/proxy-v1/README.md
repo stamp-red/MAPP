@@ -37,7 +37,9 @@ have separate transcripts and listener ports. Teardown joins server threads,
 checks that the original listener sockets closed, and starts new listeners on
 all released ports. A local header probe verifies the client emits absolute-form
 HTTP requests and an HTTPS `CONNECT` preface when a proxy port is explicitly
-configured. That probe never forwards traffic.
+configured. That probe never forwards traffic. The separate
+[`proxy_e2e_http` product-library test](../../docs/proxy-connect.md) now sends
+CONNECT through MAPP to this fixture's HTTPS origin.
 
 ## Test-only TLS roles
 
@@ -48,13 +50,16 @@ test data. Never install them as real trust roots, load them in a production
 listener, or use them to secure a deployed service. The certificates include
 the `localhost` and `127.0.0.1` names where a server role needs them and have
 validity through December 2126 to keep offline CI reproducible. Only the origin
-role completes a TLS handshake in this test. `remote_proxy_client_context()`
+role completes a TLS handshake in the standalone fixture test and the MAP-179
+CONNECT integration test. `remote_proxy_client_context()`
 loads the separate proxy trust and mTLS client identity, but its handshake and
 the inspection CA remain for later proxy and Linux service integration tests.
 
-This harness does not implement MAPP forwarding, interception, a loopback
-authentication token, remote outer mTLS, HTTPS inspection, history events, or
-storage admission. Those outcomes remain pending product tests. In particular,
+The standalone fixture harness does not implement MAPP forwarding,
+interception, a loopback authentication token, remote outer mTLS, HTTPS
+inspection, history events, or storage admission. The separate `proxy_e2e_http`
+test exercises MAPP's HTTP forwarding, loopback bearer gate and opaque CONNECT
+passthrough. The remaining outcomes need product tests. In particular,
 the [MAP-175 synthetic trace](../../docs/proxy-architecture.md#synthetic-trace-for-map-176)
 requires a future `mapp_proxy` integration test to assert its event order,
 drop/disconnect behavior, project history, and negative authorization cases.

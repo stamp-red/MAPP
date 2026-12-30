@@ -37,6 +37,8 @@ constexpr std::size_t max_header_bytes = 64 * 1024;
 constexpr std::size_t max_request_body_bytes = 1 * 1024 * 1024;
 constexpr std::size_t max_response_body_bytes = 2 * 1024 * 1024;
 constexpr std::size_t max_buffered_forwarding_connections = 16;
+constexpr std::size_t tunnel_chunk_bytes = 16 * 1024;
+constexpr char tunnel_established[] = "HTTP/1.1 200 Connection Established\r\n\r\n";
 static_assert(std::is_nothrow_move_constructible_v<ListenerStatus>);
 
 bool valid_project_id(const std::string& id) {
@@ -220,6 +222,11 @@ struct Session : std::enable_shared_from_this<Session> {
     bool client_keep_alive = false;
     bool head_request = false;
     bool generated_continue = false;
+    bool tunnel_active = false;
+    bool client_tunnel_eof = false;
+    bool upstream_tunnel_eof = false;
+    std::array<char, tunnel_chunk_bytes> client_tunnel_bytes{};
+    std::array<char, tunnel_chunk_bytes> upstream_tunnel_bytes{};
     std::array<char, 1> first_byte{};
     bool closed = false;
 
@@ -232,6 +239,13 @@ struct Session : std::enable_shared_from_this<Session> {
     void read_request_body();
     void finish_request();
     void connect_origin();
+    void connect_tunnel();
+    void send_tunnel_established();
+    void flush_tunnel_prefix();
+    void start_tunnel_relay();
+    void read_tunnel_client();
+    void read_tunnel_upstream();
+    void finish_tunnel_leg(bool client_leg);
     void write_origin_request();
     void read_response();
     void handle_response_header();
@@ -256,6 +270,7 @@ struct Run : std::enable_shared_from_this<Run> {
     std::size_t connection_limit;
     std::chrono::milliseconds idle_timeout;
     std::atomic<std::size_t> active{0};
+    std::atomic<std::size_t> active_tunnels{0};
     std::atomic<bool> worker_failed{false};
     std::atomic<bool> worker_finished{false};
     std::mutex active_mutex;
@@ -442,11 +457,6 @@ void Session::handle_request_header() {
         send_error(http::status::not_implemented);
         return;
     }
-    if (header.method() == http::verb::connect) {
-        send_error(http::status::not_implemented);
-        return;
-    }
-
     std::vector<std::string_view> credentials;
     std::string_view host;
     std::size_t host_count = 0;
@@ -474,8 +484,20 @@ void Session::handle_request_header() {
         send_error(http::status::expectation_failed);
         return;
     }
+    const bool is_connect = header.method() == http::verb::connect;
+    if (is_connect &&
+        (expect_count || header.base().count(http::field::content_length) != 0 ||
+         header.base().count(http::field::transfer_encoding) != 0 ||
+         header.base().count(http::field::trailer) != 0)) {
+        send_error(http::status::bad_request);
+        return;
+    }
     const auto target = std::string_view(header.target().data(), header.target().size());
-    const auto authorized = access->authorize_http(project_id, generation, credentials, target, host);
+    const auto authorized = is_connect
+                                ? access->authorize_connect(project_id, generation, credentials,
+                                                            target, host)
+                                : access->authorize_http(project_id, generation, credentials,
+                                                         target, host);
     if (!authorized) {
         switch (authorized.error) {
         case AccessError::missing_or_duplicate_credential:
@@ -490,6 +512,16 @@ void Session::handle_request_header() {
             send_error(http::status::forbidden);
             break;
         }
+        return;
+    }
+
+    if (is_connect) {
+        authorized_request = authorized;
+        // async_read_header may have read tunnel bytes into client_buffer.
+        // Drop only the HTTP parser; those bytes are sent upstream verbatim
+        // after the origin connects and the 200 response reaches the client.
+        request_parser.reset();
+        connect_tunnel();
         return;
     }
 
@@ -597,6 +629,163 @@ void Session::connect_origin() {
                                 }
                                 self->write_origin_request();
                             });
+}
+
+void Session::connect_tunnel() {
+    ErrorCode error;
+    const auto address = asio::ip::make_address(authorized_request->origin.address, error);
+    if (error || !address.is_loopback()) {
+        send_error(http::status::forbidden);
+        return;
+    }
+    upstream = std::make_unique<tcp::socket>(socket.get_executor());
+    refresh_idle_timer();
+    auto self = shared_from_this();
+    upstream->async_connect(tcp::endpoint(address, authorized_request->origin.port),
+                            [self](const ErrorCode& connected) {
+                                if (self->closed)
+                                    return;
+                                if (connected) {
+                                    self->send_error(http::status::bad_gateway);
+                                    return;
+                                }
+                                self->send_tunnel_established();
+                            });
+}
+
+void Session::send_tunnel_established() {
+    refresh_idle_timer();
+    auto self = shared_from_this();
+    asio::async_write(socket, asio::buffer(tunnel_established,
+                                           sizeof(tunnel_established) - 1),
+                      [self](const ErrorCode& error, std::size_t) {
+                          if (self->closed)
+                              return;
+                          if (error) {
+                              self->close();
+                              return;
+                          }
+                          if (auto run = self->owner.lock()) {
+                              self->tunnel_active = true;
+                              run->active_tunnels.fetch_add(1, std::memory_order_release);
+                              self->flush_tunnel_prefix();
+                          } else {
+                              self->close();
+                          }
+                      });
+}
+
+void Session::flush_tunnel_prefix() {
+    if (client_buffer.size() == 0) {
+        start_tunnel_relay();
+        return;
+    }
+    refresh_idle_timer();
+    auto self = shared_from_this();
+    asio::async_write(*upstream, client_buffer.data(),
+                      [self](const ErrorCode& error, std::size_t bytes) {
+                          if (self->closed)
+                              return;
+                          if (error) {
+                              self->close();
+                              return;
+                          }
+                          self->client_buffer.consume(bytes);
+                          self->start_tunnel_relay();
+                      });
+}
+
+void Session::start_tunnel_relay() {
+    refresh_idle_timer();
+    read_tunnel_client();
+    read_tunnel_upstream();
+}
+
+void Session::read_tunnel_client() {
+    if (closed || client_tunnel_eof)
+        return;
+    auto self = shared_from_this();
+    socket.async_read_some(asio::buffer(client_tunnel_bytes),
+                           [self](const ErrorCode& error, std::size_t bytes) {
+                               if (self->closed)
+                                   return;
+                               if (error && error != asio::error::eof) {
+                                   self->close();
+                                   return;
+                               }
+                               if (bytes == 0) {
+                                   self->finish_tunnel_leg(true);
+                                   return;
+                               }
+                               self->refresh_idle_timer();
+                               asio::async_write(*self->upstream,
+                                                 asio::buffer(self->client_tunnel_bytes.data(),
+                                                              bytes),
+                                                 [self, at_eof = static_cast<bool>(error)](
+                                                     const ErrorCode& written, std::size_t) {
+                                                     if (self->closed)
+                                                         return;
+                                                     if (written) {
+                                                         self->close();
+                                                         return;
+                                                     }
+                                                     self->refresh_idle_timer();
+                                                     if (at_eof)
+                                                         self->finish_tunnel_leg(true);
+                                                     else
+                                                         self->read_tunnel_client();
+                                                 });
+                           });
+}
+
+void Session::read_tunnel_upstream() {
+    if (closed || upstream_tunnel_eof)
+        return;
+    auto self = shared_from_this();
+    upstream->async_read_some(asio::buffer(upstream_tunnel_bytes),
+                              [self](const ErrorCode& error, std::size_t bytes) {
+                                  if (self->closed)
+                                      return;
+                                  if (error && error != asio::error::eof) {
+                                      self->close();
+                                      return;
+                                  }
+                                  if (bytes == 0) {
+                                      self->finish_tunnel_leg(false);
+                                      return;
+                                  }
+                                  self->refresh_idle_timer();
+                                  asio::async_write(self->socket,
+                                                    asio::buffer(self->upstream_tunnel_bytes.data(),
+                                                                 bytes),
+                                                    [self, at_eof = static_cast<bool>(error)](
+                                                        const ErrorCode& written, std::size_t) {
+                                                        if (self->closed)
+                                                            return;
+                                                        if (written) {
+                                                            self->close();
+                                                            return;
+                                                        }
+                                                        self->refresh_idle_timer();
+                                                        if (at_eof)
+                                                            self->finish_tunnel_leg(false);
+                                                        else
+                                                            self->read_tunnel_upstream();
+                                                    });
+                              });
+}
+
+void Session::finish_tunnel_leg(bool client_leg) {
+    ErrorCode ignored;
+    if (client_leg) {
+        client_tunnel_eof = true;
+        upstream->shutdown(tcp::socket::shutdown_send, ignored);
+    } else {
+        upstream_tunnel_eof = true;
+        socket.shutdown(tcp::socket::shutdown_send, ignored);
+    }
+    if (client_tunnel_eof && upstream_tunnel_eof)
+        close();
 }
 
 void Session::write_origin_request() {
@@ -880,6 +1069,11 @@ void Session::close() {
     if (closed)
         return;
     closed = true;
+    if (tunnel_active) {
+        tunnel_active = false;
+        if (auto run = owner.lock())
+            run->active_tunnels.fetch_sub(1, std::memory_order_acq_rel);
+    }
     ErrorCode ignored;
     try {
         timer.cancel();
@@ -937,6 +1131,7 @@ StartResult Listener::start(const ListenerConfig& config) {
         if (impl_->run) {
             auto current = impl_->snapshot;
             current.active_connections = impl_->run->active.load(std::memory_order_acquire);
+            current.active_tunnels = impl_->run->active_tunnels.load(std::memory_order_acquire);
             if (impl_->run->worker_failed.load(std::memory_order_acquire) ||
                 impl_->run->worker_finished.load(std::memory_order_acquire)) {
                 current.state = ListenerState::faulted;
@@ -1039,6 +1234,8 @@ StartResult Listener::start(const ListenerConfig& config) {
         started.connection_limit = config.connection_limit;
         started.idle_timeout = config.idle_timeout;
         started.forwarding_enabled = static_cast<bool>(access);
+        started.tls_passthrough_enabled =
+            access && !config.forwarding_access->tls_passthrough.empty();
         run->accept_next();
         {
             std::lock_guard state_lock(impl_->state_mutex);
@@ -1088,6 +1285,7 @@ ListenerStatus Listener::status() const {
     auto result = impl_->snapshot;
     if (impl_->run) {
         result.active_connections = impl_->run->active.load(std::memory_order_acquire);
+        result.active_tunnels = impl_->run->active_tunnels.load(std::memory_order_acquire);
         if (result.state == ListenerState::running &&
             (impl_->run->worker_failed.load(std::memory_order_acquire) ||
              impl_->run->worker_finished.load(std::memory_order_acquire))) {
@@ -1120,8 +1318,10 @@ StopOutcome Listener::stop(std::chrono::milliseconds grace) {
         std::lock_guard state_lock(impl_->state_mutex);
         impl_->snapshot.state = ListenerState::stopped;
         impl_->snapshot.active_connections = 0;
+        impl_->snapshot.active_tunnels = 0;
         impl_->snapshot.port = 0;
         impl_->snapshot.forwarding_enabled = false;
+        impl_->snapshot.tls_passthrough_enabled = false;
         impl_->run.reset();
         return outcome;
     };

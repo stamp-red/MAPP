@@ -23,6 +23,16 @@ void expect(mapp::proxy::AccessError expected, const mapp::proxy::AccessGate& ga
             message);
 }
 
+void expect_connect(mapp::proxy::AccessError expected, const mapp::proxy::AccessGate& gate,
+                    std::string_view project_id, std::uint64_t generation,
+                    std::span<const std::string_view> credentials,
+                    std::string_view authority, std::string_view host,
+                    const char* message) {
+    require(gate.authorize_connect(project_id, generation, credentials, authority, host).error ==
+                expected,
+            message);
+}
+
 } // namespace
 
 int main() {
@@ -37,7 +47,8 @@ int main() {
         const std::array<std::string_view, 1> invalid{invalid_header};
 
         mapp::proxy::AccessConfig config{std::string(project), 7, token,
-                                         {{"127.0.0.1", 31337}, {"::1", 31337}}};
+                                         {{"127.0.0.1", 31337}, {"::1", 31337}}, {}};
+        config.tls_passthrough.push_back({"service.test", 443, {"127.0.0.1", 443}});
         const mapp::proxy::AccessGate gate(config);
         require(gate.configured(), "valid access gate should be configured");
         const mapp::proxy::AccessGate copy = gate;
@@ -102,6 +113,81 @@ int main() {
         require(static_cast<bool>(ipv6) && ipv6.origin.address == "::1" &&
                     ipv6.origin.port == 31337 && ipv6.origin_target == "/repeat",
                 "explicitly granted IPv6 loopback must work");
+
+        const auto tunnel = copy.authorize_connect(project, 7, valid, "service.test:443",
+                                                   "service.test:443");
+        require(static_cast<bool>(tunnel), "explicit outer CONNECT host and port must authorize");
+        require(tunnel.origin.address == "127.0.0.1" && tunnel.origin.port == 443,
+                "CONNECT must return the pinned numeric dial endpoint, not the outer authority");
+        require(tunnel.origin_target.empty(), "opaque CONNECT has no readable HTTP target");
+
+        expect_connect(mapp::proxy::AccessError::missing_or_duplicate_credential, gate,
+                       project, 7, missing, "service.test:443", "service.test:443",
+                       "missing CONNECT credential must deny");
+        expect_connect(mapp::proxy::AccessError::missing_or_duplicate_credential, gate,
+                       project, 7, duplicate, "service.test:443", "service.test:443",
+                       "duplicate CONNECT credential must deny");
+        expect_connect(mapp::proxy::AccessError::invalid_credential, gate, project, 7,
+                       invalid, "service.test:443", "service.test:443",
+                       "wrong CONNECT credential must deny");
+        expect_connect(mapp::proxy::AccessError::wrong_session, gate, project, 8, valid,
+                       "service.test:443", "service.test:443",
+                       "different CONNECT generation must deny");
+        expect_connect(mapp::proxy::AccessError::wrong_session, gate,
+                       "ffffffffffffffffffffffffffffffff", 7, valid,
+                       "service.test:443", "service.test:443",
+                       "different CONNECT project must deny");
+        expect_connect(mapp::proxy::AccessError::authority_mismatch, gate, project, 7,
+                       valid, "service.test:443", "other.test:443",
+                       "CONNECT Host must match its outer authority");
+        expect_connect(mapp::proxy::AccessError::authority_mismatch, gate, project, 7,
+                       valid, "service.test:443", "service.test:444",
+                       "CONNECT Host port must match its outer authority");
+        expect_connect(mapp::proxy::AccessError::authority_mismatch, gate, project, 7,
+                       valid, "service.test:443", "service.test",
+                       "CONNECT Host must include an explicit port");
+        expect_connect(mapp::proxy::AccessError::destination_denied, gate, project, 7,
+                       valid, "other.test:443", "other.test:443",
+                       "ungranted CONNECT host must deny");
+        expect_connect(mapp::proxy::AccessError::destination_denied, gate, project, 7,
+                       valid, "service.test:444", "service.test:444",
+                       "ungranted CONNECT port must deny");
+        expect_connect(mapp::proxy::AccessError::destination_denied, gate, project, 7,
+                       valid, "127.0.0.1:31337", "127.0.0.1:31337",
+                       "an HTTP origin grant must not authorize CONNECT");
+        expect(mapp::proxy::AccessError::destination_denied, gate, project, 7, valid,
+               "http://127.0.0.1:443/ok", "127.0.0.1:443",
+               "a TLS pin must not grant readable HTTP access");
+
+        for (const std::string_view malformed : {
+                 "service.test", "service.test:", "service.test:0443",
+                 "service.test:0", "service.test:65536", "https://service.test:443",
+                 "user@service.test:443", "service.test:443/path",
+                 "service..test:443", "::1:443", "[::1]:",
+                 "service.test:443\r\nInjected: yes"}) {
+            expect_connect(mapp::proxy::AccessError::malformed_target, gate, project, 7,
+                           valid, malformed, malformed,
+                           "malformed CONNECT authority must deny");
+        }
+
+        mapp::proxy::AccessConfig tls_only{std::string(project), 7, token, {}, {}};
+        tls_only.tls_passthrough.push_back({"service.test", 443, {"::1", 443}});
+        const mapp::proxy::AccessGate tls_gate(tls_only);
+        require(tls_gate.configured(), "a valid TLS-only rule must configure the gate");
+        const auto ipv6_pin = tls_gate.authorize_connect(project, 7, valid,
+                                                          "service.test:443", "service.test:443");
+        require(static_cast<bool>(ipv6_pin) && ipv6_pin.origin.address == "::1" &&
+                    ipv6_pin.origin.port == 443,
+                "a TLS-only gate must return its pinned IPv6 loopback endpoint");
+        expect(mapp::proxy::AccessError::destination_denied, tls_gate, project, 7, valid,
+               "http://[::1]:443/ok", "[::1]:443",
+               "a TLS-only gate must not authorize readable HTTP");
+        tls_only.tls_passthrough.front().origin.port = 444;
+        require(!mapp::proxy::AccessGate(tls_only).configured(),
+                "TLS rule must reject a pin with a different port");
+        tls_only.tls_passthrough.front().origin = {"192.0.2.1", 443};
+        require(!mapp::proxy::AccessGate(tls_only).configured(),
+                "non-loopback TLS pin configuration must fail closed");
 
         config.bearer_token = "short";
         const mapp::proxy::AccessGate weak(config);
