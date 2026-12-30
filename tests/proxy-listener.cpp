@@ -2,11 +2,13 @@
 
 #include <boost/asio.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <future>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -381,6 +383,81 @@ void no_origin_forwarding() {
     listener.emergency_stop();
 }
 
+struct RejectingCapture final : mapp::LiveCapture {
+    std::atomic<std::size_t> admissions{0};
+    std::atomic<std::size_t> later_callbacks{0};
+
+    std::uint64_t start(mapp::LiveExchangeStart) override {
+        admissions.fetch_add(1, std::memory_order_relaxed);
+        throw std::runtime_error("synthetic durable capture admission failure");
+    }
+    void request_transmitted(std::uint64_t, mapp::LiveRequest) override {
+        later_callbacks.fetch_add(1, std::memory_order_relaxed);
+    }
+    void response_received(std::uint64_t, mapp::LiveResponse) override {
+        later_callbacks.fetch_add(1, std::memory_order_relaxed);
+    }
+    void response_delivered(std::uint64_t, mapp::LiveResponse) override {
+        later_callbacks.fetch_add(1, std::memory_order_relaxed);
+    }
+    void finish(std::uint64_t, mapp::LiveOutcome, std::optional<double>) override {
+        later_callbacks.fetch_add(1, std::memory_order_relaxed);
+    }
+};
+
+void capture_admission_fails_closed() {
+    boost::asio::io_context origin_io;
+    tcp::acceptor origin(origin_io, tcp::endpoint(boost::asio::ip::address_v4::loopback(), 0));
+    bool origin_connected = false;
+    origin.async_accept([&](const boost::system::error_code& error, tcp::socket socket) {
+        if (!error)
+            origin_connected = true;
+        boost::system::error_code ignored;
+        socket.close(ignored);
+    });
+
+    const auto port = origin.local_endpoint().port();
+    const std::string authority = "127.0.0.1:" + std::to_string(port);
+    const std::string token(64, 'a');
+    auto settings = config(project_a);
+    settings.connection_limit = 16;
+    mapp::proxy::AccessConfig access;
+    access.project_id = settings.project_id;
+    access.generation = settings.generation;
+    access.bearer_token = token;
+    access.origins.push_back({"127.0.0.1", port});
+    settings.forwarding_access = std::move(access);
+    auto capture = std::make_shared<RejectingCapture>();
+    settings.capture = capture;
+
+    Listener listener;
+    const auto started = listener.start(settings);
+    require(static_cast<bool>(started), "start listener with failing capture");
+    Client client("127.0.0.1", started.status.port);
+    const auto request = "GET http://" + authority + "/ok HTTP/1.1\r\nHost: " + authority +
+                         "\r\nProxy-Authorization: Bearer " + token +
+                         "\r\nConnection: close\r\n\r\n";
+    boost::asio::write(client.socket, boost::asio::buffer(request));
+    boost::asio::streambuf response_buffer;
+    boost::asio::read_until(client.socket, response_buffer, "\r\n");
+    std::istream response_stream(&response_buffer);
+    std::string status_line;
+    std::getline(response_stream, status_line);
+    require(status_line.rfind("HTTP/1.1 503 ", 0) == 0,
+            "durable capture admission failure returns 503");
+    require(capture->admissions.load(std::memory_order_relaxed) == 1,
+            "one capture admission attempted");
+    require(capture->later_callbacks.load(std::memory_order_relaxed) == 0,
+            "failed admission creates no exchange lifecycle");
+    const auto status = listener.status();
+    require(status.capture_admission_failures == 1 && status.capture_failures == 1,
+            "failed admission counted exactly once");
+    origin_io.run_for(250ms);
+    require(!origin_connected, "failed admission never dials origin");
+    client.close();
+    listener.emergency_stop();
+}
+
 } // namespace
 
 int main() {
@@ -395,8 +472,9 @@ int main() {
         graceful_close_race();
         connect_stop_race();
         no_origin_forwarding();
-        std::cout << "IPv4/IPv6 listeners, ownership, drain, collision, limits and no forwarding "
-                     "passed\n";
+        capture_admission_fails_closed();
+        std::cout << "IPv4/IPv6 listeners, ownership, drain, collision, limits, and capture "
+                     "admission passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

@@ -1,0 +1,785 @@
+"""Real mapp CLI -> product listener -> owned HTTP/HTTPS origin acceptance.
+
+The fixture transcript is an origin oracle, not MAPP live history. This test
+reads live and frozen paired history from the actual product command.
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import queue
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from typing import Optional
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "fixtures" / "proxy-v1"))
+import fixture  # noqa: E402
+
+
+MAPP = ""
+TOKEN = "0123456789abcdef" * 4  # Explicit synthetic test credential.
+APP_SECRET = "fixture-application-secret-marker"
+QUERY_SECRET = "fixture-query-secret-marker"
+HTTP_BODY = b"fictional-http-body\x00fixture-private-payload"
+HTTPS_BODY = b"fictional-https-body\xfffixture-private-payload"
+
+
+def secure_project_directory(path: Path) -> None:
+    if sys.platform.startswith("linux"):
+        path.chmod(0o700)
+    elif sys.platform == "win32":
+        account = subprocess.run(["whoami"], text=True, capture_output=True,
+                                 check=True).stdout.strip()
+        subprocess.run(["icacls", str(path), "/inheritance:r",
+                        "/grant:r", account + ":(OI)(CI)F"],
+                       text=True, capture_output=True, check=True)
+
+
+def secure_token_file(path: Path) -> None:
+    if sys.platform.startswith("linux"):
+        path.chmod(0o600)
+    elif sys.platform == "win32":
+        # icacls is part of Windows. Remove inherited grants, then grant only
+        # the signed-in user access so the CLI's Current User ACL check passes.
+        account = subprocess.run(["whoami"], text=True, capture_output=True,
+                                 check=True).stdout.strip()
+        subprocess.run(["icacls", str(path), "/inheritance:r",
+                        "/grant:r", account + ":F"],
+                       text=True, capture_output=True, check=True)
+
+
+class ProductProxy:
+    def __init__(self, project: Path, bearer_file: Path, origin: fixture.OriginFixture,
+                 ca_store: Optional[Path] = None, public_ca: Optional[Path] = None,
+                 origin_ca: Optional[Path] = None):
+        self.project = project
+        self.public_ca = public_ca
+        if (ca_store is None) != (public_ca is None) or (ca_store is None) != (origin_ca is None):
+            raise ValueError("HTTPS inspection needs all three explicit trust paths")
+        args = [MAPP, "proxy", "serve", "--project", str(project),
+                "--bearer-file", str(bearer_file),
+                "--http-origin", str(origin.port("http"))]
+        if ca_store is not None:
+            args += ["--https-origin", str(origin.port("https")),
+                     "--origin-ca", str(origin_ca), "--ca-store", str(ca_store),
+                     "--public-ca", str(public_ca)]
+        self.process = subprocess.Popen(
+            args,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, bufsize=1)
+        self.lines = queue.Queue()
+        self.output: list[str] = []
+        self.reader = threading.Thread(target=self._read_stdout, daemon=True)
+        self.reader.start()
+        try:
+            ready = self.read()
+            if ready.get("event") != "ready" or ready.get("state") != "running":
+                raise AssertionError(f"product proxy did not start: {ready}")
+            self.port = ready["port"]
+            if not isinstance(self.port, int) or not 1 <= self.port <= 65535:
+                raise AssertionError(f"invalid product listener port: {ready}")
+            if ready.get("capture_enabled") is not True or \
+                    (public_ca is not None and not public_ca.is_file()):
+                raise AssertionError(f"capture or public CA unavailable: {ready}")
+        except Exception:
+            self.close()
+            raise
+
+    def _read_stdout(self):
+        assert self.process.stdout is not None
+        for line in self.process.stdout:
+            self.lines.put(line.rstrip("\r\n"))
+        self.lines.put(None)
+
+    def read(self) -> dict:
+        try:
+            line = self.lines.get(timeout=fixture.SOCKET_TIMEOUT * 3)
+        except queue.Empty as error:
+            raise AssertionError("product proxy command timed out") from error
+        if line is None:
+            details = self.process.stderr.read() if self.process.stderr else ""
+            raise AssertionError(f"product proxy exited: {self.process.poll()}, {details!r}")
+        self.output.append(line)
+        try:
+            return json.loads(line)
+        except json.JSONDecodeError as error:
+            raise AssertionError(f"invalid product JSON line: {line!r}") from error
+
+    def command(self, command: str, event: str) -> dict:
+        assert self.process.stdin is not None
+        self.process.stdin.write(command + "\n")
+        self.process.stdin.flush()
+        result = self.read()
+        if result.get("event") != event:
+            raise AssertionError(f"{command} returned {result!r}, expected {event}")
+        return result
+
+    def close(self):
+        if self.process.poll() is None:
+            try:
+                self.command("QUIT", "bye")
+                self.process.wait(timeout=fixture.SOCKET_TIMEOUT)
+            except (AssertionError, BrokenPipeError, OSError, subprocess.TimeoutExpired):
+                if self.process.poll() is None:
+                    self.process.kill()
+                self.process.wait(timeout=fixture.SOCKET_TIMEOUT)
+        if self.process.stdin is not None:
+            self.process.stdin.close()
+        self.reader.join(timeout=fixture.SOCKET_TIMEOUT)
+        if self.process.stdout is not None:
+            self.process.stdout.close()
+        if self.process.stderr is not None:
+            self.stderr = self.process.stderr.read()
+            self.process.stderr.close()
+        else:
+            self.stderr = ""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, _kind, _value, _traceback):
+        self.close()
+
+
+def strict_client_context(public_ca: Path) -> ssl.SSLContext:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations(cafile=str(public_ca))
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+    return context
+
+
+def inspection_connect(proxy_port: int, origin_port: int) -> tuple[socket.socket, int]:
+    authority = f"localhost:{origin_port}"
+    connection = socket.create_connection((fixture.HOST, proxy_port),
+                                          timeout=fixture.SOCKET_TIMEOUT)
+    connection.settimeout(fixture.SOCKET_TIMEOUT)
+    try:
+        connection.sendall((f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n"
+                            f"Proxy-Authorization: Bearer {TOKEN}\r\n\r\n").encode("ascii"))
+        with connection.makefile("rb", buffering=0) as stream:
+            status_line = stream.readline(4096)
+            fields = status_line.split(b" ", 2)
+            if len(fields) != 3 or fields[0] != b"HTTP/1.1" or len(fields[1]) != 3:
+                raise AssertionError(f"invalid inspection CONNECT response: {status_line!r}")
+            status = int(fields[1])
+            for _ in range(32):
+                field = stream.readline(8192)
+                if field == b"\r\n":
+                    return connection, status
+                if not field.endswith(b"\r\n"):
+                    raise AssertionError("invalid inspection CONNECT response header")
+            raise AssertionError("inspection CONNECT response has too many fields")
+    except Exception:
+        connection.close()
+        raise
+
+
+def inspected_request(proxy_port: int, origin_port: int, public_ca: Path,
+                      method: str, path: str, body: bytes = b"") -> tuple[int, bytes]:
+    authority = f"localhost:{origin_port}"
+    connection, status = inspection_connect(proxy_port, origin_port)
+    with connection:
+        if status != 200:
+            raise AssertionError(f"inspection CONNECT failed: {status}")
+        with strict_client_context(public_ca).wrap_socket(
+                connection, server_hostname="localhost") as tls:
+            wire = (f"{method} {path} HTTP/1.1\r\nHost: {authority}\r\n"
+                    f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode("ascii")
+            tls.sendall(wire + body)
+            response = http.client.HTTPResponse(tls)
+            response.begin()
+            result = response.status, response.read()
+            response.close()
+            return result
+
+
+def wait_for_idle(product: ProductProxy) -> None:
+    deadline = time.monotonic() + fixture.SOCKET_TIMEOUT * 2
+    while time.monotonic() < deadline:
+        status = product.command("STATUS", "status")
+        if status["active"] == 0 and status["state"] == "running":
+            return
+        time.sleep(0.02)
+    raise AssertionError("product listener did not become idle")
+
+
+def wait_for_tls_diagnostic(product: ProductProxy, expected: str) -> dict:
+    deadline = time.monotonic() + fixture.SOCKET_TIMEOUT * 2
+    while time.monotonic() < deadline:
+        status = product.command("STATUS", "status")
+        if status["last_tls_diagnostic"] == expected and status["active"] == 0:
+            return status
+        time.sleep(0.02)
+    raise AssertionError(f"product listener did not report {expected}")
+
+
+class ProductProxyHistoryTests(unittest.TestCase):
+    def test_wrong_host_origin_rejected_before_connect_or_capture(self):
+        with tempfile.TemporaryDirectory(prefix="mapp-product-e2e-") as directory, \
+                fixture.OriginFixture("product-wrong-host-A",
+                                      "inspection_origin_wrong_host") as origin:
+            root = Path(directory)
+            secure_project_directory(root)
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            origin_ca = fixture.inspection_origin_roles()["inspection_origin_valid"]["trust_certificate"]
+            with ProductProxy(root / "project.db", token_file, origin,
+                              root / "installation-ca", root / "public-local-ca.crt",
+                              origin_ca) as product:
+                connection, status = inspection_connect(product.port, origin.port("https"))
+                connection.close()
+                self.assertEqual(status, 502)
+                observed = wait_for_tls_diagnostic(product, "origin_name_mismatch")
+                self.assertEqual(observed["origin_tls_verification_failures"], 1)
+                self.assertEqual(observed["origin_tls_handshake_failures"], 0)
+                self.assertEqual(observed["client_tls_handshake_failures"], 0)
+                self.assertEqual(origin.accepted_connections("https"), 1)
+                self.assertEqual(origin.server_names(), ("localhost",))
+                self.assertEqual(origin.transcript.snapshot(), ())
+                self.assertEqual(product.command("HISTORY", "history")["admitted"], 0)
+                product.command("STOP", "stopped")
+
+    def test_untrusted_client_rejected_before_inner_http_or_capture(self):
+        with tempfile.TemporaryDirectory(prefix="mapp-product-e2e-") as directory, \
+                fixture.OriginFixture("product-untrusted-client-A",
+                                      "inspection_origin_valid") as origin:
+            root = Path(directory)
+            secure_project_directory(root)
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            public_ca = root / "public-local-ca.crt"
+            origin_ca = fixture.inspection_origin_roles()["inspection_origin_valid"]["trust_certificate"]
+            with ProductProxy(root / "project.db", token_file, origin,
+                              root / "installation-ca", public_ca, origin_ca) as product:
+                self.assertTrue(public_ca.is_file())
+                connection, status = inspection_connect(product.port, origin.port("https"))
+                self.assertEqual(status, 200)
+                try:
+                    # This client deliberately loads no roots, including MAPP's
+                    # exported public CA, while retaining strict verification.
+                    untrusted = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                    self.assertEqual(untrusted.verify_mode, ssl.CERT_REQUIRED)
+                    with self.assertRaises(ssl.SSLCertVerificationError):
+                        untrusted.wrap_socket(connection, server_hostname="localhost")
+                finally:
+                    connection.close()
+                observed = wait_for_tls_diagnostic(product, "client_handshake_failed")
+                self.assertEqual(observed["client_tls_handshake_failures"], 1)
+                self.assertEqual(observed["origin_tls_verification_failures"], 0)
+                self.assertEqual(observed["origin_tls_handshake_failures"], 0)
+                self.assertEqual(origin.accepted_connections("https"), 1)
+                self.assertEqual(origin.server_names(), ("localhost",))
+                self.assertEqual(origin.transcript.snapshot(), ())
+                self.assertEqual(product.command("HISTORY", "history")["admitted"], 0)
+                product.command("STOP", "stopped")
+
+    def test_stop_recovers_an_inflight_response_before_freeze(self):
+        with tempfile.TemporaryDirectory(prefix="mapp-product-e2e-") as directory, \
+                fixture.OriginFixture("product-stop-recovery-A") as origin:
+            root = Path(directory)
+            secure_project_directory(root)
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            project = root / "project.db"
+            with ProductProxy(project, token_file, origin) as product:
+                def request_waiting_for_second_chunk():
+                    connection = http.client.HTTPConnection(
+                        fixture.HOST, product.port, timeout=fixture.SOCKET_TIMEOUT * 2)
+                    try:
+                        authority = f"{fixture.HOST}:{origin.port('http')}"
+                        connection.request("GET", f"http://{authority}/events", headers={
+                            "Host": authority,
+                            "Proxy-Authorization": "Bearer " + TOKEN,
+                            "Connection": "close",
+                        })
+                        response = connection.getresponse()
+                        response.read()
+                    except (OSError, http.client.HTTPException):
+                        pass  # STOP closes the unfinished client leg.
+                    finally:
+                        connection.close()
+
+                client = threading.Thread(target=request_waiting_for_second_chunk,
+                                          name="product-inflight-client")
+                client.start()
+                try:
+                    self.assertTrue(origin.first_event_sent.wait(fixture.SOCKET_TIMEOUT))
+                    before = product.command("HISTORY", "history")
+                    self.assertEqual(before["admitted"], 1)
+                    self.assertEqual(before["rows"][0]["outcome"], "in_flight")
+                    stopped = product.command("STOP", "stopped")
+                    self.assertEqual((stopped["state"], stopped["active"]),
+                                     ("stopped", 0))
+                    origin.release_events.set()
+                    client.join(timeout=fixture.SOCKET_TIMEOUT)
+                    self.assertFalse(client.is_alive())
+                    after = product.command("HISTORY", "history")
+                    self.assertEqual(after["admitted"], 1)
+                    self.assertIn(after["rows"][0]["outcome"], ("cancelled", "incomplete"))
+                    revision = product.command("FREEZE", "frozen")["revision"]
+                finally:
+                    origin.release_events.set()
+                    client.join(timeout=fixture.SOCKET_TIMEOUT)
+            reopened = subprocess.run(
+                [MAPP, "proxy", "reopen", "--project", str(project),
+                 "--revision", str(revision)],
+                text=True, capture_output=True, timeout=fixture.SOCKET_TIMEOUT)
+            self.assertEqual(reopened.returncode, 0, reopened.stderr)
+            self.assertEqual(json.loads(reopened.stdout)["rows"], after["rows"])
+
+    def test_project_lease_and_generation_survive_process_restart(self):
+        with tempfile.TemporaryDirectory(prefix="mapp-product-e2e-") as directory, \
+                fixture.OriginFixture("product-restart-A") as origin:
+            root = Path(directory)
+            secure_project_directory(root)
+            project = root / "project.db"
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            args = [MAPP, "proxy", "serve", "--project", str(project),
+                    "--bearer-file", str(token_file),
+                    "--http-origin", str(origin.port("http"))]
+            with ProductProxy(project, token_file, origin) as first:
+                first_generation = first.command("STATUS", "status")["generation"]
+                self.assertEqual(first.command("HISTORY", "history")["rows"], [])
+                competing = subprocess.run(args, input="", text=True, capture_output=True,
+                                           timeout=fixture.SOCKET_TIMEOUT)
+                self.assertNotEqual(competing.returncode, 0)
+                self.assertNotIn(TOKEN, competing.stdout + competing.stderr)
+                aliases = []
+                alternate_parent = root / "alias-parent"
+                try:
+                    alternate_parent.symlink_to(root, target_is_directory=True)
+                    aliases.append(alternate_parent / project.name)
+                except (OSError, NotImplementedError):
+                    pass
+                project_hardlink = root / "project-hardlink.db"
+                try:
+                    os.link(project, project_hardlink)
+                    aliases.append(project_hardlink)
+                except OSError:
+                    pass
+                for alias in aliases:
+                    alias_args = args.copy()
+                    alias_args[4] = str(alias)
+                    attempted = subprocess.run(alias_args, input="", text=True,
+                                               capture_output=True,
+                                               timeout=fixture.SOCKET_TIMEOUT)
+                    self.assertNotEqual(attempted.returncode, 0)
+                if project_hardlink.exists():
+                    project_hardlink.unlink()
+                self.assertEqual(first.command("HISTORY", "history")["rows"], [])
+            with ProductProxy(project, token_file, origin) as second:
+                second_generation = second.command("STATUS", "status")["generation"]
+                self.assertGreater(second_generation, first_generation)
+                result, _, body = fixture.request_via_proxy_once(
+                    origin, "http", second.port, "GET", "/ok",
+                    proxy_headers=(("Proxy-Authorization", "Bearer " + TOKEN),))
+                self.assertEqual((result, body), (200, b"OK"))
+                wait_for_idle(second)
+                rows = second.command("HISTORY", "history")["rows"]
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]["generation"], second_generation)
+                second.command("STOP", "stopped")
+                second.command("FREEZE", "frozen")
+
+    def test_public_ca_export_rejects_private_file_aliases(self):
+        with tempfile.TemporaryDirectory(prefix="mapp-product-e2e-") as directory, \
+                fixture.OriginFixture("product-export-path-A",
+                                      "inspection_origin_valid") as origin:
+            root = Path(directory)
+            secure_project_directory(root)
+            project = root / "project.db"
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            origin_ca = fixture.inspection_origin_roles()["inspection_origin_valid"]["trust_certificate"]
+            common = [MAPP, "proxy", "serve", "--project", str(project),
+                      "--bearer-file", str(token_file),
+                      "--http-origin", str(origin.port("http")),
+                      "--https-origin", str(origin.port("https")),
+                      "--origin-ca", str(origin_ca),
+                      "--ca-store", str(root / "installation-ca")]
+            aliases = [token_file, project]
+            symlink = root / "public-symlink.crt"
+            try:
+                symlink.symlink_to(token_file)
+                aliases.append(symlink)
+            except (OSError, NotImplementedError):
+                pass  # Windows may not permit unprivileged symbolic links.
+            hardlink = root / "public-hardlink.crt"
+            try:
+                os.link(token_file, hardlink)
+                aliases.append(hardlink)
+            except OSError:
+                pass
+            for target in aliases:
+                result = subprocess.run(common + ["--public-ca", str(target)], input="",
+                                        text=True, capture_output=True,
+                                        timeout=fixture.SOCKET_TIMEOUT)
+                self.assertEqual(result.returncode, 2, target)
+                self.assertNotIn(TOKEN, result.stdout + result.stderr)
+                self.assertEqual(token_file.read_text(encoding="ascii"), TOKEN)
+                self.assertFalse(project.exists())
+            if sys.platform == "win32":
+                broad = root / "broad-token.txt"
+                broad.write_text(TOKEN, encoding="ascii")
+                secure_token_file(broad)
+                subprocess.run(["icacls", str(broad), "/grant", "*S-1-1-0:R"],
+                               text=True, capture_output=True, check=True)
+                broad_args = common.copy()
+                broad_args[6] = str(broad)
+                rejected = subprocess.run(broad_args + ["--public-ca", str(root / "safe.crt")],
+                                          input="", text=True, capture_output=True,
+                                          timeout=fixture.SOCKET_TIMEOUT)
+                self.assertEqual(rejected.returncode, 2)
+                self.assertFalse(project.exists())
+
+    def test_chunked_origin_response_refines_unknown_length(self):
+        with tempfile.TemporaryDirectory(prefix="mapp-product-e2e-") as directory, \
+                fixture.OriginFixture("product-chunked-A") as origin:
+            root = Path(directory)
+            secure_project_directory(root)
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            origin.release_events.set()
+            with ProductProxy(root / "project.db", token_file, origin) as product:
+                status, headers, body = fixture.request_via_proxy_once(
+                    origin, "http", product.port, "GET", "/events",
+                    proxy_headers=(("Proxy-Authorization", "Bearer " + TOKEN),))
+                self.assertEqual((status, body), (200, b"data: one\n\ndata: two\n\n"))
+                self.assertIn(("Transfer-Encoding", "chunked"), headers)
+                wait_for_idle(product)
+                row = product.command("HISTORY", "history")["rows"][0]
+                self.assertEqual(row["outcome"], "complete")
+                for revision in ("received_response", "delivered_response"):
+                    measured = row[revision]["body"]
+                    self.assertEqual(measured["observed_bytes"], len(body))
+                    self.assertEqual(measured["known_total"], len(body))
+                    self.assertEqual(measured["retained_bytes"], 0)
+                    self.assertEqual(measured["omitted_ranges"],
+                                     [{"offset": 0, "length": len(body)}])
+                product.command("STOP", "stopped")
+                product.command("FREEZE", "frozen")
+
+    def test_http_only_mode_needs_no_local_ca(self):
+        with tempfile.TemporaryDirectory(prefix="mapp-product-e2e-") as directory, \
+                fixture.OriginFixture("product-http-only-A") as origin:
+            root = Path(directory)
+            secure_project_directory(root)
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            with ProductProxy(root / "project.db", token_file, origin) as product:
+                status = product.command("STATUS", "status")
+                self.assertIsNone(status["https_inspection_origin"])
+                self.assertIs(status["tls_inspection_enabled"], False)
+                result, _, body = fixture.request_via_proxy_once(
+                    origin, "http", product.port, "GET", "/ok?access=" + QUERY_SECRET,
+                    proxy_headers=(("Proxy-Authorization", "Bearer " + TOKEN),))
+                self.assertEqual((result, body), (200, b"OK"))
+                wait_for_idle(product)
+                row = product.command("HISTORY", "history")["rows"][0]
+                self.assertEqual((row["scheme"], row["outcome"]), ("http", "complete"))
+                self.assertIn("?[redacted]", row["original_request"]["target"])
+                self.assertEqual(row["transmitted_request"]["target"], "/ok?[redacted]")
+                self.assertEqual(origin.transcript.snapshot()[0].request_line,
+                                 ("GET /ok?access=" + QUERY_SECRET + " HTTP/1.1\r\n").encode())
+                product.command("STOP", "stopped")
+                product.command("FREEZE", "frozen")
+            self.assertFalse((root / "installation-ca").exists())
+            self.assertNotIn(QUERY_SECRET, "\n".join(product.output))
+            for file in root.glob("project.db*"):
+                self.assertNotIn(QUERY_SECRET.encode("ascii"), file.read_bytes())
+
+    def test_origin_disconnect_preserves_incomplete_pair(self):
+        with tempfile.TemporaryDirectory(prefix="mapp-product-e2e-") as directory, \
+                fixture.OriginFixture("product-disconnect-A", "inspection_origin_valid") as origin:
+            root = Path(directory)
+            secure_project_directory(root)
+            project = root / "project.db"
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            origin_ca = fixture.inspection_origin_roles()["inspection_origin_valid"]["trust_certificate"]
+            with ProductProxy(project, token_file, origin, root / "installation-ca",
+                              root / "public-local-ca.crt", origin_ca) as product:
+                connection = http.client.HTTPConnection(fixture.HOST, product.port,
+                                                        timeout=fixture.SOCKET_TIMEOUT)
+                target = f"http://{fixture.HOST}:{origin.port('http')}/disconnect"
+                try:
+                    connection.request("GET", target, headers={
+                        "Host": f"{fixture.HOST}:{origin.port('http')}",
+                        "Proxy-Authorization": "Bearer " + TOKEN,
+                        "Connection": "close",
+                    })
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 502)
+                    self.assertLessEqual(len(response.read()), 128)
+                    response.close()
+                finally:
+                    connection.close()
+                wait_for_idle(product)
+                live = product.command("HISTORY", "history")
+                self.assertEqual((live["admitted"], live["retained"], live["visible"]),
+                                 (1, 1, 1))
+                row = live["rows"][0]
+                self.assertEqual(row["transmitted_request"]["method"], "GET")
+                self.assertEqual(row["received_response"]["status"], 200)
+                self.assertEqual(row["received_response"]["body"], {
+                    "availability": "incomplete_transfer",
+                    "observed_bytes": 4,
+                    "retained_bytes": 0,
+                    "known_total": 12,
+                    "omitted_ranges": [{"offset": 0, "length": 12}],
+                })
+                self.assertEqual(row["delivered_response"]["status"], 502)
+                self.assertEqual(row["outcome"], "incomplete")
+                self.assertEqual(origin.transcript.snapshot()[0].request_line,
+                                 b"GET /disconnect HTTP/1.1\r\n")
+                product.command("STOP", "stopped")
+                revision = product.command("FREEZE", "frozen")["revision"]
+            reopened = subprocess.run(
+                [MAPP, "proxy", "reopen", "--project", str(project),
+                 "--revision", str(revision)],
+                text=True, capture_output=True, timeout=fixture.SOCKET_TIMEOUT)
+            self.assertEqual(reopened.returncode, 0, reopened.stderr)
+            self.assertEqual(json.loads(reopened.stdout)["rows"], live["rows"])
+
+    def test_seven_paired_exchanges_filter_freeze_and_reopen(self):
+        with tempfile.TemporaryDirectory(prefix="mapp-product-e2e-") as directory, \
+                fixture.OriginFixture("product-history-A", "inspection_origin_valid") as origin:
+            root = Path(directory)
+            secure_project_directory(root)
+            project = root / "project.db"
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN + "\n", encoding="ascii")
+            secure_token_file(token_file)
+            ca_store = root / "installation-ca"
+            public_ca = root / "public-local-ca.crt"
+            origin_ca = fixture.inspection_origin_roles()["inspection_origin_valid"]["trust_certificate"]
+
+            # A bearer value on argv cannot replace the explicit private file.
+            invalid = subprocess.run(
+                [MAPP, "proxy", "serve", "--project", str(project),
+                 "--token", TOKEN, "--http-origin", str(origin.port("http"))],
+                text=True, capture_output=True, timeout=fixture.SOCKET_TIMEOUT)
+            self.assertEqual(invalid.returncode, 2)
+            self.assertNotIn(TOKEN, invalid.stdout + invalid.stderr)
+            if sys.platform.startswith("linux"):
+                token_file.chmod(0o644)
+                insecure = subprocess.run(
+                    [MAPP, "proxy", "serve", "--project", str(project),
+                     "--bearer-file", str(token_file), "--http-origin",
+                     str(origin.port("http"))],
+                    text=True, capture_output=True, timeout=fixture.SOCKET_TIMEOUT)
+                self.assertEqual(insecure.returncode, 2)
+                self.assertFalse(project.exists())
+                token_file.chmod(0o600)
+
+            with ProductProxy(project, token_file, origin, ca_store, public_ca,
+                              origin_ca) as product:
+                self.assertTrue(project.is_file())
+                self.assertNotIn("PRIVATE KEY", public_ca.read_text(encoding="ascii"))
+                status = product.command("STATUS", "status")
+                self.assertEqual(status["bind"], "127.0.0.1")
+                self.assertEqual(status["http_origin"],
+                                 f"127.0.0.1:{origin.port('http')}")
+                self.assertEqual((status["connection_limit"], status["idle_timeout_ms"]),
+                                 (16, 5000))
+                self.assertEqual(status["https_inspection_origin"],
+                                 f"127.0.0.1:{origin.port('https')}")
+                self.assertIs(status["tls_inspection_enabled"], True)
+                if sys.platform.startswith("linux"):
+                    self.assertEqual(project.stat().st_mode & 0o077, 0)
+                    self.assertEqual(ca_store.stat().st_mode & 0o077, 0)
+
+                # Denied requests do not dial an origin or enter live history.
+                with socket.create_connection((fixture.HOST, product.port),
+                                              timeout=fixture.SOCKET_TIMEOUT) as denied:
+                    denied.settimeout(fixture.SOCKET_TIMEOUT)
+                    denied.sendall((f"GET http://{fixture.HOST}:{origin.port('http')}/ok "
+                                    f"HTTP/1.1\r\nHost: {fixture.HOST}:{origin.port('http')}\r\n"
+                                    "Connection: close\r\n\r\n").encode("ascii"))
+                    with denied.makefile("rb") as stream:
+                        self.assertIn(b" 407 ", stream.readline(4096))
+                self.assertEqual(origin.accepted_connections("http"), 0)
+                self.assertEqual(origin.accepted_connections("https"), 0)
+                self.assertEqual(product.command("HISTORY", "history")["admitted"], 0)
+
+                expected = []
+                for method, path, body, status, result in (
+                    ("GET", "/ok", b"", 200, b"OK"),
+                    ("GET", "/binary", b"", 200, b"\x00\xffOK"),
+                    ("POST", "/upload", HTTP_BODY, 201, b"UPLOADED"),
+                ):
+                    extra = (("Authorization", "Bearer " + APP_SECRET),
+                             ("Cookie", "session=" + APP_SECRET)) if body else ()
+                    received_status, _, received_body = fixture.request_via_proxy_once(
+                        origin, "http", product.port, method, path,
+                        headers=extra, body=body,
+                        proxy_headers=(("Proxy-Authorization", "Bearer " + TOKEN),))
+                    self.assertEqual((received_status, received_body), (status, result))
+                    expected.append(("http", method, path, status, body))
+
+                for method, path, body, status, result in (
+                    ("GET", "/ok", b"", 200, b"OK"),
+                    ("POST", "/upload", HTTPS_BODY, 201, b"UPLOADED"),
+                    ("GET", "/binary", b"", 200, b"\x00\xffOK"),
+                ):
+                    self.assertEqual(inspected_request(product.port, origin.port("https"),
+                                                       public_ca, method, path, body),
+                                     (status, result))
+                    expected.append(("https", method, path, status, body))
+                wait_for_idle(product)
+                capture_status = product.command("STATUS", "status")
+                self.assertEqual((capture_status["capture_failures"],
+                                  capture_status["capture_admission_failures"]), (0, 0))
+                running = product.command("HISTORY", "history")
+                self.assertEqual((running["admitted"], running["retained"],
+                                  running["visible"], running["hidden"], running["evicted"]),
+                                 (6, 6, 6, 0, 0))
+                self.assertEqual({row["scheme"] for row in running["rows"]},
+                                 {"http", "https"})
+
+                self.assertEqual(product.command("FREEZE", "error")["reason"],
+                                 "stop-before-freeze")
+                stopped = product.command("STOP", "stopped")
+                self.assertEqual((stopped["state"], stopped["port"], stopped["active"]),
+                                 ("stopped", 0, 0))
+                fixture.assert_ports_released((product.port,))
+                restarted = product.command("START", "ready")
+                self.assertEqual((restarted["port"], restarted["generation"]),
+                                 (product.port, 2))
+
+                status, headers, response_body = fixture.request_via_proxy_once(
+                    origin, "http", product.port, "GET", "/repeat",
+                    proxy_headers=(("Proxy-Authorization", "Bearer " + TOKEN),))
+                self.assertEqual((status, response_body), (200, b"REPEATED"))
+                self.assertEqual([value for name, value in headers if name.lower() == "x-repeat"],
+                                 ["first", "second"])
+                expected.append(("http", "GET", "/repeat", 200, b""))
+                wait_for_idle(product)
+                capture_status = product.command("STATUS", "status")
+                self.assertEqual((capture_status["capture_failures"],
+                                  capture_status["capture_admission_failures"]), (0, 0))
+                history = product.command("HISTORY", "history")
+                self.assertEqual((history["admitted"], history["retained"],
+                                  history["visible"], history["hidden"], history["evicted"]),
+                                 (7, 7, 7, 0, 0))
+                self.assertEqual([row["id"] for row in history["rows"]],
+                                 sorted({row["id"] for row in history["rows"]}))
+                self.assertEqual([row["generation"] for row in history["rows"]],
+                                 [1] * 6 + [2])
+                for row, (scheme, method, path, status, body) in zip(history["rows"], expected):
+                    self.assertEqual(row["scheme"], scheme)
+                    self.assertEqual(row["protocol"], "HTTP/1.1")
+                    self.assertEqual(row["source"], "proxy")
+                    self.assertEqual(row["destination"],
+                                     f"127.0.0.1:{origin.port(scheme)}")
+                    self.assertGreater(row["connection_id"], 0)
+                    self.assertGreater(row["started_ms"], 0)
+                    self.assertIsNotNone(row["duration_ms"])
+                    self.assertGreaterEqual(row["duration_ms"], 0)
+                    self.assertEqual(row["outcome"], "complete")
+                    self.assertEqual(row["original_request"]["method"], method)
+                    self.assertEqual(row["transmitted_request"]["method"], method)
+                    self.assertEqual(row["transmitted_request"]["target"], path)
+                    self.assertIn(path, row["original_request"]["target"])
+                    self.assertEqual(row["received_response"]["status"], status)
+                    self.assertEqual(row["delivered_response"]["status"], status)
+                    self.assertEqual(row["transmitted_request"]["body"]["observed_bytes"],
+                                     len(body))
+                    self.assertEqual(row["transmitted_request"]["body"]["retained_bytes"], 0)
+                    if body:
+                        self.assertEqual(row["transmitted_request"]["body"]["availability"],
+                                         "omitted_by_policy")
+                        self.assertEqual(row["transmitted_request"]["body"]["known_total"],
+                                         len(body))
+                        self.assertEqual(row["transmitted_request"]["body"]["omitted_ranges"],
+                                         [{"offset": 0, "length": len(body)}])
+
+                received = origin.transcript.snapshot()
+                self.assertEqual(len(received), 7)
+                self.assertEqual(origin.server_names(), ("localhost",) * 3)
+                for row, (scheme, method, path, _, body) in zip(received, expected):
+                    self.assertEqual(row.transport, scheme)
+                    self.assertEqual(row.request_line,
+                                     f"{method} {path} HTTP/1.1\r\n".encode("ascii"))
+                    self.assertEqual(row.body, body)
+                    self.assertFalse(any(name.lower() == "proxy-authorization"
+                                         for name, _ in row.headers))
+                self.assertIn(("Authorization", "Bearer " + APP_SECRET), received[2].headers)
+                for row in history["rows"]:
+                    for field in (row["original_request"], row["transmitted_request"],
+                                  row["received_response"], row["delivered_response"]):
+                        self.assertIsInstance(field["headers"], list)
+                        self.assertFalse(any(header["name"].lower() == "proxy-authorization"
+                                             for header in field["headers"]))
+                repeated = history["rows"][6]
+                for response_field in ("received_response", "delivered_response"):
+                    repeated_values = [header["value"]
+                                       for header in repeated[response_field]["headers"]
+                                       if header["name"].lower() == "x-repeat"]
+                    self.assertEqual(repeated_values, ["first", "second"])
+
+                filtered = product.command("FILTER /binary", "filter")
+                self.assertEqual((filtered["retained"], filtered["visible"], filtered["hidden"]),
+                                 (7, 2, 5))
+                self.assertEqual([row["transmitted_request"]["target"]
+                                  for row in filtered["rows"]], ["/binary", "/binary"])
+                cleared = product.command("CLEAR", "clear")
+                self.assertEqual((cleared["retained"], cleared["visible"], cleared["hidden"]),
+                                 (7, 7, 0))
+                self.assertEqual(cleared["rows"], history["rows"])
+                stopped = product.command("STOP", "stopped")
+                self.assertEqual((stopped["state"], stopped["active"]), ("stopped", 0))
+                fixture.assert_ports_released((product.port,))
+                final_history = product.command("HISTORY", "history")
+                self.assertEqual(final_history["rows"], history["rows"])
+                revision = product.command("FREEZE", "frozen")["revision"]
+                self.assertGreater(revision, 0)
+
+            reopened = subprocess.run(
+                [MAPP, "proxy", "reopen", "--project", str(project),
+                 "--revision", str(revision)],
+                text=True, capture_output=True, timeout=fixture.SOCKET_TIMEOUT)
+            self.assertEqual(reopened.returncode, 0, reopened.stderr)
+            offline = json.loads(reopened.stdout)
+            self.assertEqual(offline["event"], "reopened")
+            self.assertEqual((offline["admitted"], offline["retained"],
+                              offline["visible"], offline["hidden"], offline["evicted"]),
+                             (7, 7, 7, 0, 0))
+            self.assertEqual(offline["rows"], final_history["rows"])
+            all_output = "\n".join(product.output) + product.stderr + reopened.stdout + reopened.stderr
+            self.assertNotIn(TOKEN, all_output)
+            self.assertNotIn("Proxy-Authorization", all_output)
+            self.assertNotIn(APP_SECRET, all_output)
+            self.assertNotIn("PRIVATE KEY", all_output)
+            for file in root.glob("project.db*"):
+                data = file.read_bytes()
+                self.assertNotIn(TOKEN.encode("ascii"), data)
+                self.assertNotIn(APP_SECRET.encode("ascii"), data)
+                self.assertNotIn(b"fixture-private-payload", data)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        raise SystemExit("usage: proxy-product-e2e.py <mapp executable>")
+    MAPP = sys.argv.pop()
+    unittest.main()

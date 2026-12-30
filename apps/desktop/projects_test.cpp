@@ -300,13 +300,13 @@ void ProjectTest::migration() {
     QVERIFY(a.openProject(path));
     QCOMPARE(model(a).snapshot().evicted, 0u);
     QCOMPARE(model(a).snapshot().skipped.size(), 1u);
-    QCOMPARE(contents(path).at(63), char(2));
+    QCOMPARE(contents(path).at(63), char(3));
     QVERIFY(!b.openProject(copy));
     QVERIFY(b.statusBar()->currentMessage().contains("already open"));
     QCOMPARE(contents(copy), valid);
     a.closeProject();
     QVERIFY(b.openProject(copy));
-    QCOMPARE(contents(copy).at(63), char(2));
+    QCOMPARE(contents(copy).at(63), char(3));
     b.closeProject();
     change("DELETE FROM revision; DROP TABLE entry;");
     invalid = contents(path);

@@ -1,6 +1,7 @@
 #include "explain.hpp"
 #include "input.hpp"
 #include "json.hpp"
+#include "proxy.hpp"
 #include "mapp/lines.hpp"
 
 #include <iostream>
@@ -15,6 +16,7 @@ using namespace std::string_view_literals;
 constexpr auto usage =
     "Usage: mapp compare LEFT RIGHT [--profile lines-v1] [--format text|json] [--explain]\n"
     "       mapp profile describe lines-v1\n"
+    "       mapp proxy ... (run 'mapp proxy' for proxy commands)\n"
     "JSON includes both input texts. Use --explain with text output only.\n";
 
 int diagnostic(Outcome outcome, bool json, std::string_view side = {},
@@ -140,6 +142,8 @@ int run(int argc, char** argv, bool json) {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc >= 2 && std::string_view(argv[1]) == "proxy")
+        return mapp::cli::proxy_main(argc, argv);
     bool json = false;
     for (int i = 2; i + 1 < argc; ++i) {
         if (std::string_view(argv[i]) == "--format" && std::string_view(argv[i + 1]) == "json") {

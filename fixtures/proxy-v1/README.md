@@ -72,8 +72,9 @@ interception, a loopback authentication token, remote outer mTLS, HTTPS
 inspection, history events, or storage admission. The separate `proxy_e2e_http`
 test exercises MAPP's HTTP forwarding, loopback bearer gate, opaque CONNECT
 passthrough, and verified HTTPS inspection through the product listener.
-The remaining outcomes need product tests. In particular,
-the [MAP-175 synthetic trace](../../docs/proxy-architecture.md#synthetic-trace-for-map-176)
-requires a future `mapp_proxy` integration test to assert its event order,
-drop/disconnect behavior, project history, and negative authorization cases.
-Fixture-only responses are not evidence that MAPP forwarded an exchange.
+The [`proxy_product_e2e` product test](../../docs/proxy-product-demo.md)
+launches the actual `mapp proxy` command and verifies paired HTTP/HTTPS live
+history, negative authorization, cancellation, and offline project reopen
+against the owned origin transcript. Editing, replay, HTTP/2, and WebSocket
+workflow tests remain later tasks. Fixture-only responses are not evidence
+that MAPP forwarded an exchange.

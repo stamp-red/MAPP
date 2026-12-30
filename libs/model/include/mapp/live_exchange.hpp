@@ -1,0 +1,113 @@
+#pragma once
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace mapp {
+
+// Values visible in live history are policy projections. The network path
+// supplies original messages; the capture writer removes proxy credentials
+// and redacts application secrets before any journal or snapshot write.
+struct LiveHeader {
+    std::string name;
+    std::string value;
+    bool operator==(const LiveHeader&) const = default;
+};
+
+enum class LiveBodyAvailability {
+    none,
+    omitted_by_policy,
+    truncated_by_limit,
+    unavailable_passthrough,
+    incomplete_transfer,
+};
+
+struct LiveOmittedRange {
+    std::uint64_t offset = 0;
+    std::uint64_t length = 0;
+    bool operator==(const LiveOmittedRange&) const = default;
+};
+
+struct LiveBody {
+    LiveBodyAvailability availability = LiveBodyAvailability::none;
+    std::uint64_t observed_bytes = 0;
+    std::uint64_t retained_bytes = 0;
+    std::optional<std::uint64_t> known_total;
+    std::vector<LiveOmittedRange> omitted_ranges;
+    bool operator==(const LiveBody&) const = default;
+};
+
+struct LiveRequest {
+    std::string method;
+    std::string target;
+    std::vector<LiveHeader> headers;
+    LiveBody body;
+    bool operator==(const LiveRequest&) const = default;
+};
+
+struct LiveResponse {
+    int status = 0;
+    std::vector<LiveHeader> headers;
+    LiveBody body;
+    bool operator==(const LiveResponse&) const = default;
+};
+
+enum class LiveOutcome { in_flight, complete, dropped, cancelled, incomplete, failed };
+enum class LiveScheme { http, https };
+
+struct LiveExchangeStart {
+    std::string project_id;
+    std::uint64_t generation = 0;
+    std::uint64_t connection_id = 0;
+    std::string source_label = "proxy";
+    std::string protocol = "HTTP/1.1";
+    LiveScheme scheme = LiveScheme::http;
+    std::string destination;
+    std::chrono::sys_time<std::chrono::milliseconds> started_at{};
+    LiveRequest original_request;
+    bool operator==(const LiveExchangeStart&) const = default;
+};
+
+struct LiveExchange {
+    std::uint64_t id = 0; // Stable inside one project across restart and freeze.
+    LiveExchangeStart start;
+    std::optional<LiveRequest> transmitted_request;
+    std::optional<LiveResponse> received_response;
+    std::optional<LiveResponse> delivered_response;
+    LiveOutcome outcome = LiveOutcome::in_flight;
+    std::optional<double> duration_ms; // Unknown is distinct from zero.
+    bool operator==(const LiveExchange&) const = default;
+};
+
+struct LiveSnapshot {
+    std::vector<LiveExchange> rows;
+    std::size_t evicted = 0;
+    bool operator==(const LiveSnapshot&) const = default;
+};
+
+struct LiveRevision {
+    std::string project;
+    std::int64_t number = 0;
+    bool operator==(const LiveRevision&) const = default;
+};
+
+// start() acknowledges only after the project journal has committed the
+// admitted request. A failure throws and the caller must not dial the origin.
+// Later failures cannot retroactively cancel bytes already forwarded; the
+// caller must expose an incomplete/gap outcome instead of inventing success.
+class LiveCapture {
+  public:
+    virtual ~LiveCapture() = default;
+    virtual std::uint64_t start(LiveExchangeStart request) = 0;
+    virtual void request_transmitted(std::uint64_t id, LiveRequest request) = 0;
+    virtual void response_received(std::uint64_t id, LiveResponse response) = 0;
+    virtual void response_delivered(std::uint64_t id, LiveResponse response) = 0;
+    virtual void finish(std::uint64_t id, LiveOutcome outcome,
+                        std::optional<double> duration_ms) = 0;
+};
+
+} // namespace mapp

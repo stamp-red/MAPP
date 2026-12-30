@@ -1,0 +1,130 @@
+#include "mapp/live_history.hpp"
+
+#include "mapp/project.hpp"
+
+#include <algorithm>
+#include <type_traits>
+#include <utility>
+
+namespace mapp {
+
+LiveHistory::LiveHistory(Project& project, std::uint64_t generation, std::size_t capacity)
+    : project_(project), generation_(generation), capacity_(capacity),
+      retained_(project.live_journal()) {
+    if (generation_ == 0 || capacity_ == 0 || capacity_ > 10'000 ||
+        retained_.rows.size() > capacity_)
+        throw ProjectError{};
+    static_assert(std::is_nothrow_move_constructible_v<LiveExchange> &&
+                  std::is_nothrow_move_assignable_v<LiveExchange>);
+    // Admission commits to SQLite before this in-memory view is updated. Make
+    // that update allocation-free so a successful admission cannot be orphaned
+    // by a later full-journal reload or vector growth failure.
+    retained_.rows.reserve(capacity_);
+    // A new capture owner has no live callbacks from an earlier generation.
+    // Recover a crashed or stopped writer's unfinished rows explicitly.
+    for (auto& row : retained_.rows) {
+        if (row.outcome == LiveOutcome::in_flight) {
+            row.outcome = LiveOutcome::incomplete;
+            row = project_.update_live(row);
+        }
+    }
+}
+
+LiveExchange& LiveHistory::find_open(std::uint64_t id) {
+    const auto row = std::find_if(retained_.rows.begin(), retained_.rows.end(),
+                                  [id](const LiveExchange& item) { return item.id == id; });
+    if (row == retained_.rows.end() || row->outcome != LiveOutcome::in_flight)
+        throw ProjectError{};
+    return *row;
+}
+
+std::uint64_t LiveHistory::start(LiveExchangeStart request) {
+    std::lock_guard guard{mutex_};
+    if (request.project_id != project_.id() || request.generation != generation_)
+        throw ProjectError{};
+    auto admitted = project_.begin_live(std::move(request), capacity_);
+    for (const auto evicted_id : admitted.evicted_ids) {
+        const auto prior = std::find_if(retained_.rows.begin(), retained_.rows.end(),
+                                        [evicted_id](const LiveExchange& row) {
+                                            return row.id == evicted_id;
+                                        });
+        if (prior != retained_.rows.end())
+            retained_.rows.erase(prior);
+    }
+    retained_.evicted = admitted.evicted_total;
+    const auto id = admitted.row.id;
+    retained_.rows.push_back(std::move(admitted.row));
+    return id;
+}
+
+void LiveHistory::request_transmitted(std::uint64_t id, LiveRequest request) {
+    std::lock_guard guard{mutex_};
+    auto& row = find_open(id);
+    auto proposed = row;
+    proposed.transmitted_request = std::move(request);
+    row = project_.update_live(proposed);
+}
+
+void LiveHistory::response_received(std::uint64_t id, LiveResponse response) {
+    std::lock_guard guard{mutex_};
+    auto& row = find_open(id);
+    auto proposed = row;
+    proposed.received_response = std::move(response);
+    row = project_.update_live(proposed);
+}
+
+void LiveHistory::response_delivered(std::uint64_t id, LiveResponse response) {
+    std::lock_guard guard{mutex_};
+    auto& row = find_open(id);
+    auto proposed = row;
+    proposed.delivered_response = std::move(response);
+    row = project_.update_live(proposed);
+}
+
+void LiveHistory::finish(std::uint64_t id, LiveOutcome outcome,
+                         std::optional<double> duration_ms) {
+    std::lock_guard guard{mutex_};
+    if (outcome == LiveOutcome::in_flight)
+        throw ProjectError{};
+    auto& row = find_open(id);
+    auto proposed = row;
+    proposed.outcome = outcome;
+    proposed.duration_ms = duration_ms;
+    row = project_.update_live(proposed);
+}
+
+LiveSnapshot LiveHistory::snapshot(const Filter& filter) const {
+    std::lock_guard guard{mutex_};
+    if (!filter)
+        return retained_;
+    LiveSnapshot selected;
+    selected.evicted = retained_.evicted;
+    for (const auto& row : retained_.rows) {
+        if (filter(row))
+            selected.rows.push_back(row);
+    }
+    return selected;
+}
+
+void LiveHistory::recover_inflight() {
+    std::lock_guard guard{mutex_};
+    for (auto& row : retained_.rows) {
+        if (row.outcome == LiveOutcome::in_flight) {
+            auto proposed = row;
+            proposed.outcome = LiveOutcome::incomplete;
+            row = project_.update_live(proposed);
+        }
+    }
+}
+
+LiveRevision LiveHistory::freeze() {
+    std::lock_guard guard{mutex_};
+    if (std::any_of(retained_.rows.begin(), retained_.rows.end(),
+                    [](const LiveExchange& row) {
+                        return row.outcome == LiveOutcome::in_flight;
+                    }))
+        throw ProjectError{};
+    return project_.save_live(retained_);
+}
+
+} // namespace mapp

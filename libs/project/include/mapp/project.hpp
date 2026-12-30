@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mapp/har.hpp"
+#include "mapp/live_exchange.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -10,6 +11,7 @@
 #include <stdexcept>
 #include <stop_token>
 #include <string>
+#include <vector>
 
 namespace mapp {
 struct Revision {
@@ -23,6 +25,12 @@ struct ProjectError : std::runtime_error {
 };
 
 struct ProjectInUse : ProjectError {};
+
+struct LiveAdmission {
+    LiveExchange row;
+    std::vector<std::uint64_t> evicted_ids;
+    std::size_t evicted_total = 0;
+};
 
 // One local SQLite file per project. Use a connection from one thread at a time.
 class Project {
@@ -38,6 +46,20 @@ class Project {
     [[nodiscard]] std::optional<Revision> save(const har::Snapshot& snapshot,
                                                std::stop_token stop = {});
     [[nodiscard]] har::Snapshot load(const Revision& revision) const;
+
+    // Live proxy journal and frozen pair revisions use distinct tables from
+    // imported HAR revisions. The journal admits before origin forwarding,
+    // is bounded on disk, and assigns monotonic project-scoped IDs.
+    [[nodiscard]] LiveAdmission begin_live(LiveExchangeStart request,
+                                            std::size_t capacity);
+    // Allocate a project-wide generation even when the prior listener had no
+    // requests or all earlier journal rows were evicted.
+    [[nodiscard]] std::uint64_t reserve_live_generation();
+    [[nodiscard]] LiveExchange update_live(const LiveExchange& exchange);
+    [[nodiscard]] LiveSnapshot live_journal() const;
+    [[nodiscard]] LiveRevision save_live(const LiveSnapshot& snapshot);
+    [[nodiscard]] std::optional<LiveRevision> latest_live() const;
+    [[nodiscard]] LiveSnapshot load_live(const LiveRevision& revision) const;
 
   private:
     struct Storage;
