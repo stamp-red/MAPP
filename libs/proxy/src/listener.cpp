@@ -1717,7 +1717,7 @@ StartResult Listener::start(const ListenerConfig& config) {
         return failed(occupied ? StartError::port_in_use : StartError::bind_failed);
     }
     const auto backlog = static_cast<int>(
-        std::min(config.connection_limit,
+        (std::min)(config.connection_limit,
                  static_cast<std::size_t>(asio::socket_base::max_listen_connections)));
     run->acceptor.listen(backlog, error);
     if (error)
