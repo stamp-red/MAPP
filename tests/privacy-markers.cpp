@@ -345,12 +345,12 @@ void check_control(const OwnedDirectory& dir) {
         require(output.good(), "control contamination could not be written");
     }
     const auto contaminated = inspect(read_file(contaminated_file), {}, {});
-    const bool detected = contaminated.missing.empty() &&
+    const bool detected = !contaminated.clean() && contaminated.missing.empty() &&
                           contaminated.forbidden == Markers{Id::contamination} &&
                           contaminated.found == Markers{Id::contamination};
     record("control-contaminated", "report", {}, {}, contaminated,
            detected ? "detected" : "missed");
-    require(detected, "detector missed exact control marker or artifact class");
+    require(detected, "contaminated report was not rejected with the exact control marker");
     std::size_t count = 0;
     for (const auto& entry : fs::directory_iterator(dir.control)) {
         require(entry.is_regular_file() && entry.path() == contaminated_file,

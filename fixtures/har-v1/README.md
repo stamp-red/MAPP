@@ -30,7 +30,7 @@ With unit charges and capacity 75, the first 15 admitted rows leave the queue. O
 | `approved-b` | B HAR contents | B's logical rows, SQLite file and any B sidecars only |
 | `contamination` | Deliberately contaminated report copy | None in genuine outputs |
 
-These expected locations are fixed independently of importer output. The test checks both reopen orders and requires each approved body to survive. It scans every produced project artifact after closing SQLite, including any remaining sidecars. The same scanner must identify the contaminated copy's marker ID and report class.
+These expected locations are fixed independently of importer output. The test checks both reopen orders and requires each approved body to survive. It scans every produced project artifact after closing SQLite, including any remaining sidecars. The same detector must accept the original report and reject its contaminated copy with exactly the `contamination` marker. The fixture supplies the report label.
 
 Run `ctest --preset core-debug -R '^privacy_markers$' --no-tests=error --output-on-failure` after building. The current headless import path produces SQLite project files and `describe_import` diagnostics; its import and project libraries emit no stdout or stderr log. It produces no preview, export or recovery bundle, so this test makes no claim about those formats. Approved text is stored in clear text, and an exact marker search does not prove erasure of earlier bytes or detect transformed values.
 
