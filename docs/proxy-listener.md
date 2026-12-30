@@ -1,14 +1,14 @@
 # Proxy listener lifecycle (MAP-177)
 
-**Status: in progress.** The roadmap item remains unchecked. This local branch
-contains a headless C++ listener lifecycle, with platform acceptance still in
-progress. It does not implement HTTP forwarding or the Linux service package.
+**Status — listener lifecycle implemented.** The headless C++ API covers the
+MAP-177 listener milestone. HTTP forwarding and the Linux service package
+remain separate tasks.
 
 | Platform | Listener lifecycle evidence | Status |
 | --- | --- | --- |
 | Linux x64 | Local `check-core` and Clang `check-sanitizers` passed 26/26 CTests; PR #257 GCC core and Clang sanitizer checks passed. Tests include IPv4/IPv6 loopback, counts, ownership, limits, shutdown and restart. | Verified for this listener milestone. |
 | Windows x64 | PR #257 native MSVC 19.52 build passed 26/26 CTests, including `proxy_listener`; the checked CI head was `b2e0ae4`. | Verified for this listener milestone. |
-| macOS arm64 | Pingplus owns platform work. No listener acceptance evidence is claimed here. | Not done. |
+| macOS arm64 | Local AppleClang 21 build on macOS 27.3.1 passed 26/26 CTests. The listener test includes emergency cancellation during a held-client graceful drain and restart. | Verified locally for this listener milestone. |
 
 `mapp::proxy::Listener` accepts an explicit numeric IPv4 or IPv6 loopback
 address in canonical spelling, requested port in its separate field,
@@ -24,7 +24,10 @@ The connection limit caps admitted sessions and the requested TCP listen backlog
 the operating system may apply a lower effective backlog.
 `stop()` waits for active clients within a bounded grace period, then closes the
 remainder; `emergency_stop()`
-requests closure without a grace period. A restart uses the caller's project
+wakes an ongoing graceful drain and requests closure without a grace period.
+The held-client regression checks that an emergency command interrupts a
+30-second grace period within two seconds, then checks a fresh generation can
+drain normally. A restart uses the caller's project
 generation and a newly bound listener.
 
 This milestone owns sockets and closes client data without interpreting or

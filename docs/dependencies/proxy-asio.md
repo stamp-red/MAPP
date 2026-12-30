@@ -1,7 +1,6 @@
 # Proxy listener dependency: Boost.Asio 1.93 headers
 
-**Status:** MAP-177 candidate in a local scratch branch. This record does not
-approve a shipped package. MAP-038 still owns the installed-artifact inventory
+**Status — used by the MAP-177 listener.** MAP-038 still owns the installed-artifact inventory
 and distribution review.
 
 `mapp_proxy` consumes this dependency privately through the
@@ -47,8 +46,11 @@ has no `/usr/include/boost/asio.hpp`; the probe used the 12 vendored include
 directories. All 12 archive SHA-256 values matched the manifest, and archive
 entries stayed under their expected module root without links or parent-path
 components. The integrated MAP-177 Linux headless build and Clang sanitizer
-workflow each passed 26 CTests locally. Windows MSVC remains unverified for this branch. macOS listener
-acceptance is not done and belongs to Pingplus.
+workflow each passed 26 CTests locally. PR #257 also passed the native Windows
+MSVC checks. The local macOS 27.3.1 arm64 build with AppleClang 21 passed all
+26 CTests, including listener lifecycle and emergency cancellation. Refer to
+[PR #257](https://github.com/stamp-red/MAPP/pull/257) for final commit-specific
+platform results.
 
 Vendoring only Asio while defining `BOOST_ASIO_STANDALONE` did not compile:
 Asio 1.93 still includes `boost/system/error_code.hpp` in this path. The 12
