@@ -12,7 +12,7 @@ The proxy is the main entry point for capturing and inspecting live application 
 
 The first CLI uses C++20, CMake and CTest. Qt 6 Widgets is a candidate for the desktop application. The [reference toolchain](docs/toolchain.md) records the current versions. Effort estimates and performance budgets remain open for review. A milestone closes when its demonstration works on a clean machine and the evidence is available for review.
 
-[Agent workflow](#working-on-github) · [Vision](#what-better-means) · [First demo](#the-first-five-minutes) · [Releases](#release-plan) · [Proxy](#live-intercepting-proxy) · [Desktop coverage](#desktop-workflow-coverage) · [Research](#six-stamp-contracts) · [Design](#desktop-experience) · [Architecture](#architecture) · [Benchmarks](#how-we-measure-progress) · [Open source](#open-source-project) · [Backlog](#first-implementation-backlog) · [Decisions](#decisions-and-risks)
+[Agent workflow](#working-on-github) · [Vision](#what-better-means) · [First demo](#the-first-five-minutes) · [Releases](#release-plan) · [Proxy](#live-intercepting-proxy) · [Intruder](#intruder) · [Desktop coverage](#desktop-workflow-coverage) · [Research](#six-stamp-contracts) · [Design](#desktop-experience) · [Architecture](#architecture) · [Benchmarks](#how-we-measure-progress) · [Open source](#open-source-project) · [Backlog](#first-implementation-backlog) · [Decisions](#decisions-and-risks)
 
 ## What better means
 
@@ -81,14 +81,14 @@ The CLI delivers steps 2 and 3 first using two plain text files. The full exerci
 | [M0 · Foundation](https://github.com/stamp-red/MAPP/issues/101) · 14 tasks | A public contract and a buildable repository | Maintainer decisions | Review the specification, task graph and coverage register. |
 | [M1 · 0.1](https://github.com/stamp-red/MAPP/issues/102) · 11 tasks | Compare two local files and explain ambiguity | M0 | Reproduce the example with native core tests on three platforms. |
 | [M2 · 0.2](https://github.com/stamp-red/MAPP/issues/103) · 30 tasks | Capture live HTTP/HTTPS traffic and import saved archives | M1 | Relay fixture traffic, record complete history and reopen the saved capture. |
-| [M3 · 0.3](https://github.com/stamp-red/MAPP/issues/104) · 60 tasks | Intercept, edit and replay traffic in the desktop workspace | M2 | Forward or drop queued messages, inspect HTTP/2 and WebSockets, and compare responses. |
-| [M4 · 0.4](https://github.com/stamp-red/MAPP/issues/105) · 23 tasks | Exchange a reviewed, reproducible evidence bundle | M3 | Verify a reviewed bundle offline on a clean installation. |
+| [M3 · 0.3](https://github.com/stamp-red/MAPP/issues/104) · 64 tasks | Intercept, edit, replay and vary requests in the desktop workspace | M2 | Forward or drop queued messages, inspect HTTP/2 and WebSockets, run Intruder fixtures and compare responses. |
+| [M4 · 0.4](https://github.com/stamp-red/MAPP/issues/105) · 24 tasks | Exchange a reviewed, reproducible evidence bundle | M3 | Verify a reviewed bundle offline on a clean installation. |
 | [M5 · 0.5](https://github.com/stamp-red/MAPP/issues/106) · 10 tasks | Compare reports when row identities are incomplete | M1, M4 for integration | Trace each report total to its rows and assumptions. |
-| [M6 · 0.6](https://github.com/stamp-red/MAPP/issues/107) · 20 tasks | Verify live proxy and comparison workflows across platforms | M3–M5 | Run browser and protocol tests, measure proxy performance and build native packages. |
+| [M6 · 0.6](https://github.com/stamp-red/MAPP/issues/107) · 21 tasks | Verify live proxy, Intruder and comparison workflows across platforms | M3–M5 | Run browser and protocol tests, measure proxy performance and build native packages. |
 | [M7 · 0.9](https://github.com/stamp-red/MAPP/issues/108) · 10 tasks | Run a public beta with measured usability and recovery tests | M3–M6 | Test all six cross-platform handoffs and rollback. |
 | [M8 · 1.0](https://github.com/stamp-red/MAPP/issues/109) · 10 tasks | Ship a stable file format, upgrade path and supported application | M7 | Publish the verified coverage register, including gaps. |
 
-The milestone summaries, [proxy tasks](#live-intercepting-proxy) and [desktop workflow tasks](#desktop-workflow-coverage) form one release plan. [MAP-090] depends on all 187 other tasks through 1.0, directly or through their prerequisites. Ten [later proposals](#after-10) stay outside that release. Re-estimate delivery after measuring the first CLI release and desktop prototype.
+The milestone summaries, [proxy tasks](#live-intercepting-proxy), [Intruder tasks](#intruder) and [desktop workflow tasks](#desktop-workflow-coverage) form one release plan. [MAP-090] depends on all 193 other tasks through 1.0, directly or through their prerequisites. Ten [later proposals](#after-10) stay outside that release. Re-estimate delivery after measuring the first CLI release and desktop prototype.
 
 ### M0 · Foundation
 
@@ -269,6 +269,33 @@ The self-hosted Linux service has a separate deployment gate. The 24 tasks do no
 7. Repeat on Windows x64, macOS arm64 and Linux x64. Record actual browser, OS, protocol and library versions, performance results and any unsupported case.
 
 The proxy protocol matrix must explicitly report unimplemented transports such as HTTP/3. Keep these limitations visible when assessing product parity. The extension ecosystem remains deferred.
+
+## Intruder
+
+**Intruder is the workbench for automated request variations.** Send a request from Proxy, History or Replay, mark payload positions, choose values and a combination strategy, preview the generated requests, then start a run. Keep Replay for deliberate manual edits and resends. Use [Burp Intruder](https://portswigger.net/burp/documentation/desktop/tools/intruder) as a workflow reference.
+
+The native engine shares the existing HTTP transport and project lifecycle. The desktop workspace exposes request positions, payloads, run options and results. The first release supports supplied value lists, numeric ranges and ordered text encodings, with one-position-at-a-time, shared-value, paired-list and Cartesian-product combinations. A preview shows exact substitutions and total request count before sending. This plan covers HTTP/1.1 and HTTP/2 requests.
+
+Results retain the request revision, payload values, response status, size, duration, transport outcome and bounded response matches or extractions. Users can sort, filter, inspect a response, send an individual case to Replay, or compare it against a baseline. Concurrency, request rate, timeouts, redirects and retries are explicit run settings. Pausing stops new dispatches while in-flight exchanges finish. Cancel and project close terminate pending work with visible outcomes. Opening a saved run never starts network traffic.
+
+### Intruder implementation backlog
+
+These six tasks use the `area:intruder` label. The catalog records their prerequisites and acceptance tests. All are required by the beta package gate [MAP-077] and the 1.0 release gate.
+
+- [ ] [MAP-199] **M3** · Specify immutable request templates, payload positions, combination strategies, run states and result identities. Define exact fixture requests for each strategy and checked request-count calculation.
+- [ ] [MAP-200] **M3** · Implement payload selection and generation with supplied lists, numeric ranges and ordered encoding steps. Preview generated bytes, preserve the original request and reject invalid or overlapping positions.
+- [ ] [MAP-201] **M3** · Implement the project-owned run engine using shared HTTP transport. Support concurrency and rate controls, timeouts, explicit redirect and retry policies, pause, resume, cancel and project shutdown.
+- [ ] [MAP-202] **M3** · Build the Intruder tab with Positions, Payloads, Options and Results views. Connect Send to Intruder from Proxy, History and Replay, then link each result to inspection, Replay and Compare.
+- [ ] [MAP-203] **M4** · Save run configuration and results with stable request identities and capture availability. Review selected results for export and reopen them offline with their payload provenance and limits.
+- [ ] [MAP-204] **M6** · Verify installed Intruder workflows on Windows, macOS and Linux. Publish a first-run walkthrough, supported protocol matrix and measured cancellation, rate and resource behavior.
+
+### Intruder acceptance walkthrough
+
+1. Capture the local fixture request and send a copy to Intruder. Keep the original exchange available.
+2. Select two positions and lists of two and three synthetic values. Preview all six Cartesian-product requests and verify the other combination strategies against their declared counts and order.
+3. Run against the fixture with visible rate and concurrency limits. Pause and resume, cancel another run, and verify pending, completed, failed and canceled counts against the origin log.
+4. Sort and filter results by status, size, duration and a literal response match. Inspect a result, resend it deliberately in Replay and compare its response to the baseline.
+5. Save and reopen the run with networking disabled. Export a reviewed selection and reproduce its comparisons on another supported platform without sending requests.
 
 ## Desktop workflow coverage
 
@@ -529,7 +556,7 @@ The workbench should feel like a fast editor. A user can move from a row to a co
 
 ### Visual direction from STAMP and MAPP
 
-[Explore the desktop concepts](concept-art/README.md) for a visual walkthrough of the delivery demo. These mockups show proposed screens using fictional data.
+[Explore the desktop concepts](concept-art/README.md) for the updated [Welcome](concept-art/welcome-v2.png), [History](concept-art/history-v2.png) and [Proxy interception](concept-art/proxy.png) screens. The workbench navigation includes Intruder. These mockups show proposed screens using fictional data.
 
 The [STAMP profile](https://github.com/stamp-red) frames one luminous moth between two reaching hands. In the [MAPP README](README.md), the dark disc stays fixed while white moths cross the corona. Both compositions use deep black, grainy light, generous space and a single focal point. Both banners measure 1152 × 432 pixels, run for eight seconds and have still alternatives. The README adds one bold question, a short explanation and a quiet attribution line.
 
@@ -537,7 +564,7 @@ Use the eclipse as MAPP’s own visual signature. The hands belong to the parent
 
 | Surface | Proposed treatment |
 | --- | --- |
-| Welcome | Show the [eclipse artwork](mapp-still.webp) at its original 8∶3 ratio on black. Below it ask **What changed between these two files?** Follow with **Compare files**, **Open project** and a quieter **Try the example**. Keep text and controls outside the image. |
+| Welcome | Show the [eclipse artwork](mapp-still.webp) at its original 8∶3 ratio on black. Below it state **Inspect, test and compare your web traffic.** Show **Proxy · Replay · Intruder · Compare**, then **New project**, **Open project**, **Compare files** and **Try the example**. Keep text and controls outside the image. |
 | Returning user | Lead with recent projects and a compact eclipse mark. Opening a file goes directly to its contents without a splash delay. |
 | History | Use a flat charcoal table, fine separators and a bright selection edge. Give the selected row the strongest emphasis. Keep grain and animation out of the data. |
 | Compare | Let the two sides frame a narrow central gutter. Align changed lines across that gutter and mark the active change with a small outlined circle. Keep full text labels for required and optional matches. |
@@ -561,6 +588,7 @@ Use the platform UI typeface for labels, a single bold heading for the current q
 | Home | Open a project or try the built-in exercise | A visible stopped or running proxy state and a way to clear recent projects |
 | Proxy | Start a listener and intercept, edit, forward or drop traffic | Live queue counts, connection state and explicit original and transmitted revisions |
 | Replay | Edit and resend a selected request | Visible destination, deliberate send action and a linked new response |
+| Intruder | Vary selected request positions across supplied payloads | Preview request count and substitutions, control the run and trace every result to its inputs |
 | History | Find a saved exchange | Separate counts for admitted, retained, hidden and visible entries |
 | Inspector | Read one permitted request or response | Field-level source, transformation and absence markers |
 | Compare | Pin two occurrences and step through changes | Profile selector, optional links and a way to inspect another alignment |
@@ -638,6 +666,7 @@ Keep Qt types inside the desktop client. If the Qt prototype fails keyboard navi
 | CMake target | Responsibility | Dependency rule |
 | --- | --- | --- |
 | `mapp_proxy` | Listener, connection, protocol, interception and forwarding lifecycles | Owns network I/O. Emits typed exchanges and accepts explicit commands. No Qt dependency. |
+| `mapp_intruder` | Immutable run plans, payload generation, scheduling and typed results | Uses the shared transport through explicit commands and results. No Qt dependency. No second HTTP or TLS stack. |
 | `mapp_capture` | Project exchanges into history and retain original and sent revisions | Uses `mapp_model` and the history writer. Capture projection never silently changes traffic sent to an endpoint. |
 | `mapp_model` | Value types for occurrences, profiles, statuses and evidence | C++ standard library only |
 | `mapp_compare` | Deterministic sequence and field comparisons | Depends on `mapp_model`. Takes inputs from memory. |
@@ -927,7 +956,7 @@ Review the roadmap after each milestone. Link completed items to the pull reques
 
 [All roadmap issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Aroadmap) · [Ready for an agent](https://github.com/stamp-red/MAPP/issues?q=is%3Aopen+label%3Astate%3Aready+no%3Aassignee) · [Waiting for a maintainer](https://github.com/stamp-red/MAPP/issues?q=is%3Aopen+label%3Astate%3Amaintainer) · [Milestones](https://github.com/stamp-red/MAPP/milestones) · [Task workflow](https://github.com/stamp-red/MAPP/actions/workflows/roadmap.yml)
 
-The [10 tracking issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Akind%3Atracking) group 198 native sub-issues. Of these, 188 cover M0 through 1.0 and 10 cover future proposals. Keep parents unassigned. Claim individual sub-issues and use the parent's progress indicator to review the milestone.
+The [10 tracking issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Akind%3Atracking) group 204 native sub-issues. Of these, 194 cover M0 through 1.0 and 10 cover future proposals. Keep parents unassigned. Claim individual sub-issues and use the parent's progress indicator to review the milestone.
 
 Each **MAP** link identifies one unit of work. Several checkboxes can belong to the same issue. The MAP key is stable even if the GitHub issue number differs. GitHub tracks current ownership and progress. Check a roadmap box in the pull request that delivers its evidence. Keep the key in place.
 

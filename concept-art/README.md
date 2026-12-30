@@ -1,23 +1,29 @@
 # MAPP desktop concepts
 
-These macOS design studies follow the [delivery demo](../ROADMAP.md#the-first-five-minutes). The screens use fictional data and illustrate proposed behavior. For implementation status, see the [coverage register](../docs/coverage.md).
+These macOS design studies show the intended native workbench using fictional traffic. They illustrate planned interfaces. Implementation and platform evidence are tracked separately in the [coverage register](../docs/coverage.md).
 
-## Welcome
+## 1. Welcome
 
-The eclipse frames the first choice. Open two files, return to a project or try the delivery example.
+The eclipse introduces the full workbench. Create or open a project, compare saved files, or try the built-in example.
 
-![MAPP welcome screen with an eclipse and three starting actions](welcome.png)
+![MAPP welcome screen with Proxy, Replay, Intruder and Compare entry points](welcome-v2.png)
 
-## History
+## 2. History
 
-The selected row and its response share a view. Two copies of `standard` appear above `express`.
+Inspect a captured exchange beside its response. The navigation includes Intruder, and Send to opens a selected request in another tool. Pin A and B select observations for comparison.
 
-![History with a selected delivery response and its request beside it](history.png)
+![MAPP History with Intruder in the navigation and a selected delivery exchange](history-v2.png)
 
-## Compare
+## 3. Proxy
 
-One copy of `standard` is missing. Both possible alignments keep `express` paired.
+The Intercept view shows a queue of requests and responses. Edit the selected request, inspect its changes, forward or drop it, or open a copy in Replay or Intruder. The listener address and interception state remain visible.
 
-![Release 18 and release 19 with a missing line and two possible matches](compare.png)
+![MAPP Proxy showing three paused messages and an editable checkout request](proxy.png)
 
-[Image generation prompts](prompts.md) · [Artwork and licensing](../README.md)
+The displayed Content-Length belongs to the original request. The proposed editor recalculates it when forwarding the edited body.
+
+## Earlier studies
+
+The [original welcome](welcome.png), [original history](history.png) and [comparison study](compare.png) remain available for reference. Their navigation predates the Intruder addition.
+
+All screens were generated with the built-in imagegen tool. The [original prompts](prompts.md) and [revision prompts](prompts-v2.md) record the inputs and edits. The eclipse artwork comes from the repository. See the [project artwork and licensing information](../README.md).
