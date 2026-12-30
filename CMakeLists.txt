@@ -151,3 +151,8 @@ if(BUILD_TESTING)
     add_test(NAME unknown_profile COMMAND mapp profile describe unknown)
     set_tests_properties(unknown_profile PROPERTIES WILL_FAIL TRUE)
 endif()
+
+option(MAPP_DESKTOP "Build the native Qt workspace" OFF)
+if(MAPP_DESKTOP)
+    add_subdirectory(apps/desktop)
+endif()

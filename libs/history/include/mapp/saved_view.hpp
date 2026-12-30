@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <map>
+#include <memory>
 #include <vector>
 
 namespace mapp {
@@ -23,12 +24,14 @@ struct ViewTimes {
 class SavedView {
   public:
     SavedView(const Project& project, Revision revision);
+    // Use a frozen session snapshot without persisting the source text.
+    SavedView(std::shared_ptr<const har::Snapshot> source, Revision revision);
     // Without a time map every selection returns to source order.
     [[nodiscard]] SavedRows select(const History::Filter& filter = {},
                                    const ViewTimes* times = nullptr) const;
 
   private:
     Revision key;
-    har::Snapshot snapshot;
+    std::shared_ptr<const har::Snapshot> snapshot;
 };
 } // namespace mapp

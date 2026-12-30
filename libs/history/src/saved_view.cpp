@@ -6,13 +6,20 @@
 
 namespace mapp {
 SavedView::SavedView(const Project& project, Revision revision)
-    : key(std::move(revision)), snapshot(project.load(key)) {}
+    : key(std::move(revision)), snapshot(std::make_shared<const har::Snapshot>(project.load(key))) {
+}
+
+SavedView::SavedView(std::shared_ptr<const har::Snapshot> source, Revision revision)
+    : key(std::move(revision)), snapshot(std::move(source)) {
+    if (!snapshot)
+        throw std::invalid_argument("Missing view snapshot");
+}
 
 SavedRows SavedView::select(const History::Filter& filter, const ViewTimes* times) const {
     if (times && times->revision != key)
         throw std::invalid_argument("Timestamp revision mismatch");
     SavedRows result{key, {}};
-    for (const auto& row : snapshot.rows) {
+    for (const auto& row : snapshot->rows) {
         if (!filter || filter(row))
             result.ordinals.push_back(row.ordinal);
     }

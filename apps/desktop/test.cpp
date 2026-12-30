@@ -1,0 +1,245 @@
+#include "workspace.hpp"
+#include <QtTest>
+class DesktopTest : public QObject {
+    Q_OBJECT
+  private slots:
+    void keyboard();
+    void paging();
+    void large();
+    void otherInputs();
+};
+QTEST_MAIN(DesktopTest)
+#include "test.moc"
+#include <QAbstractItemModelTester>
+#include <QComboBox>
+#include <QInputDialog>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPlainTextEdit>
+#include <QStatusBar>
+#include <QTableView>
+
+using namespace desktop;
+namespace {
+void key(Qt::Key code, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+    QVERIFY(QApplication::focusWidget());
+    QTest::keyClick(QApplication::focusWidget(), code, mods);
+    QCoreApplication::processEvents();
+}
+void type(QString text) {
+    QVERIFY(QApplication::focusWidget());
+    QTest::keyClicks(QApplication::focusWidget(), text);
+}
+QString label(QWidget& w, QString name) {
+    return w.findChild<QLabel*>(name)->text();
+}
+void modal(QString text, Qt::Key exit = Qt::Key_Return) {
+    QTimer::singleShot(50, qApp, [=] {
+        auto* dialog = QApplication::activeModalWidget();
+        QVERIFY(dialog);
+        dialog->activateWindow();
+        QTest::qWait(25);
+        QTimer::singleShot(800, dialog, [dialog] {
+            dialog->close();
+            QFAIL("Key did not close dialog");
+        });
+        if (!text.isEmpty())
+            type(text);
+        QTest::keyClick(dialog->focusWidget(), exit);
+    });
+}
+void capture(QWidget& w, QString name) {
+    auto folder = qEnvironmentVariable("MAPP_SHOTS");
+    if (folder.isEmpty())
+        return;
+    QTest::qWait(60);
+    QVERIFY(w.grab().save(folder + "/" + name + ".png"));
+}
+Snapshot synthetic(int count) {
+    Snapshot s;
+    for (int i = 1; i <= count; ++i) {
+        s.rows.push_back({size_t(i), "GET", "same", 200, 1, mapp::har::MediaType::text_plain,
+                          mapp::har::BodyState::present, "duplicate"});
+    }
+    return s;
+}
+} // namespace
+void DesktopTest::keyboard() {
+    applyTheme();
+    Workspace w;
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    auto* history = w.findChild<QTableView*>("history");
+    auto* result = w.findChild<QTableView*>("comparison")->model();
+    auto* filter = w.findChild<QLineEdit*>("filter");
+    QTRY_VERIFY_WITH_TIMEOUT(history->hasFocus(), 1000);
+    modal("", Qt::Key_Escape);
+    key(Qt::Key_K, Qt::ControlModifier);
+    QTRY_VERIFY_WITH_TIMEOUT(history->hasFocus(), 1000);
+    modal("delivery");
+    key(Qt::Key_K, Qt::ControlModifier);
+    QTRY_VERIFY_WITH_TIMEOUT(history->hasFocus(), 1000);
+    QCOMPARE(history->model()->rowCount(), 2);
+    QVERIFY(label(w, "details").contains("#1  Before"));
+    key(Qt::Key_A, Qt::AltModifier);
+    key(Qt::Key_Down);
+    QVERIFY(label(w, "details").contains("#2  After"));
+    key(Qt::Key_B, Qt::AltModifier);
+    key(Qt::Key_R, Qt::ControlModifier);
+    key(Qt::Key_F, Qt::ControlModifier);
+    type("e");
+    key(Qt::Key_Return);
+    QCOMPARE(history->currentIndex().row(), 0);
+    modal("Delivery pair");
+    key(Qt::Key_S, Qt::ControlModifier);
+    QTRY_VERIFY_WITH_TIMEOUT(history->hasFocus(), 1000);
+    key(Qt::Key_Down);
+    key(Qt::Key_R, Qt::ControlModifier);
+    key(Qt::Key_F, Qt::ControlModifier);
+    type("before");
+    QVERIFY(label(w, "slots").contains("hidden"));
+    modal("");
+    key(Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
+    QTRY_VERIFY_WITH_TIMEOUT(history->hasFocus(), 1000);
+    QCOMPARE(filter->text(), "e");
+    QCOMPARE(history->currentIndex().row(), 0);
+    QVERIFY(label(w, "title").contains("r1"));
+    QVERIFY(label(w, "details").contains("#2  After"));
+    key(Qt::Key_Return, Qt::ControlModifier);
+    QCOMPARE(label(w, "summary"), "Different  ·  1 deletion");
+    auto cell = [&](int i, int j) { return result->index(i, j).data().toString(); };
+    QCOMPARE(cell(0, 1), "standard");
+    QCOMPARE(cell(0, 2), "○ Optional");
+    QCOMPARE(cell(0, 3), "1");
+    QCOMPARE(cell(1, 2), "− Omitted");
+    QCOMPARE(cell(2, 2), "● Required");
+    QCOMPARE(cell(2, 0), "3");
+    QCOMPARE(cell(2, 3), "2");
+    QCOMPARE(cell(2, 4), "express");
+    const auto note = label(w, "certainty");
+    capture(w, "first");
+    key(Qt::Key_J, Qt::ControlModifier);
+    QCOMPARE(cell(0, 2), "− Omitted");
+    QCOMPARE(cell(1, 2), "○ Optional");
+    QCOMPARE(cell(1, 3), "1");
+    QCOMPARE(cell(2, 2), "● Required");
+    QCOMPARE(label(w, "certainty"), note);
+    capture(w, "alternative");
+    w.resize(620, 800);
+    capture(w, "narrow");
+    key(Qt::Key_D, Qt::ControlModifier);
+    QVERIFY(label(w, "slots").contains("Unassigned"));
+    QCOMPARE(result->rowCount(), 0);
+}
+void DesktopTest::paging() {
+    for (int count : {0, Rows::page, Rows::page + 1, Rows::page * 2 + 37}) {
+        Rows model;
+        model.reset(synthetic(count), {"fixture", 1});
+        QCOMPARE(model.rowCount(), std::min(Rows::page, count));
+        QAbstractItemModelTester tester(&model,
+                                        QAbstractItemModelTester::FailureReportingMode::QtTest);
+        tester.setUseFetchMore(false);
+        model.reset(synthetic(count), {"fixture", 2});
+        QSignalSpy spy(&model, &Rows::rowsInserted);
+        while (model.canFetchMore()) {
+            int before = model.rowCount();
+            model.fetchMore();
+            QCOMPARE(model.rowCount() - before, std::min(Rows::page, count - before));
+            QCOMPARE(spy.last()[1].toInt(), before);
+            QCOMPARE(spy.last()[2].toInt(), model.rowCount() - 1);
+        }
+        for (int i = 0; i < count; ++i)
+            QCOMPARE(model.at(i)->ordinal, size_t(i + 1));
+        auto calls = spy.count();
+        model.fetchMore();
+        QCOMPARE(spy.count(), calls);
+        QCOMPARE(model.rowCount(), count);
+        QVERIFY(!model.lookup({{"fixture", 1}, 1}));
+        QVERIFY(!model.lookup({{"other", 2}, 1}));
+    }
+    Workspace w;
+    w.showSource(synthetic(600), {"duplicates", 4}, "Duplicates");
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    for (int i = 1; i < Rows::page; ++i)
+        key(Qt::Key_Down);
+    key(Qt::Key_A, Qt::AltModifier);
+    auto detail = label(w, "details");
+    QVERIFY(detail.contains("#256 "));
+    key(Qt::Key_PageDown, Qt::ControlModifier);
+    QCOMPARE(label(w, "details"), detail);
+    QVERIFY(label(w, "slots").contains("#256 "));
+    key(Qt::Key_Down);
+    QVERIFY(label(w, "details").contains("#257 "));
+    QVERIFY(label(w, "slots").contains("#256 "));
+    qInfo() << "Boundary" << detail << label(w, "details") << label(w, "slots");
+}
+void DesktopTest::large() {
+    const auto path = qEnvironmentVariable("MAPP_LARGE");
+    if (path.isEmpty())
+        QSKIP("Provide the pinned Large v1 archive in MAPP_LARGE");
+    QElapsedTimer timer;
+    timer.start();
+    Workspace w;
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    auto window = timer.elapsed();
+    auto* model = w.findChild<QTableView*>("history")->model();
+    w.openLarge(path);
+    QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(), Rows::page, 90000);
+    QCoreApplication::processEvents();
+    auto first = timer.elapsed();
+    QCOMPARE(model->index(0, 2).data().toString(), "Missing");
+    int calls = 0;
+    while (model->canFetchMore({})) {
+        int old = model->rowCount();
+        model->fetchMore({});
+        ++calls;
+        QCOMPARE(model->rowCount() - old, std::min(Rows::page, 100000 - old));
+    }
+    QCOMPARE(calls, 390);
+    QCOMPARE(model->rowCount(), 100000);
+    for (int i = 0; i < 100000; ++i) {
+        QCOMPARE(model->index(i, 0).data().toInt(), i + 1);
+        QCOMPARE(model->index(i, 2).data().toString(), "Missing");
+    }
+    model->fetchMore({});
+    QCOMPARE(model->rowCount(), 100000);
+    QVERIFY(label(w, "details").contains("#1 "));
+    qInfo() << "Window ms" << window << "first page ms" << first << "additional fetches" << calls
+            << "last ordinal" << model->index(99999, 0).data().toString();
+    w.openLarge("nonexistent");
+    w.showSource(texts("x", "y"), {"new", 3}, "Replacement");
+    QThreadPool::globalInstance()->waitForDone();
+    QCoreApplication::processEvents();
+    QCOMPARE(model->rowCount(), 2);
+    QVERIFY(label(w, "title").contains("Replacement"));
+    QVERIFY(!w.statusBar()->currentMessage().contains("archive"));
+}
+void DesktopTest::otherInputs() {
+    Workspace w;
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    auto compare = [&] {
+        key(Qt::Key_A, Qt::AltModifier);
+        key(Qt::Key_Down);
+        key(Qt::Key_B, Qt::AltModifier);
+        key(Qt::Key_Return, Qt::ControlModifier);
+    };
+    w.showSource(texts("ice\n", "ice\nsnow\n"), {"weather", 1}, "Weather");
+    compare();
+    QCOMPARE(label(w, "summary"), "Different  ·  1 addition");
+    QTemporaryDir dir;
+    QFile empty(dir.filePath("empty"));
+    QVERIFY(empty.open(QIODevice::WriteOnly));
+    empty.close();
+    w.openPair(empty.fileName(), dir.filePath("absent"));
+    compare();
+    QVERIFY(label(w, "certainty").contains("A Empty  /  B Missing"));
+    w.openPair(empty.fileName(), empty.fileName());
+    compare();
+    QCOMPARE(label(w, "summary"), "Agree  ·  0 changes");
+}

@@ -1,0 +1,22 @@
+# Local comparison workspace
+
+Install Qt 6.5 or later with Widgets and Qt Test alongside the [core toolchain](toolchain.md). Build from the repository root. The headless workflow has no Qt dependency.
+
+```sh
+cmake --workflow --preset check-core
+cmake -S . -B build/ui -G Ninja -DMAPP_DESKTOP=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build/ui --target mapp_desktop test_desktop
+MAPP_LARGE="$PWD/build/core-debug/large.har" ctest --test-dir build/ui -L desktop --no-tests=error --output-on-failure
+build/ui/apps/desktop/mapp_desktop
+```
+
+Use a display or prefix the test command with `xvfb-run -a env` on Linux. Without MAPP_LARGE the slow corpus case is skipped. Run `ctest --preset core-debug -R '^har_corpora$' --no-tests=error -V` to regenerate the [pinned fixtures](../fixtures/har-v1/README.md). Set MAPP_SHOTS to an existing directory for synthetic keyboard test screenshots. For double scale set QT_SCALE_FACTOR=2.
+
+## Walk through a delivery change
+
+1. Press Ctrl+K, type delivery and press Enter, or use Ctrl+D. Escape closes the command palette and returns focus. Ctrl+O opens two local text files. You can also pass both paths to the executable. Use only fictional inputs. An unreadable file is missing. A readable zero-byte file is available and empty.
+2. In History press Alt+A, Down, Alt+B. The slots keep their own source ordinals. Press Ctrl+Enter to compare using Lines v1. One of the two identical copies of standard has disappeared. Ctrl+J switches between two optimal pairings. Either line 1 or 2 matches line 1 on the right. The express match from line 3 to line 2 is required. Omitted and Added describe the displayed pairing. The control shows two alternatives even when more may exist. Inputs stay intact.
+3. Ctrl+F filters source names, Enter returns to History and Ctrl+R reverses source order. Ctrl+S names a view. Ctrl+Shift+S recalls its filter, order and selected occurrence on the same frozen revision. Views and slots live only in this window and clear on source replacement or exit. A filtered slot stays assigned. Ctrl+H returns to History.
+4. Use Ctrl+L for the generated Large v1 file or pass `--large build/core-debug/large.har`. Only the exact pinned archive is accepted. Reading and validation run in the background. All 100,000 metadata records and an ordinal index reside in memory. The table initially exposes up to 256 rows, then appends at most 256 per fetch while scrolling or using Ctrl+Page Down. A final fetch adds 160. No text is supplied for these records. Their comparisons are incomplete.
+
+For an independent check, run `build/core-debug/mapp compare fixtures/lines-v1/before.txt fixtures/lines-v1/after.txt --explain`. Expect Different, exit 1, two retained lines and the required and optional pairs above.
