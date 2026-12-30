@@ -128,8 +128,9 @@ void restrict_current_user_acl(const fs::path& path) {
     auto native_path = path.wstring();
     const auto result = SetNamedSecurityInfoW(
         native_path.data(), SE_FILE_OBJECT,
-        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-        nullptr, nullptr, acl, nullptr);
+        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION |
+            PROTECTED_DACL_SECURITY_INFORMATION,
+        user->User.Sid, nullptr, acl, nullptr);
     LocalFree(acl);
     if (result != ERROR_SUCCESS)
         throw std::runtime_error("Could not secure proxy lock file");

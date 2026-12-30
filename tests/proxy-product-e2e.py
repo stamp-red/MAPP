@@ -35,28 +35,48 @@ HTTP_BODY = b"fictional-http-body\x00fixture-private-payload"
 HTTPS_BODY = b"fictional-https-body\xfffixture-private-payload"
 
 
+def secure_windows_path(path: Path, directory: bool) -> None:
+    # A hosted runner can create files owned by Administrators with explicit
+    # SYSTEM grants. icacls /inheritance:r and /grant:r do not remove those
+    # grants or set the owner, so replace the test ACL with exactly one user ACE.
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+if ($env:MAPP_TEST_PRIVATE_DIRECTORY -eq '1') {
+    $acl = [System.Security.AccessControl.DirectorySecurity]::new()
+    $inheritance = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+} else {
+    $acl = [System.Security.AccessControl.FileSecurity]::new()
+    $inheritance = [System.Security.AccessControl.InheritanceFlags]::None
+}
+$acl.SetOwner($user)
+$acl.SetAccessRuleProtection($true, $false)
+$rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+    $user, [System.Security.AccessControl.FileSystemRights]::FullControl,
+    $inheritance, [System.Security.AccessControl.PropagationFlags]::None,
+    [System.Security.AccessControl.AccessControlType]::Allow)
+$acl.AddAccessRule($rule)
+Set-Acl -LiteralPath $env:MAPP_TEST_PRIVATE_PATH -AclObject $acl
+"""
+    environment = os.environ.copy()
+    environment["MAPP_TEST_PRIVATE_PATH"] = str(path)
+    environment["MAPP_TEST_PRIVATE_DIRECTORY"] = "1" if directory else "0"
+    subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
+                   env=environment, text=True, capture_output=True, check=True)
+
+
 def secure_project_directory(path: Path) -> None:
     if sys.platform.startswith("linux"):
         path.chmod(0o700)
     elif sys.platform == "win32":
-        account = subprocess.run(["whoami"], text=True, capture_output=True,
-                                 check=True).stdout.strip()
-        subprocess.run(["icacls", str(path), "/inheritance:r",
-                        "/grant:r", account + ":(OI)(CI)F"],
-                       text=True, capture_output=True, check=True)
+        secure_windows_path(path, directory=True)
 
 
 def secure_token_file(path: Path) -> None:
     if sys.platform.startswith("linux"):
         path.chmod(0o600)
     elif sys.platform == "win32":
-        # icacls is part of Windows. Remove inherited grants, then grant only
-        # the signed-in user access so the CLI's Current User ACL check passes.
-        account = subprocess.run(["whoami"], text=True, capture_output=True,
-                                 check=True).stdout.strip()
-        subprocess.run(["icacls", str(path), "/inheritance:r",
-                        "/grant:r", account + ":F"],
-                       text=True, capture_output=True, check=True)
+        secure_windows_path(path, directory=False)
 
 
 class ProductProxy:
@@ -135,7 +155,11 @@ class ProductProxy:
                     self.process.kill()
                 self.process.wait(timeout=fixture.SOCKET_TIMEOUT)
         if self.process.stdin is not None:
-            self.process.stdin.close()
+            try:
+                self.process.stdin.close()
+            except OSError:
+                # Windows can invalidate this pipe after an early rejected start.
+                pass
         self.reader.join(timeout=fixture.SOCKET_TIMEOUT)
         if self.process.stdout is not None:
             self.process.stdout.close()
@@ -432,6 +456,7 @@ class ProductProxyHistoryTests(unittest.TestCase):
                                         text=True, capture_output=True,
                                         timeout=fixture.SOCKET_TIMEOUT)
                 self.assertEqual(result.returncode, 2, target)
+                self.assertIn("Public CA export target is unsafe.", result.stderr)
                 self.assertNotIn(TOKEN, result.stdout + result.stderr)
                 self.assertEqual(token_file.read_text(encoding="ascii"), TOKEN)
                 self.assertFalse(project.exists())
@@ -447,6 +472,8 @@ class ProductProxyHistoryTests(unittest.TestCase):
                                           input="", text=True, capture_output=True,
                                           timeout=fixture.SOCKET_TIMEOUT)
                 self.assertEqual(rejected.returncode, 2)
+                self.assertIn("Proxy bearer file is invalid or insecure.",
+                              rejected.stderr)
                 self.assertFalse(project.exists())
 
     def test_chunked_origin_response_refines_unknown_length(self):
