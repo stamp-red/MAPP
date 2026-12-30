@@ -92,10 +92,11 @@ std::int64_t scalar(sqlite3* db, const char* sql) {
     return query.integer(0);
 }
 
-void migrate(sqlite3* db) {
+void migrate(sqlite3* db, Project::Open mode) {
     Transaction tx(db);
     const auto version = scalar(db, "PRAGMA user_version");
     if (version == 0) {
+        require(mode == Project::Open::initialize);
         require(scalar(db, "SELECT count(*) FROM sqlite_master") == 0 &&
                 scalar(db, "PRAGMA application_id") == 0);
         execute(db, R"sql(
@@ -146,16 +147,19 @@ struct Project::Storage {
     }
 };
 
-Project::Project(const std::filesystem::path& file) : storage(std::make_unique<Storage>()) {
+Project::Project(const std::filesystem::path& file, Open mode)
+    : storage(std::make_unique<Storage>()) {
     const auto name = file.u8string();
     // Only ordinary local filenames. SQLite special names and URIs can select transient storage.
     require(!name.empty() && name != u8":memory:" && !name.starts_with(u8"file:") &&
             name.find(u8'\0') == name.npos);
     auto& db = storage->db;
-    require(sqlite3_open_v2(reinterpret_cast<const char*>(name.c_str()), &db,
-                            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) == SQLITE_OK);
+    require(
+        sqlite3_open_v2(reinterpret_cast<const char*>(name.c_str()), &db,
+                        SQLITE_OPEN_READWRITE | (mode == Open::initialize ? SQLITE_OPEN_CREATE : 0),
+                        nullptr) == SQLITE_OK);
     execute(db, "PRAGMA foreign_keys=ON");
-    migrate(db);
+    migrate(db, mode);
     Statement query(db, "SELECT id FROM project");
     require(query.next());
     storage->id = query.string(0);

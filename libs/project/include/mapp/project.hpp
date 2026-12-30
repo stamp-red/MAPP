@@ -24,7 +24,8 @@ struct ProjectError : std::runtime_error {
 // One local SQLite file per project. Use a connection from one thread at a time.
 class Project {
   public:
-    explicit Project(const std::filesystem::path& file);
+    enum class Open { initialize, existing };
+    explicit Project(const std::filesystem::path& file, Open mode = Open::initialize);
     ~Project();
     [[nodiscard]] const std::string& id() const noexcept;
     [[nodiscard]] std::optional<Revision> latest() const;
