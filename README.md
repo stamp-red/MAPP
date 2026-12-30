@@ -37,6 +37,17 @@
   src="./.github/art/clear/downloads.webp" width="33%" align="top" alt="Download"></picture></a>
 </p>
 
+## Desktop concepts
+
+A preview of the planned native workbench. **History** keeps captured traffic beside its request and response. **Proxy** lets you edit intercepted messages, forward or drop them, and send a copy to Replay or Intruder.
+
+<a href="./concept-art/history-v2.png"><img src="./concept-art/history-v2.png" width="49%" alt="MAPP History concept with a traffic table, request and response inspectors, and Intruder in the navigation"></a>
+<a href="./concept-art/proxy.png"><img src="./concept-art/proxy.png" width="49%" alt="MAPP Proxy concept with an intercepted request open, an editing view, Forward and Drop controls, and a queue of paused messages"></a>
+
+[View the full gallery, including Welcome](./concept-art/README.md) · [Follow the roadmap](./ROADMAP.md)
+
+These are design concepts using fictional data. Implementation progress is tracked in the [coverage register](./docs/coverage.md).
+
 <details>
 <summary>Project notes and feedback</summary>
 
