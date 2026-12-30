@@ -65,6 +65,25 @@ void test_registry() {
                 entries[3].category == mapp::SettingCategory::shortcuts &&
                 entries[4].category == mapp::SettingCategory::tables,
             "four categories");
+    using mapp::SettingScopes;
+    const std::vector<SettingScopes> scopes{SettingScopes::user, SettingScopes::user,
+                                            SettingScopes::project, SettingScopes::user,
+                                            SettingScopes::both};
+    for (std::size_t i = 0; i < entries.size(); ++i)
+        require(entries[i].scopes == scopes[i], "pinned scopes");
+    require(entries[0].default_value == SettingValue{false}, "pinned contrast default");
+    require(entries[1].default_value == SettingValue{std::string("system")},
+            "pinned theme default");
+    require(std::get<mapp::TextChoices>(entries[1].rule).allowed ==
+                std::vector<std::string>{"system", "light", "dark"},
+            "pinned theme choices");
+    require(entries[2].default_value == SettingValue{std::int64_t{1000}}, "pinned history default");
+    require(entries[3].default_value == SettingValue{std::string("standard")},
+            "pinned keymap default");
+    require(std::get<mapp::TextChoices>(entries[3].rule).allowed ==
+                std::vector<std::string>{"standard", "vim"},
+            "pinned keymap choices");
+    require(entries[4].default_value == SettingValue{std::int64_t{50}}, "pinned rows default");
     for (const auto& entry : entries) {
         const auto mask = static_cast<std::uint8_t>(entry.scopes);
         if (mask & 1)
