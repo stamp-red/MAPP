@@ -11,6 +11,7 @@ QTEST_MAIN(PreferencesTest)
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -72,9 +73,29 @@ void display(Workspace& w) {
         data.rows.push_back({i, "GET", "Delivery", 200, 1, mapp::har::MediaType::text_plain,
                              mapp::har::BodyState::present, "same"});
     w.showSource(std::move(data), {"sample", 1}, "Delivery list");
-    w.resize(1050, 1660);
+    w.resize(1050, 700);
     w.show();
     QVERIFY(QTest::qWaitForWindowExposed(&w));
+}
+void checkDensity(QTableView* view, int target) {
+    // Window managers can cap top-level windows at the available screen height.
+    // Exercise both layouts by sizing the tables inside the windows instead.
+    const int minHeight = view->minimumHeight();
+    const int maxHeight = view->maximumHeight();
+    const int minimum =
+        qMax(view->fontMetrics().height() + 6, view->verticalHeader()->minimumSectionSize());
+    view->setFixedHeight(minHeight);
+    QTRY_COMPARE(view->rowHeight(0), minimum);
+
+    // At this height 40 rows have room to grow, while 80 stay at the minimum.
+    const int tall = 40 * (minimum + 4);
+    const int frame = view->height() - view->viewport()->height();
+    view->setFixedHeight(tall + frame);
+    QTRY_COMPARE(view->viewport()->height(), tall);
+    QCOMPARE(view->rowHeight(0), target == 40 ? minimum + 4 : minimum);
+    qInfo() << "Target" << target << "compact" << minimum << "tall" << view->rowHeight(0);
+    view->setMinimumHeight(minHeight);
+    view->setMaximumHeight(maxHeight);
 }
 } // namespace
 void PreferencesTest::matrix() {
@@ -145,7 +166,8 @@ void PreferencesTest::matrix() {
     if (stage != "clean") {
         check(a, 80, "Project");
         check(b, 40, "User");
-        QVERIFY(table(a)->rowHeight(0) < table(b)->rowHeight(0));
+        checkDensity(table(a), 80);
+        checkDensity(table(b), 40);
         QVERIFY(prefs.stored(visibleRows, Scope::project, idA));
         QVERIFY(!prefs.stored(visibleRows, Scope::project, idB));
         auto data = contents(path);
