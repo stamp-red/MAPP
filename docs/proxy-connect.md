@@ -78,6 +78,7 @@ enforce inner SNI or `Host`.
 
 From a configured build, run
 `ctest --preset core-debug -R '^proxy_e2e_http$' --output-on-failure`.
-Native Windows CI evidence for this CONNECT change is pending; macOS platform
-verification is a separate PingPlus task. This milestone does not establish the
+PR #267's native Windows x64 MSVC core job passed all 28 CTests, including the
+real `proxy_e2e_http` CONNECT cases. macOS platform verification is a separate
+PingPlus task. This milestone does not establish the
 full user-facing HTTP/HTTPS plus paired live-history acceptance demonstration.

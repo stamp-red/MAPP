@@ -72,7 +72,7 @@ x64 MSVC core job also passed all 28 CTests, including `proxy_e2e_http`.
 | Linux HTTP/1.1 library forwarding to an owned loopback origin | Verified by the real client-to-MAPP-to-origin local test. |
 | Windows HTTP/1.1 forwarding | Verified by PR #266 native Windows x64 MSVC core CI, including the real product-library forwarding test. |
 | macOS HTTP/1.1 forwarding | Pending; PingPlus owns platform verification. |
-| HTTPS CONNECT passthrough | MAP-179's separate real client-to-MAPP-to-origin test verifies the opaque tunnel on Linux; see [CONNECT evidence](proxy-connect.md). |
+| HTTPS CONNECT passthrough | MAP-179's real client-to-MAPP-to-origin test verifies the opaque tunnel on Linux and native Windows CI; see [CONNECT evidence](proxy-connect.md). |
 | HTTPS inspection, trust installation and origin TLS verification by MAPP | Pending MAP-180–181; CONNECT passthrough does not inspect TLS. |
 | Paired live request/response history and saved project capture | Pending MAP-182 and later tasks; the fixture transcript is an origin-side test oracle only. |
 | HTTP/2, WebSocket, interception and replay | Pending their respective proxy tasks. |
