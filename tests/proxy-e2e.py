@@ -1,8 +1,8 @@
-"""Real MAP-178 loopback client -> MAPP -> owned HTTP origin acceptance.
+"""Real MAP-178/179 loopback client -> MAPP -> owned origin acceptance.
 
 The host executable links the product mapp_proxy library. This test never uses
 the fixture's stub HeaderProbe and never treats an origin transcript as MAPP
-live history. HTTPS inspection and live history have separate future gates.
+live history. CONNECT tests verify opaque passthrough, not HTTPS inspection.
 """
 
 from __future__ import annotations
@@ -10,12 +10,14 @@ from __future__ import annotations
 import queue
 import http.client
 import socket
+import ssl
 import subprocess
 import sys
 import threading
 import time
 import unittest
 from pathlib import Path
+from typing import Optional
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,9 +34,12 @@ HOST_BINARY = ""
 class ProductHost:
     """Own the real C++ listener in a separate process with bounded cleanup."""
 
-    def __init__(self, origin_port: int):
+    def __init__(self, origin_port: int, tls_port: Optional[int] = None):
+        args = [HOST_BINARY, str(origin_port)]
+        if tls_port is not None:
+            args.append(str(tls_port))
         self.process = subprocess.Popen(
-            [HOST_BINARY, str(origin_port)], stdin=subprocess.PIPE,
+            args, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
         self.lines = queue.Queue()
         self.reader = threading.Thread(target=self._read_lines, name="mapp-e2e-host-stdout",
@@ -84,6 +89,12 @@ class ProductHost:
         if len(parts) != 4:
             raise AssertionError(f"invalid MAPP status: {parts}")
         return parts[1], int(parts[2]), int(parts[3])
+
+    def tunnel_status(self) -> tuple[int, int, int]:
+        parts = self.command("TUNNEL", "TUNNEL").split()
+        if len(parts) != 4:
+            raise AssertionError(f"invalid MAPP tunnel status: {parts}")
+        return int(parts[1]), int(parts[2]), int(parts[3])
 
     def close(self):
         if self.process.poll() is None:
@@ -184,6 +195,37 @@ def raw_status(proxy_port: int, request: bytes) -> int:
         connection.sendall(request)
         with connection.makefile("rb") as stream:
             return read_raw_response(stream)[0]
+
+
+def connect_head(proxy_port: int, authority: str, auth: Optional[str] = TEST_TOKEN,
+                 host_header: Optional[str] = None, early_payload: bytes = b""):
+    """Send a raw CONNECT and leave any tunneled bytes on the same socket."""
+    connection = socket.create_connection((fixture.HOST, proxy_port),
+                                          timeout=fixture.SOCKET_TIMEOUT)
+    connection.settimeout(fixture.SOCKET_TIMEOUT)
+    try:
+        headers = [f"CONNECT {authority} HTTP/1.1", f"Host: {host_header or authority}"]
+        if auth is not None:
+            headers.append(f"Proxy-Authorization: Bearer {auth}")
+        request = ("\r\n".join(headers) + "\r\n\r\n").encode("ascii")
+        connection.sendall(request + early_payload)
+        # An unbuffered reader must not consume bytes that belong to the tunnel.
+        with connection.makefile("rb", buffering=0) as stream:
+            status, response_headers = read_raw_head(stream)
+        return connection, status, response_headers
+    except Exception:
+        connection.close()
+        raise
+
+
+def recv_exact(connection: socket.socket, size: int) -> bytes:
+    result = bytearray()
+    while len(result) < size:
+        part = connection.recv(size - len(result))
+        if not part:
+            raise AssertionError(f"tunnel closed after {len(result)} of {size} expected bytes")
+        result.extend(part)
+    return bytes(result)
 
 
 class RealProductHttpTests(unittest.TestCase):
@@ -666,6 +708,195 @@ class RealProductHttpTests(unittest.TestCase):
             wait_for_active(host, 0)
             stopped = host.command("STOP", "STOPPED").split()
             self.assertEqual(stopped[1:], ["drained", "0", "0"])
+            fixture.assert_ports_released((host.port,))
+
+
+class RealProductConnectTests(unittest.TestCase):
+    def test_tls_passthrough_relays_binary_http_and_does_not_claim_inner_host(self):
+        with fixture.OriginFixture("connect-tls-A") as origin, \
+                ProductHost(origin.port("http"), origin.port("https")) as host:
+            self.assertEqual(host.tunnel_status(), (1, 0, 0))
+            authority = f"localhost:{origin.port('https')}"
+            connection, status, _ = connect_head(host.port, authority)
+            try:
+                self.assertEqual(status, 200)
+                with fixture.origin_client_context().wrap_socket(
+                        connection, server_hostname="localhost") as tunnel:
+                    payload = b"synthetic\x00tls-upload\xff"
+                    request = (b"POST /upload HTTP/1.1\r\nHost: localhost\r\n"
+                               b"Content-Length: " + str(len(payload)).encode("ascii")
+                               + b"\r\nConnection: close\r\n\r\n" + payload)
+                    tunnel.sendall(request)
+                    response = http.client.HTTPResponse(tunnel)
+                    response.begin()
+                    self.assertEqual((response.status, response.read()), (201, b"UPLOADED"))
+            finally:
+                connection.close()
+            self.assertEqual(origin.accepted_connections("https"), 1)
+            self.assertEqual(origin.accepted_connections("http"), 0)
+            received = origin.transcript.snapshot()
+            self.assertEqual(len(received), 1)
+            self.assertEqual(received[0].transport, "https")
+            self.assertEqual(received[0].request_line, b"POST /upload HTTP/1.1\r\n")
+            self.assertEqual(received[0].body, payload)
+            self.assertEqual(received[0].wire_body, payload)
+            self.assertFalse(any(name.lower() == "proxy-authorization"
+                                 for name, _value in received[0].headers))
+
+            # A normal client still rejects an unrelated origin hostname.
+            # The 200 CONNECT response only establishes an opaque TCP tunnel.
+            connection, status, _ = connect_head(host.port, authority)
+            try:
+                self.assertEqual(status, 200)
+                with self.assertRaises(ssl.SSLCertVerificationError):
+                    fixture.origin_client_context().wrap_socket(
+                        connection, server_hostname="inner.example.invalid")
+            finally:
+                connection.close()
+            self.assertEqual(len(origin.transcript.snapshot()), 1)
+
+            # Deliberately disable only hostname checking for this adversarial
+            # test. MAPP checks the outer authority and cannot see inner SNI
+            # or Host; the fixture CA still verifies the certificate chain.
+            connection, status, _ = connect_head(host.port, authority)
+            try:
+                self.assertEqual(status, 200)
+                context = fixture.origin_client_context()
+                context.check_hostname = False
+                self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+                with context.wrap_socket(connection,
+                                         server_hostname="inner.example.invalid") as tunnel:
+                    tunnel.sendall(b"GET /binary HTTP/1.1\r\n"
+                                   b"Host: inner.example.invalid\r\n"
+                                   b"Connection: close\r\n\r\n")
+                    response = http.client.HTTPResponse(tunnel)
+                    response.begin()
+                    self.assertEqual((response.status, response.read()),
+                                     (200, b"\x00\xffOK"))
+            finally:
+                connection.close()
+            self.assertEqual(origin.accepted_connections("https"), 3)
+            inner = origin.transcript.snapshot()[1]
+            self.assertEqual(inner.transport, "https")
+            self.assertIn(("Host", "inner.example.invalid"), inner.headers)
+            wait_for_active(host, 0)
+
+    def test_denied_authority_and_missing_or_wrong_bearer_never_dial(self):
+        with fixture.OriginFixture("connect-allowed-A") as allowed, \
+                fixture.OriginFixture("connect-denied-B") as denied, \
+                ProductHost(allowed.port("http"), allowed.port("https")) as host:
+            authority = f"localhost:{allowed.port('https')}"
+            cases = (
+                (authority, None, None, 407),
+                (authority, "0" * 64, None, 407),
+                (f"localhost:{denied.port('https')}", TEST_TOKEN, None, 403),
+                (f"127.0.0.1:{allowed.port('https')}", TEST_TOKEN, None, 403),
+                (authority, TEST_TOKEN, f"localhost:{denied.port('https')}", 400),
+            )
+            for target, auth, host_header, expected_status in cases:
+                with self.subTest(target=target, auth=auth, host_header=host_header):
+                    connection, status, _ = connect_head(host.port, target, auth, host_header)
+                    connection.close()
+                    self.assertEqual(status, expected_status)
+                    self.assertEqual(allowed.accepted_connections("https"), 0)
+                    self.assertEqual(denied.accepted_connections("https"), 0)
+                    self.assertEqual(allowed.transcript.snapshot(), ())
+                    self.assertEqual(denied.transcript.snapshot(), ())
+            status, _, body = fixture.request_via_proxy_once(
+                allowed, "http", host.port, "GET", "/ok", proxy_headers=VALID_AUTH)
+            self.assertEqual((status, body), (200, b"OK"))
+            self.assertEqual(allowed.accepted_connections("http"), 1)
+            wait_for_active(host, 0)
+
+    def test_failed_pinned_origin_dial_never_returns_connect_success(self):
+        with fixture.OriginFixture("connect-fail-A") as origin, \
+                socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reserved:
+            # A bound socket with no listen call reserves an unused local port.
+            reserved.bind((fixture.HOST, 0))
+            closed_port = reserved.getsockname()[1]
+            with ProductHost(origin.port("http"), closed_port) as host:
+                authority = f"localhost:{closed_port}".encode("ascii")
+                request = (b"CONNECT " + authority + b" HTTP/1.1\r\nHost: "
+                           + authority + b"\r\nProxy-Authorization: Bearer "
+                           + TEST_TOKEN.encode("ascii") + b"\r\n\r\n")
+                with socket.create_connection((fixture.HOST, host.port),
+                                              timeout=fixture.SOCKET_TIMEOUT) as connection:
+                    connection.settimeout(fixture.SOCKET_TIMEOUT)
+                    connection.sendall(request)
+                    with connection.makefile("rb") as stream:
+                        status, headers, body = read_raw_response(stream)
+                self.assertEqual(status, 502)
+                self.assertLessEqual(len(body), 128)
+                self.assertEqual(
+                    [int(value) for name, value in headers
+                     if name.lower() == "content-length"], [len(body)])
+                self.assertEqual(origin.accepted_connections("http"), 0)
+                self.assertEqual(origin.accepted_connections("https"), 0)
+                wait_for_active(host, 0)
+                status, _, body = fixture.request_via_proxy_once(
+                    origin, "http", host.port, "GET", "/ok", proxy_headers=VALID_AUTH)
+                self.assertEqual((status, body), (200, b"OK"))
+
+    def test_early_opaque_bytes_survive_connect_read_ahead(self):
+        payload = bytes(range(256)) * 160  # 40 KiB spans multiple relay reads.
+        with fixture.OriginFixture("connect-echo-A") as origin, \
+                fixture.RawEchoFixture(payload) as echo, \
+                ProductHost(origin.port("http"), echo.port) as host:
+            connection, status, _ = connect_head(
+                host.port, f"localhost:{echo.port}", early_payload=payload)
+            try:
+                self.assertEqual(status, 200)
+                self.assertEqual(recv_exact(connection, len(payload)), payload)
+                self.assertTrue(echo.received_event.wait(fixture.SOCKET_TIMEOUT))
+                self.assertEqual(echo.received, payload)
+                self.assertEqual(echo.accepted_connections, 1)
+                self.assertEqual(origin.accepted_connections("http"), 0)
+                self.assertEqual(origin.accepted_connections("https"), 0)
+            finally:
+                connection.close()
+            self.assertTrue(echo.peer_closed.wait(fixture.SOCKET_TIMEOUT))
+            wait_for_active(host, 0)
+
+    def test_client_close_and_stop_cancel_both_tunnel_legs(self):
+        with fixture.OriginFixture("connect-cancel-A") as origin, \
+                ProductHost(origin.port("http"), origin.port("https")) as host:
+            authority = f"localhost:{origin.port('https')}"
+
+            def open_held_tunnel():
+                connection, status, _ = connect_head(host.port, authority)
+                self.assertEqual(status, 200)
+                tunnel = fixture.origin_client_context().wrap_socket(
+                    connection, server_hostname="localhost")
+                tunnel.settimeout(fixture.SOCKET_TIMEOUT)
+                tunnel.sendall(b"GET /hold HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                response = http.client.HTTPResponse(tunnel)
+                response.begin()
+                self.assertEqual((response.status, response.read()), (200, b""))
+                self.assertTrue(origin.held_request_ready.wait(fixture.SOCKET_TIMEOUT))
+                wait_for_active(host, 1)
+                self.assertEqual(host.tunnel_status(), (1, 1, 0))
+                return tunnel
+
+            tunnel = open_held_tunnel()
+            tunnel.close()
+            self.assertTrue(origin.held_peer_closed.wait(fixture.SOCKET_TIMEOUT))
+            wait_for_active(host, 0)
+            self.assertEqual(host.tunnel_status(), (1, 0, 0))
+
+            origin.held_request_ready.clear()
+            origin.held_peer_closed.clear()
+            tunnel = open_held_tunnel()
+            try:
+                stopped = host.command("STOP", "STOPPED").split()
+                self.assertEqual(stopped[1:], ["forced", "0", "0"])
+                self.assertEqual(host.tunnel_status(), (0, 0, 0))
+                self.assertTrue(origin.held_peer_closed.wait(fixture.SOCKET_TIMEOUT))
+                try:
+                    self.assertEqual(tunnel.recv(1), b"")
+                except (ConnectionResetError, ConnectionAbortedError, ssl.SSLError):
+                    pass
+            finally:
+                tunnel.close()
             fixture.assert_ports_released((host.port,))
 
 

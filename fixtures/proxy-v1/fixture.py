@@ -229,6 +229,9 @@ class _OriginHandler(BaseHTTPRequestHandler):
         if path == "/events":
             self._stream_events(fixture)
             return
+        if path == "/hold":
+            self._hold_until_peer_closes(fixture)
+            return
         if path == "/disconnect":
             self.send_response(200)
             self.send_header("Content-Length", "12")
@@ -371,6 +374,29 @@ class _OriginHandler(BaseHTTPRequestHandler):
         finally:
             self.close_connection = True
 
+    def _hold_until_peer_closes(self, fixture: "OriginFixture"):
+        """Keep an owned TLS origin leg open to observe tunnel cancellation."""
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        self.wfile.flush()
+        fixture.held_request_ready.set()
+        self.connection.settimeout(0.2)
+        deadline = time.monotonic() + SOCKET_TIMEOUT * 2
+        try:
+            while not fixture.release_events.is_set() and time.monotonic() < deadline:
+                try:
+                    if self.connection.recv(1) == b"":
+                        fixture.held_peer_closed.set()
+                        break
+                except socket.timeout:
+                    continue
+                except OSError:
+                    fixture.held_peer_closed.set()
+                    break
+        finally:
+            self.close_connection = True
+
 
 class OriginFixture:
     """Two local origins sharing one isolated project transcript."""
@@ -380,6 +406,8 @@ class OriginFixture:
         self.transcript = Transcript(project)
         self.first_event_sent = threading.Event()
         self.release_events = threading.Event()
+        self.held_request_ready = threading.Event()
+        self.held_peer_closed = threading.Event()
         self._accept_counts = {"http": 0, "https": 0}
         self._accept_lock = threading.Lock()
         self._servers: dict[str, _OriginServer] = {}
@@ -491,6 +519,110 @@ def request_via_proxy_once(fixture: OriginFixture, transport: str, proxy_port: i
         connection.set_tunnel(HOST, origin_port, headers=dict(proxy_headers))
         return _exchange(connection, method, path, origin_port, headers, body)
     raise ValueError("transport must be http or https")
+
+
+class RawEchoFixture:
+    """One owned TCP target for exact opaque relay checks, not MAPP history."""
+
+    def __init__(self, expected: bytes):
+        if not expected or len(expected) > MAX_BODY:
+            raise ValueError("expected echo payload must be bounded and nonempty")
+        self.expected = expected
+        self.received = b""
+        self.received_event = threading.Event()
+        self.peer_closed = threading.Event()
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._accepted = 0
+        self._connection: Optional[socket.socket] = None
+        self._listener: Optional[socket.socket] = None
+        self._thread: Optional[threading.Thread] = None
+        self.port = 0
+
+    @property
+    def accepted_connections(self) -> int:
+        with self._lock:
+            return self._accepted
+
+    def __enter__(self) -> "RawEchoFixture":
+        self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._listener.bind((HOST, 0))
+        self._listener.listen(1)
+        self._listener.settimeout(0.2)
+        self.port = self._listener.getsockname()[1]
+        self._thread = threading.Thread(target=self._serve, name="fixture-raw-echo")
+        self._thread.start()
+        return self
+
+    def __exit__(self, _kind, _value, _traceback):
+        self.close()
+
+    def _serve(self):
+        assert self._listener is not None
+        listener = self._listener
+        while not self._stop.is_set():
+            try:
+                connection, _address = listener.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            with connection:
+                with self._lock:
+                    self._accepted += 1
+                    self._connection = connection
+                connection.settimeout(0.2)
+                data = bytearray()
+                deadline = time.monotonic() + SOCKET_TIMEOUT
+                while (len(data) < len(self.expected) and not self._stop.is_set() and
+                       time.monotonic() < deadline):
+                    try:
+                        part = connection.recv(len(self.expected) - len(data))
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        break
+                    if not part:
+                        self.peer_closed.set()
+                        break
+                    data.extend(part)
+                self.received = bytes(data)
+                self.received_event.set()
+                if self.received == self.expected:
+                    try:
+                        connection.sendall(self.received)
+                    except OSError:
+                        pass
+                while not self._stop.is_set():
+                    try:
+                        if connection.recv(1) == b"":
+                            self.peer_closed.set()
+                            break
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        self.peer_closed.set()
+                        break
+                with self._lock:
+                    self._connection = None
+
+    def close(self):
+        self._stop.set()
+        with self._lock:
+            connection = self._connection
+        if connection is not None:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        if self._listener is not None:
+            self._listener.close()
+            self._listener = None
+        if self._thread is not None:
+            self._thread.join(timeout=SOCKET_TIMEOUT)
+            if self._thread.is_alive():
+                raise RuntimeError("raw echo origin did not stop")
+            self._thread = None
 
 
 def assert_ports_released(ports: tuple[int, ...]) -> None:
