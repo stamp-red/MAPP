@@ -59,10 +59,17 @@ passthrough.
 
 MAPP can observe the outer CONNECT authority and aggregate active tunnel count.
 Encrypted application requests, responses, and bodies are unavailable for
-readable HTTP history. The local fixture's origin transcript is a test oracle,
-not MAPP live history. Local CA lifecycle, HTTPS termination and origin TLS
-verification by MAPP belong to MAP-180–181; paired live HTTP/HTTPS capture and
-saved project history belong to MAP-182 and later work.
+readable HTTP history in this passthrough mode. The local fixture's origin
+transcript is a test oracle, not MAPP live history.
+
+MAP-181 adds a separate, explicitly authorized inspection mode for HTTP/1.1
+over CONNECT. It needs the client's deliberate trust in the public MAPP CA and
+an explicit origin CA PEM. MAPP verifies the pinned origin's certificate chain
+and CONNECT hostname before accepting the tunnel, then checks the decrypted
+HTTP authority before forwarding. Client trust rejection cannot always be
+distinguished from another client handshake failure. HTTP/2 and WebSocket
+inspection are not yet supported. Paired live HTTP/HTTPS capture and saved
+project history belong to MAP-182 and later work.
 
 ## Verification and remaining gates
 

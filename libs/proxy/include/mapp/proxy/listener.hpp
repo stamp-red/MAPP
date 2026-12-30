@@ -1,10 +1,12 @@
 #pragma once
 
 #include "mapp/proxy/access.hpp"
+#include "mapp/proxy/ca.hpp"
 
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
@@ -31,6 +33,18 @@ enum class StartError {
 
 enum class StopOutcome { already_stopped, drained, forced };
 
+// A diagnostic is scoped to the current listener generation. A failed client
+// handshake cannot always prove why the client rejected the local certificate.
+enum class TlsDiagnostic {
+    none,
+    origin_untrusted,
+    origin_expired,
+    origin_name_mismatch,
+    origin_handshake_failed,
+    client_handshake_failed,
+    local_certificate_unavailable,
+};
+
 // Only a numeric loopback address is accepted. HTTP forwarding is enabled only
 // when an explicit, valid project-bound access gate is configured; the
 // lifecycle-only default remains fail-closed on incoming data.
@@ -42,6 +56,10 @@ struct ListenerConfig {
     std::size_t connection_limit = 128;
     std::chrono::milliseconds idle_timeout{5000};
     std::optional<AccessConfig> forwarding_access;
+    // Both values are required when an HTTPS inspection rule is configured.
+    // The origin trust file is independent of the interception CA.
+    std::shared_ptr<LocalCa> inspection_ca;
+    std::filesystem::path inspection_origin_ca_pem;
 };
 
 struct ListenerStatus {
@@ -57,6 +75,12 @@ struct ListenerStatus {
     bool forwarding_enabled = false;
     bool tls_passthrough_enabled = false;
     std::size_t active_tunnels = 0;
+    bool tls_inspection_enabled = false;
+    std::size_t active_inspections = 0;
+    std::size_t origin_tls_verification_failures = 0;
+    std::size_t origin_tls_handshake_failures = 0;
+    std::size_t client_tls_handshake_failures = 0;
+    TlsDiagnostic last_tls_diagnostic = TlsDiagnostic::none;
     // Opaque CONNECT never exposes an application's encrypted payload.
     bool tunnel_payload_available = false;
 };

@@ -1,12 +1,19 @@
-# Local proxy CA trust (MAP-180 development)
+# Local proxy CA trust and HTTPS inspection (MAP-180/181 development)
 
 MAPP's per-installation interception CA is separate from the HTTPS origin CA,
 the remote proxy server certificate, and client authentication. Its public PEM
 certificate and SHA-256 fingerprint are the only CA values intended for a
 client. Keep the CA's private store outside project directories and exports.
-The MAP-180 library does not install a browser or operating-system trust root
-for you. HTTPS interception still needs MAP-181; MAP-179 CONNECT passthrough
-does not need this CA.
+MAPP does not install a browser or operating-system trust root for you.
+MAP-181's headless listener can inspect an explicitly authorized HTTP/1.1
+CONNECT route when the client trusts this public CA and the operator provides
+a separate, explicit PEM root for the origin. It verifies the origin's chain
+and CONNECT hostname before accepting the tunnel, then presents a short-lived
+certificate for that hostname to the client. A client that rejects the local
+certificate is reported as a handshake failure; the listener cannot always
+prove whether trust was the reason. MAP-179 CONNECT passthrough remains opaque
+and does not use the interception CA. The current listener does not inspect
+HTTP/2, WebSocket upgrades, or HTTP/3 traffic.
 
 On Linux and macOS, the private directory and state file are owner-only. The
 API requires an absolute store path without symlink components. Select a real

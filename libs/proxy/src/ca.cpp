@@ -707,10 +707,16 @@ struct ServerCertificate::Impl {
     Material material;
 };
 
+struct LocalCa::ListenerUseState {
+    std::mutex mutex;
+    std::size_t count = 0;
+};
+
 struct LocalCa::Impl {
     std::filesystem::path directory;
     Material material;
     mutable std::mutex mutex;
+    std::shared_ptr<ListenerUseState> listener_use = std::make_shared<ListenerUseState>();
     bool faulted = false;
 #ifdef _WIN32
     HANDLE lock_handle = INVALID_HANDLE_VALUE;
@@ -753,6 +759,16 @@ LocalCa::LocalCa(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {
 LocalCa::LocalCa(LocalCa&&) noexcept = default;
 LocalCa& LocalCa::operator=(LocalCa&&) noexcept = default;
 LocalCa::~LocalCa() = default;
+
+LocalCa::ListenerLease::ListenerLease(std::shared_ptr<ListenerUseState> state) noexcept
+    : state_(std::move(state)) {}
+
+LocalCa::ListenerLease::~ListenerLease() {
+    if (!state_)
+        return;
+    std::lock_guard guard{state_->mutex};
+    --state_->count;
+}
 
 LocalCa LocalCa::open_or_create(const std::filesystem::path& store_dir, TimePoint now) {
     if (store_dir.empty())
@@ -831,10 +847,26 @@ bool LocalCa::valid_at(TimePoint when) const noexcept {
     }
 }
 
+LocalCa::ListenerLease LocalCa::acquire_listener_lease() const {
+    if (!impl_)
+        fail("Local CA is unavailable");
+    std::lock_guard guard{impl_->mutex};
+    if (impl_->faulted || !certificate_valid_at(impl_->material.cert.get(), Clock::now()))
+        fail("Local CA is unavailable for TLS");
+    std::lock_guard use_guard{impl_->listener_use->mutex};
+    ++impl_->listener_use->count;
+    return ListenerLease{impl_->listener_use};
+}
+
 void LocalCa::rotate(TimePoint now) {
     std::lock_guard guard{impl_->mutex};
     if (impl_->faulted)
         fail("Local CA state requires recovery");
+    {
+        std::lock_guard use_guard{impl_->listener_use->mutex};
+        if (impl_->listener_use->count != 0)
+            fail("Stop active listeners before rotating the local CA");
+    }
     auto replacement = create_ca(now);
     auto bytes = serialize(replacement);
     try {

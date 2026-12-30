@@ -49,17 +49,30 @@ stem, and every certificate subject says `MAPP TEST ONLY`. These private keys ar
 test data. Never install them as real trust roots, load them in a production
 listener, or use them to secure a deployed service. The certificates include
 the `localhost` and `127.0.0.1` names where a server role needs them and have
-validity through December 2126 to keep offline CI reproducible. Only the origin
-role completes a TLS handshake in the standalone fixture test and the MAP-179
-CONNECT integration test. `remote_proxy_client_context()`
+validity through December 2126 to keep offline CI reproducible. The original
+origin role completes a TLS handshake in the standalone fixture test and the
+MAP-179 CONNECT integration test. `remote_proxy_client_context()`
 loads the separate proxy trust and mTLS client identity, but its handshake and
 the inspection CA remain for later proxy and Linux service integration tests.
+
+MAP-181 adds separate `origin-inspection-*-test.crt` and `.key` credentials for
+the real product HTTPS inspection test. These are fixed, public **test-only**
+files; the Python 3.9+ fixture needs no OpenSSL command at runtime.
+`origin-inspection-ca-test.crt` is an origin-verification root, separate from
+the per-installation MAPP interception CA. Its valid `localhost` leaf verifies;
+its expired leaf fails the time check, and its wrong-host leaf fails the DNS SAN
+check. The untrusted `localhost` leaf has a different issuer and fails chain
+verification. `OriginFixture(..., tls_role=...)` selects one leaf, counts raw
+TLS accepts, and records the SNI name supplied by the product proxy. The
+fixture transcript records only HTTP requests that reached the owned origin;
+it is never a MAPP live-history record.
 
 The standalone fixture harness does not implement MAPP forwarding,
 interception, a loopback authentication token, remote outer mTLS, HTTPS
 inspection, history events, or storage admission. The separate `proxy_e2e_http`
-test exercises MAPP's HTTP forwarding, loopback bearer gate and opaque CONNECT
-passthrough. The remaining outcomes need product tests. In particular,
+test exercises MAPP's HTTP forwarding, loopback bearer gate, opaque CONNECT
+passthrough, and verified HTTPS inspection through the product listener.
+The remaining outcomes need product tests. In particular,
 the [MAP-175 synthetic trace](../../docs/proxy-architecture.md#synthetic-trace-for-map-176)
 requires a future `mapp_proxy` integration test to assert its event order,
 drop/disconnect behavior, project history, and negative authorization cases.

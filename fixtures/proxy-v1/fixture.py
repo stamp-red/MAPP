@@ -12,6 +12,7 @@ import http.client
 import json
 import socket
 import ssl
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -90,6 +91,20 @@ def tls_roles() -> dict:
     return metadata
 
 
+def inspection_origin_roles() -> dict:
+    """Additional fixed, public test credentials for MAP-181 origin checks."""
+    ca = FIXTURE_ROOT / "origin-inspection-ca-test.crt"
+    roles = {}
+    for label in ("valid", "expired", "wrong-host", "untrusted"):
+        name = f"origin-inspection-{label}-test"
+        roles[f"inspection_origin_{label.replace('-', '_')}"] = {
+            "certificate": FIXTURE_ROOT / (name + ".crt"),
+            "private_key": FIXTURE_ROOT / (name + ".key"),
+            "trust_certificate": ca,
+        }
+    return roles
+
+
 def origin_client_context() -> ssl.SSLContext:
     """Verify the fixture origin using only its dedicated test CA."""
     role = tls_roles()["roles"]["origin"]
@@ -118,9 +133,11 @@ class _OriginServer(ThreadingHTTPServer):
         self.transport = transport
         self.tls_context: Optional[ssl.SSLContext] = None
         if transport == "https":
-            role = tls_roles()["roles"]["origin"]
+            role = (tls_roles()["roles"] | inspection_origin_roles())[fixture.tls_role]
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.load_cert_chain(str(role["certificate"]), str(role["private_key"]))
+            context.set_servername_callback(
+                lambda _socket, server_name, _context: fixture._record_sni(server_name))
             self.tls_context = context
         super().__init__((HOST, 0), _OriginHandler)
 
@@ -138,6 +155,15 @@ class _OriginServer(ThreadingHTTPServer):
         except Exception:
             connection.close()
             raise
+
+    def handle_error(self, request, client_address):
+        # Product cancellation can close a TLS socket while the fixture's
+        # standard-library HTTP handler is waiting for another request.
+        error = sys.exc_info()[1]
+        if isinstance(error, (BrokenPipeError, ConnectionResetError,
+                              ConnectionAbortedError)):
+            return
+        super().handle_error(request, client_address)
 
 
 class _OriginHandler(BaseHTTPRequestHandler):
@@ -401,8 +427,9 @@ class _OriginHandler(BaseHTTPRequestHandler):
 class OriginFixture:
     """Two local origins sharing one isolated project transcript."""
 
-    def __init__(self, project: str):
+    def __init__(self, project: str, tls_role: str = "origin"):
         self.project = project
+        self.tls_role = tls_role
         self.transcript = Transcript(project)
         self.first_event_sent = threading.Event()
         self.release_events = threading.Event()
@@ -410,6 +437,7 @@ class OriginFixture:
         self.held_peer_closed = threading.Event()
         self._accept_counts = {"http": 0, "https": 0}
         self._accept_lock = threading.Lock()
+        self._server_names: list[Optional[str]] = []
         self._servers: dict[str, _OriginServer] = {}
         self._threads: list[threading.Thread] = []
         self._started: set[str] = set()
@@ -446,6 +474,15 @@ class OriginFixture:
         """Raw origin TCP accepts, including connections without an HTTP row."""
         with self._accept_lock:
             return self._accept_counts[transport]
+
+    def _record_sni(self, server_name: Optional[str]) -> None:
+        with self._accept_lock:
+            self._server_names.append(server_name)
+
+    def server_names(self) -> tuple[Optional[str], ...]:
+        """Observed origin TLS SNI, including handshakes rejected by a client."""
+        with self._accept_lock:
+            return tuple(self._server_names)
 
     def close(self) -> None:
         if not self._servers:
