@@ -6,6 +6,12 @@ From a shell configured for the chosen compiler, run `cmake --workflow --preset 
 
 The project library uses SQLite from the Windows 10 or later SDK with MSVC. Other compilers require system SQLite headers and libraries (for example `libsqlite3-dev` on Ubuntu). CMake downloads nothing.
 
+## Cross-platform core CI
+
+The pull request workflow builds the same `check-core` preset from a fresh directory in three named jobs: Linux x64 with GCC on `ubuntu-24.04`, Windows x64 with MSVC on `windows-2025`, and macOS arm64 with AppleClang on `macos-15`. Each job checks its host and CMake-selected compiler family and target, runs the complete headless CTest suite, and prints the actual CMake and Ninja versions and a nonzero test-name inventory. The Windows job discovers the installed Visual Studio and initializes its x64 developer shell before configuring. The current hosted `windows-2025` image has Visual Studio 2026; local VS 2022 is still a supported reference toolchain. Linux checks for system SQLite development files; macOS checks the selected SDK's SQLite files; Windows uses the SDK's `winsqlite3`.
+
+The existing roadmap, agent, whitespace and Linux Clang sanitizer checks remain separate. The final required **MAPP checks** job succeeds only if all five preceding jobs succeed. A failed, canceled or skipped platform job therefore fails the gate. The workflow uses read-only repository permissions, a pinned checkout and no persisted checkout credentials. It never builds Qt. For the live platform evidence, compare the `MAPP_TESTS` name lists from each job; a label or a compiler on PATH alone is not proof of the compiler CMake actually selected. [Contributor setup](guides/quickstart.md) reproduces the same local preset.
+
 Run `build/core-debug/mapp profile describe lines-v1` to see the profile. [Compare the two delivery files](lines-v1.md#compare-files) and check the [fixture answers](../fixtures/lines-v1/README.md).
 
 ## Linux Clang sanitizers
