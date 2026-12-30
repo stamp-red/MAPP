@@ -126,6 +126,10 @@ class _OriginServer(ThreadingHTTPServer):
 
     def get_request(self):
         connection, address = super().get_request()
+        # Count the raw TCP accept before TLS, including failed handshakes.
+        # A transcript only counts parsed HTTP requests and cannot prove that
+        # a denied proxy request made no upstream connection.
+        self.fixture._record_accept(self.transport)
         connection.settimeout(SOCKET_TIMEOUT)
         if self.tls_context is None:
             return connection, address
@@ -235,6 +239,84 @@ class _OriginHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             self.connection.shutdown(socket.SHUT_RDWR)
             return
+        if path == "/response-trailer":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Trailer", "X-End")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(b"5\r\nhello\r\n0\r\nX-End: yes\r\n\r\n")
+                self.wfile.flush()
+            self.close_connection = True
+            return
+        if path == "/response-close-delimited":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(b"CLOSE-BODY")
+                self.wfile.flush()
+            self.close_connection = True
+            return
+        if path == "/response-empty-chunked":
+            self.send_response(200)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+            self.close_connection = True
+            return
+        if path == "/response-extra":
+            if self.command != "HEAD":
+                # One TCP write reliably puts the forged response in the
+                # proxy parser's read-ahead buffer, not just the kernel queue.
+                self.connection.sendall(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n"
+                    b"Connection: close\r\n\r\nONE"
+                    b"HTTP/1.1 299 Fake\r\nContent-Length: 4\r\n"
+                    b"Connection: close\r\n\r\nFAKE")
+            self.close_connection = True
+            return
+        if path == "/response-framing":
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.send_header("Connection", "Content-Length")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(b"OK")
+                self.wfile.flush()
+            self.close_connection = True
+            return
+        if path == "/response-comma-length":
+            self.send_response(200)
+            self.send_header("Content-Length", "2, 2")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(b"OK")
+                self.wfile.flush()
+            self.close_connection = True
+            return
+        if path == "/response-secret-trailer":
+            self.send_response(200)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Trailer", "Proxy-Authenticate")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if self.command != "HEAD":
+                try:
+                    self.wfile.write(
+                        b"2\r\nOK\r\n0\r\nProxy-Authenticate: Basic fixture-only\r\n\r\n")
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
+                    pass  # The proxy may reject after reading the response headers.
+            self.close_connection = True
+            return
         responses = {
             "/ok": (200, b"OK"),
             "/upload": (201, b"UPLOADED"),
@@ -290,6 +372,8 @@ class OriginFixture:
         self.transcript = Transcript(project)
         self.first_event_sent = threading.Event()
         self.release_events = threading.Event()
+        self._accept_counts = {"http": 0, "https": 0}
+        self._accept_lock = threading.Lock()
         self._servers: dict[str, _OriginServer] = {}
         self._threads: list[threading.Thread] = []
         self._started: set[str] = set()
@@ -317,6 +401,15 @@ class OriginFixture:
 
     def ports(self) -> tuple[int, ...]:
         return tuple(server.server_port for server in self._servers.values())
+
+    def _record_accept(self, transport: str) -> None:
+        with self._accept_lock:
+            self._accept_counts[transport] += 1
+
+    def accepted_connections(self, transport: str) -> int:
+        """Raw origin TCP accepts, including connections without an HTTP row."""
+        with self._accept_lock:
+            return self._accept_counts[transport]
 
     def close(self) -> None:
         if not self._servers:

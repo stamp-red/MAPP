@@ -51,9 +51,11 @@ endif()
 
 include(cmake/BoostAsio.cmake)
 mapp_add_boost_asio_headers()
-add_library(mapp_proxy STATIC libs/proxy/src/listener.cpp)
+include(cmake/BoostBeast.cmake)
+mapp_add_boost_beast_headers()
+add_library(mapp_proxy STATIC libs/proxy/src/listener.cpp libs/proxy/src/access.cpp)
 target_include_directories(mapp_proxy PUBLIC libs/proxy/include)
-target_link_libraries(mapp_proxy PRIVATE mapp_boost_asio)
+target_link_libraries(mapp_proxy PRIVATE mapp_boost_beast)
 target_compile_features(mapp_proxy PUBLIC cxx_std_20)
 
 add_executable(mapp apps/cli/main.cpp)
@@ -61,11 +63,19 @@ target_link_libraries(mapp PRIVATE mapp_compare)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(test_proxy_access tests/auth-policy.cpp)
+    target_link_libraries(test_proxy_access PRIVATE mapp_proxy)
+    add_test(NAME proxy_access COMMAND test_proxy_access)
+
     add_executable(test_proxy_listener tests/proxy-listener.cpp)
     target_link_libraries(test_proxy_listener PRIVATE mapp_proxy mapp_boost_asio)
     add_test(NAME proxy_listener COMMAND test_proxy_listener)
 
     find_package(Python3 3.9 COMPONENTS Interpreter REQUIRED)
+    add_executable(proxy_e2e_host tests/proxy-e2e-host.cpp)
+    target_link_libraries(proxy_e2e_host PRIVATE mapp_proxy)
+    add_test(NAME proxy_e2e_http COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-e2e.py" $<TARGET_FILE:proxy_e2e_host>)
     add_test(NAME proxy_fixture COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-fixture.py")
 

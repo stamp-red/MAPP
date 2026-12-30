@@ -1,6 +1,9 @@
 #include "mapp/proxy/listener.hpp"
 
 #include <boost/asio.hpp>
+#include <boost/beast/core.hpp>
+#include <boost/beast/http/chunk_encode.hpp>
+#include <boost/beast/http.hpp>
 
 #include <algorithm>
 #include <array>
@@ -8,11 +11,14 @@
 #include <condition_variable>
 #include <exception>
 #include <future>
+#include <optional>
 #include <mutex>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -21,8 +27,16 @@
 namespace mapp::proxy {
 namespace {
 namespace asio = boost::asio;
+namespace beast = boost::beast;
+namespace http = beast::http;
 using tcp = asio::ip::tcp;
 using ErrorCode = boost::system::error_code;
+using Request = http::request<http::dynamic_body>;
+using Response = http::response<http::dynamic_body>;
+constexpr std::size_t max_header_bytes = 64 * 1024;
+constexpr std::size_t max_request_body_bytes = 1 * 1024 * 1024;
+constexpr std::size_t max_response_body_bytes = 2 * 1024 * 1024;
+constexpr std::size_t max_buffered_forwarding_connections = 16;
 static_assert(std::is_nothrow_move_constructible_v<ListenerStatus>);
 
 bool valid_project_id(const std::string& id) {
@@ -37,6 +51,143 @@ bool valid_limits(const ListenerConfig& config) {
            config.idle_timeout <= std::chrono::seconds{60};
 }
 
+std::string lower_ascii(std::string_view value) {
+    std::string result(value);
+    std::transform(result.begin(), result.end(), result.begin(), [](unsigned char c) {
+        return static_cast<char>(c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c);
+    });
+    return result;
+}
+
+// HTTP/1.1 framing fields are checked before any origin dial. Repeated
+// Content-Length or mixed Content-Length/Transfer-Encoding is rejected even
+// if a parser could otherwise choose one interpretation.
+template <class Message>
+bool unambiguous_framing(const Message& request) {
+    std::size_t lengths = 0;
+    std::size_t encodings = 0;
+    for (const auto& field : request.base()) {
+        if (field.name() == http::field::content_length) {
+            ++lengths;
+            const auto value = std::string_view(field.value().data(), field.value().size());
+            if (value.empty() || value.size() > 20 ||
+                !std::all_of(value.begin(), value.end(), [](unsigned char c) {
+                    return c >= '0' && c <= '9';
+                }))
+                return false;
+        }
+        if (field.name() == http::field::transfer_encoding) {
+            ++encodings;
+            const auto value = std::string_view(field.value().data(), field.value().size());
+            // Beast removes chunk framing but does not decode other transfer
+            // codings. Forwarding one unchanged would misdescribe the body.
+            if (lower_ascii(value) != "chunked")
+                return false;
+        }
+    }
+    return lengths <= 1 && encodings <= 1 && !(lengths && encodings);
+}
+
+std::vector<std::string> connection_tokens(const http::fields& fields);
+
+template <class Message>
+std::optional<std::vector<std::string>> declared_trailers(const Message& request) {
+    std::vector<std::string> names;
+    const auto nominated = connection_tokens(request.base());
+    std::size_t declarations = 0;
+    for (const auto& field : request.base()) {
+        if (field.name() != http::field::trailer)
+            continue;
+        if (++declarations != 1 || field.value().size() > 1024 || !request.chunked())
+            return std::nullopt;
+        std::string_view remaining(field.value().data(), field.value().size());
+        while (!remaining.empty()) {
+            const auto comma = remaining.find(',');
+            auto token = remaining.substr(0, comma);
+            const auto first = token.find_first_not_of(" \t");
+            if (first == std::string_view::npos)
+                return std::nullopt;
+            token.remove_prefix(first);
+            token.remove_suffix(token.size() - token.find_last_not_of(" \t") - 1);
+            if (token.empty() || token.size() > 64 ||
+                !std::all_of(token.begin(), token.end(), [](unsigned char c) {
+                    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                           (c >= '0' && c <= '9') || c == '-';
+                }))
+                return std::nullopt;
+            auto name = lower_ascii(token);
+            if (name == "host" || name == "content-length" || name == "transfer-encoding" ||
+                name == "trailer" || name == "connection" || name == "proxy-connection" ||
+                name == "proxy-authorization" || name == "authorization" ||
+                name == "proxy-authenticate" || name == "keep-alive" ||
+                name == "cookie" || name == "upgrade" || name == "te" ||
+                std::find(nominated.begin(), nominated.end(), name) != nominated.end() ||
+                request.base().count(beast::string_view(name.data(), name.size())) != 0 ||
+                std::find(names.begin(), names.end(), name) != names.end())
+                return std::nullopt;
+            names.push_back(std::move(name));
+            if (names.size() > 16)
+                return std::nullopt;
+            if (comma == std::string_view::npos)
+                break;
+            remaining.remove_prefix(comma + 1);
+        }
+    }
+    return names;
+}
+
+std::vector<std::string> connection_tokens(const http::fields& fields) {
+    std::vector<std::string> connection_fields;
+    for (const auto& field : fields) {
+        // Some explicitly configured proxy clients still send the legacy
+        // Proxy-Connection field. Treat its nominations as hop-local too.
+        if (field.name() != http::field::connection &&
+            field.name() != http::field::proxy_connection)
+            continue;
+        std::string_view remaining(field.value().data(), field.value().size());
+        while (!remaining.empty()) {
+            const auto comma = remaining.find(',');
+            auto token = remaining.substr(0, comma);
+            const auto first = token.find_first_not_of(" \t");
+            if (first != std::string_view::npos) {
+                token.remove_prefix(first);
+                token.remove_suffix(token.size() - token.find_last_not_of(" \t") - 1);
+                connection_fields.push_back(lower_ascii(token));
+            }
+            if (comma == std::string_view::npos)
+                break;
+            remaining.remove_prefix(comma + 1);
+        }
+    }
+    return connection_fields;
+}
+
+bool unsafe_connection_nominations(const http::fields& fields) {
+    for (const auto& name : connection_tokens(fields)) {
+        if (name == "host" || name == "content-length" || name == "transfer-encoding" ||
+            name == "trailer" || name == "proxy-authorization" ||
+            name == "proxy-authenticate" || name == "authorization" ||
+            name == "expect")
+            return true;
+    }
+    return false;
+}
+
+void strip_hop_by_hop(http::fields& fields) {
+    const auto connection_fields = connection_tokens(fields);
+    for (const auto& name : connection_fields)
+        fields.erase(beast::string_view(name.data(), name.size()));
+    fields.erase(http::field::connection);
+    fields.erase("Proxy-Connection");
+    fields.erase("Keep-Alive");
+    fields.erase("Proxy-Authenticate");
+    fields.erase("Proxy-Authorization");
+    fields.erase(http::field::upgrade);
+    fields.erase(http::field::te);
+    // Transfer-Encoding is deliberately rebuilt on this hop by Beast's
+    // serializer when the decoded message is marked chunked.
+}
+
 struct Run;
 
 struct Session : std::enable_shared_from_this<Session> {
@@ -48,12 +199,46 @@ struct Session : std::enable_shared_from_this<Session> {
     std::size_t id;
     tcp::socket socket;
     asio::steady_timer timer;
+    const std::chrono::milliseconds idle_timeout;
+    std::shared_ptr<const AccessGate> access;
+    beast::flat_buffer client_buffer;
+    beast::flat_buffer upstream_buffer;
+    std::unique_ptr<http::request_parser<http::dynamic_body>> request_parser;
+    std::unique_ptr<Request> request;
+    std::unique_ptr<http::request_serializer<http::dynamic_body>> request_serializer;
+    std::unique_ptr<http::response<http::empty_body>> continue_response;
+    std::optional<Authorization> authorized_request;
+    std::vector<std::string> trailer_names;
+    http::fields outbound_trailers;
+    std::unique_ptr<http::response_parser<http::dynamic_body>> response_parser;
+    std::unique_ptr<Response> response;
+    std::unique_ptr<http::response_serializer<http::dynamic_body>> response_serializer;
+    std::vector<std::string> response_trailer_names;
+    http::fields outbound_response_trailers;
+    std::unique_ptr<http::response<http::string_body>> error_response;
+    std::unique_ptr<tcp::socket> upstream;
+    bool client_keep_alive = false;
+    bool head_request = false;
+    bool generated_continue = false;
     std::array<char, 1> first_byte{};
     bool closed = false;
 
     Session(std::shared_ptr<Run> run, std::size_t session_id, tcp::socket accepted,
             std::chrono::milliseconds idle_timeout);
     void start();
+    void refresh_idle_timer();
+    void read_request();
+    void handle_request_header();
+    void read_request_body();
+    void finish_request();
+    void connect_origin();
+    void write_origin_request();
+    void read_response();
+    void handle_response_header();
+    void read_response_body();
+    void write_response(bool interim);
+    void response_sent(bool interim);
+    void send_error(http::status status);
     void close();
 };
 
@@ -67,6 +252,7 @@ struct Run : std::enable_shared_from_this<Run> {
     bool accepting = true; // accessed only by the io_context worker
     const std::string project_id;
     const std::uint64_t generation;
+    std::shared_ptr<const AccessGate> access;
     std::size_t connection_limit;
     std::chrono::milliseconds idle_timeout;
     std::atomic<std::size_t> active{0};
@@ -76,9 +262,10 @@ struct Run : std::enable_shared_from_this<Run> {
     std::condition_variable active_changed;
     bool emergency_requested = false; // protected by active_mutex
 
-    explicit Run(const ListenerConfig& config)
+    Run(const ListenerConfig& config, std::shared_ptr<const AccessGate> gate)
         : project_id(config.project_id), generation(config.generation),
-          connection_limit(config.connection_limit), idle_timeout(config.idle_timeout) {}
+          access(std::move(gate)), connection_limit(config.connection_limit),
+          idle_timeout(config.idle_timeout) {}
 
     ~Run() {
         context.stop();
@@ -188,20 +375,499 @@ struct Run : std::enable_shared_from_this<Run> {
 Session::Session(std::shared_ptr<Run> run, std::size_t session_id, tcp::socket accepted,
                  std::chrono::milliseconds idle_timeout)
     : owner(run), project_id(run->project_id), generation(run->generation), id(session_id),
-      socket(std::move(accepted)), timer(socket.get_executor()) {
-    timer.expires_after(idle_timeout);
-}
+      socket(std::move(accepted)), timer(socket.get_executor()), idle_timeout(idle_timeout),
+      access(run->access), client_buffer(max_request_body_bytes + max_header_bytes),
+      upstream_buffer(max_response_body_bytes + max_header_bytes) {}
 
 void Session::start() {
+    refresh_idle_timer();
+    if (access) {
+        read_request();
+        return;
+    }
+    // The lifecycle-only mode remains fail-closed. It never interprets or
+    // forwards client bytes, even if a caller binds and connects successfully.
+    auto self = shared_from_this();
+    socket.async_read_some(asio::buffer(first_byte),
+                           [self](const ErrorCode&, std::size_t) { self->close(); });
+}
+
+void Session::refresh_idle_timer() {
+    if (closed)
+        return;
+    timer.expires_after(idle_timeout);
     auto self = shared_from_this();
     timer.async_wait([self](const ErrorCode& error) {
         if (!error)
             self->close();
     });
-    // This milestone never interprets or forwards client bytes. A configured
-    // loopback client can connect for lifecycle tests, but any data closes it.
-    socket.async_read_some(asio::buffer(first_byte),
-                           [self](const ErrorCode&, std::size_t) { self->close(); });
+}
+
+void Session::read_request() {
+    if (closed)
+        return;
+    authorized_request.reset();
+    trailer_names.clear();
+    outbound_trailers.clear();
+    generated_continue = false;
+    request_parser = std::make_unique<http::request_parser<http::dynamic_body>>();
+    request_parser->header_limit(max_header_bytes);
+    request_parser->body_limit(max_request_body_bytes);
+    refresh_idle_timer();
+    auto self = shared_from_this();
+    http::async_read_header(socket, client_buffer, *request_parser,
+                     [self](const ErrorCode& error, std::size_t) {
+                         if (self->closed)
+                             return;
+                         if (error == http::error::end_of_stream || error == asio::error::eof) {
+                             self->close();
+                         } else if (error == http::error::body_limit) {
+                             self->send_error(http::status::payload_too_large);
+                         } else if (error) {
+                             self->send_error(http::status::bad_request);
+                         } else {
+                             self->handle_request_header();
+                         }
+                     });
+}
+
+void Session::handle_request_header() {
+    const auto& header = request_parser->get();
+    if (header.version() != 11 || !unambiguous_framing(header) ||
+        unsafe_connection_nominations(header.base())) {
+        send_error(http::status::bad_request);
+        return;
+    }
+    if (header.base().count(http::field::upgrade) != 0) {
+        send_error(http::status::not_implemented);
+        return;
+    }
+    if (header.method() == http::verb::connect) {
+        send_error(http::status::not_implemented);
+        return;
+    }
+
+    std::vector<std::string_view> credentials;
+    std::string_view host;
+    std::size_t host_count = 0;
+    std::size_t expect_count = 0;
+    bool continue_expected = false;
+    for (const auto& field : header.base()) {
+        if (field.name() == http::field::proxy_authorization)
+            credentials.emplace_back(field.value().data(), field.value().size());
+        if (field.name() == http::field::host) {
+            host = std::string_view(field.value().data(), field.value().size());
+            ++host_count;
+        }
+        if (field.name() == http::field::expect) {
+            ++expect_count;
+            continue_expected = lower_ascii(std::string_view(field.value().data(),
+                                                             field.value().size())) ==
+                                "100-continue";
+        }
+    }
+    if (host_count != 1) {
+        send_error(http::status::bad_request);
+        return;
+    }
+    if (expect_count > 1 || (expect_count && !continue_expected)) {
+        send_error(http::status::expectation_failed);
+        return;
+    }
+    const auto target = std::string_view(header.target().data(), header.target().size());
+    const auto authorized = access->authorize_http(project_id, generation, credentials, target, host);
+    if (!authorized) {
+        switch (authorized.error) {
+        case AccessError::missing_or_duplicate_credential:
+        case AccessError::invalid_credential:
+            send_error(http::status::proxy_authentication_required);
+            break;
+        case AccessError::malformed_target:
+        case AccessError::authority_mismatch:
+            send_error(http::status::bad_request);
+            break;
+        default:
+            send_error(http::status::forbidden);
+            break;
+        }
+        return;
+    }
+
+    const auto trailers = declared_trailers(header);
+    if (!trailers) {
+        send_error(http::status::bad_request);
+        return;
+    }
+    trailer_names = *trailers;
+    if (!trailer_names.empty())
+        request_parser->merge_all_trailers(true);
+    authorized_request = authorized;
+    client_keep_alive = header.keep_alive();
+    head_request = header.method() == http::verb::head;
+    if (continue_expected && !request_parser->is_done()) {
+        generated_continue = true;
+        continue_response = std::make_unique<http::response<http::empty_body>>(
+            static_cast<http::status>(100), 11);
+        refresh_idle_timer();
+        auto self = shared_from_this();
+        http::async_write(socket, *continue_response,
+                          [self](const ErrorCode& error, std::size_t) {
+                              if (self->closed)
+                                  return;
+                              self->continue_response.reset();
+                              if (error)
+                                  self->close();
+                              else
+                                  self->read_request_body();
+                          });
+        return;
+    }
+    read_request_body();
+}
+
+void Session::read_request_body() {
+    if (request_parser->is_done()) {
+        finish_request();
+        return;
+    }
+    refresh_idle_timer();
+    auto self = shared_from_this();
+    http::async_read(socket, client_buffer, *request_parser,
+                     [self](const ErrorCode& error, std::size_t) {
+                         if (self->closed)
+                             return;
+                         if (error == http::error::body_limit)
+                             self->send_error(http::status::payload_too_large);
+                         else if (error)
+                             self->send_error(http::status::bad_request);
+                         else
+                             self->finish_request();
+                     });
+}
+
+void Session::finish_request() {
+    request = std::make_unique<Request>(request_parser->release());
+    request_parser.reset();
+    if (!unambiguous_framing(*request) || unsafe_connection_nominations(request->base()) ||
+        request->base().count(http::field::host) != 1) {
+        send_error(http::status::bad_request);
+        return;
+    }
+    for (const auto& name : trailer_names) {
+        const auto key = beast::string_view(name.data(), name.size());
+        bool found = false;
+        for (const auto& field : request->base()) {
+            if (lower_ascii(std::string_view(field.name_string().data(),
+                                             field.name_string().size())) == name) {
+                outbound_trailers.insert(field.name_string(), field.value());
+                found = true;
+            }
+        }
+        if (!found) {
+            send_error(http::status::bad_request);
+            return;
+        }
+        request->base().erase(key);
+    }
+    request->target(authorized_request->origin_target);
+    if (generated_continue)
+        request->base().erase(http::field::expect);
+    strip_hop_by_hop(request->base());
+    request->keep_alive(false); // One authorized origin connection per request.
+    connect_origin();
+}
+
+void Session::connect_origin() {
+    ErrorCode error;
+    const auto address = asio::ip::make_address(authorized_request->origin.address, error);
+    if (error || !address.is_loopback()) {
+        send_error(http::status::forbidden);
+        return;
+    }
+    upstream = std::make_unique<tcp::socket>(socket.get_executor());
+    refresh_idle_timer();
+    auto self = shared_from_this();
+    upstream->async_connect(tcp::endpoint(address, authorized_request->origin.port),
+                            [self](const ErrorCode& connected) {
+                                if (self->closed)
+                                    return;
+                                if (connected) {
+                                    self->send_error(http::status::bad_gateway);
+                                    return;
+                                }
+                                self->write_origin_request();
+                            });
+}
+
+void Session::write_origin_request() {
+    refresh_idle_timer();
+    auto self = shared_from_this();
+    if (!request->chunked()) {
+        http::async_write(*upstream, *request, [self](const ErrorCode& error, std::size_t) {
+            if (self->closed)
+                return;
+            if (error)
+                self->send_error(http::status::bad_gateway);
+            else
+                self->read_response();
+        });
+        return;
+    }
+    request_serializer = std::make_unique<http::request_serializer<http::dynamic_body>>(*request);
+    http::async_write_header(*upstream, *request_serializer,
+                             [self](const ErrorCode& header_error, std::size_t) {
+                                 if (self->closed)
+                                     return;
+                                 if (header_error) {
+                                     self->send_error(http::status::bad_gateway);
+                                     return;
+                                 }
+                                 const auto write_last = [self] {
+                                     asio::async_write(*self->upstream,
+                                                       http::make_chunk_last(self->outbound_trailers),
+                                                       [self](const ErrorCode& last_error,
+                                                              std::size_t) {
+                                                           if (self->closed)
+                                                               return;
+                                                           self->request_serializer.reset();
+                                                           if (last_error)
+                                                               self->send_error(
+                                                                   http::status::bad_gateway);
+                                                           else
+                                                               self->read_response();
+                                                       });
+                                 };
+                                 if (self->request->body().size() == 0) {
+                                     write_last();
+                                     return;
+                                 }
+                                 asio::async_write(*self->upstream,
+                                                   http::make_chunk(self->request->body().data()),
+                                                   [self, write_last](const ErrorCode& body_error,
+                                                                      std::size_t) {
+                                                       if (self->closed)
+                                                           return;
+                                                       if (body_error)
+                                                           self->send_error(
+                                                               http::status::bad_gateway);
+                                                       else
+                                                           write_last();
+                                                   });
+                             });
+}
+
+void Session::read_response() {
+    if (closed)
+        return;
+    response_trailer_names.clear();
+    outbound_response_trailers.clear();
+    response_parser = std::make_unique<http::response_parser<http::dynamic_body>>();
+    response_parser->header_limit(max_header_bytes);
+    response_parser->body_limit(max_response_body_bytes);
+    if (head_request)
+        response_parser->skip(true);
+    refresh_idle_timer();
+    auto self = shared_from_this();
+    http::async_read_header(*upstream, upstream_buffer, *response_parser,
+                            [self](const ErrorCode& error, std::size_t) {
+                                if (self->closed)
+                                    return;
+                                if (error)
+                                    self->send_error(http::status::bad_gateway);
+                                else
+                                    self->handle_response_header();
+                            });
+}
+
+void Session::handle_response_header() {
+    const auto& header = response_parser->get();
+    if (!unambiguous_framing(header) || unsafe_connection_nominations(header.base()) ||
+        (header.result_int() >= 100 && header.result_int() < 200 &&
+         (header.chunked() || header.has_content_length())) ||
+        header.result() == http::status::switching_protocols) {
+        send_error(http::status::bad_gateway);
+        return;
+    }
+    const auto trailers = declared_trailers(header);
+    if (!trailers) {
+        send_error(http::status::bad_gateway);
+        return;
+    }
+    // A HEAD response advertises the representation's framing but has no
+    // payload or actual trailer section on this connection.
+    if (!head_request)
+        response_trailer_names = *trailers;
+    if (!response_trailer_names.empty())
+        response_parser->merge_all_trailers(true);
+    read_response_body();
+}
+
+void Session::read_response_body() {
+    if (response_parser->is_done()) {
+        const auto status = response_parser->get().result_int();
+        write_response(status >= 100 && status < 200);
+        return;
+    }
+    refresh_idle_timer();
+    auto self = shared_from_this();
+    http::async_read(*upstream, upstream_buffer, *response_parser,
+                     [self](const ErrorCode& error, std::size_t) {
+                         if (self->closed)
+                             return;
+                         if (error) {
+                             self->send_error(http::status::bad_gateway);
+                             return;
+                         }
+                         const auto status = self->response_parser->get().result_int();
+                         self->write_response(status >= 100 && status < 200);
+                     });
+}
+
+void Session::write_response(bool interim) {
+    response = std::make_unique<Response>(response_parser->release());
+    response_parser.reset();
+    if (interim && response->result_int() == 100 && generated_continue) {
+        response.reset();
+        read_response();
+        return;
+    }
+    for (const auto& name : response_trailer_names) {
+        const auto key = beast::string_view(name.data(), name.size());
+        bool found = false;
+        for (const auto& field : response->base()) {
+            if (lower_ascii(std::string_view(field.name_string().data(),
+                                             field.name_string().size())) == name) {
+                outbound_response_trailers.insert(field.name_string(), field.value());
+                found = true;
+            }
+        }
+        if (!found) {
+            send_error(http::status::bad_gateway);
+            return;
+        }
+        response->base().erase(key);
+    }
+    // The origin may delimit a valid response by closing its connection.
+    // After buffering it, give the client an explicit length before allowing
+    // client-side keep-alive; otherwise the client would wait for an EOF that
+    // this proxy would never send.
+    if (!interim && !head_request && !response->has_content_length() &&
+        !response->chunked() && response->need_eof() &&
+        response->result() != http::status::no_content &&
+        response->result() != http::status::not_modified) {
+        response->content_length(response->body().size());
+    }
+    if (response->need_eof() && !response->chunked() && !response->has_content_length())
+        client_keep_alive = false;
+    strip_hop_by_hop(response->base());
+    response->keep_alive(interim || client_keep_alive);
+    refresh_idle_timer();
+    auto self = shared_from_this();
+    if (head_request && !interim) {
+        response_serializer =
+            std::make_unique<http::response_serializer<http::dynamic_body>>(*response);
+        http::async_write_header(socket, *response_serializer,
+                                 [self](const ErrorCode& error, std::size_t) {
+                                     if (self->closed)
+                                         return;
+                                     self->response_serializer.reset();
+                                     if (error)
+                                         self->close();
+                                     else
+                                         self->response_sent(false);
+                                 });
+        return;
+    }
+    if (!response->chunked()) {
+        http::async_write(socket, *response, [self, interim](const ErrorCode& error,
+                                                              std::size_t) {
+            if (self->closed)
+                return;
+            if (error)
+                self->close();
+            else
+                self->response_sent(interim);
+        });
+        return;
+    }
+    response_serializer =
+        std::make_unique<http::response_serializer<http::dynamic_body>>(*response);
+    http::async_write_header(socket, *response_serializer,
+                             [self, interim](const ErrorCode& header_error, std::size_t) {
+                                 if (self->closed)
+                                     return;
+                                 if (header_error) {
+                                     self->close();
+                                     return;
+                                 }
+                                 const auto write_last = [self, interim] {
+                                     asio::async_write(self->socket,
+                                                       http::make_chunk_last(
+                                                           self->outbound_response_trailers),
+                                                       [self, interim](const ErrorCode& last_error,
+                                                                       std::size_t) {
+                                                           if (self->closed)
+                                                               return;
+                                                           self->response_serializer.reset();
+                                                           if (last_error)
+                                                               self->close();
+                                                           else
+                                                               self->response_sent(interim);
+                                                       });
+                                 };
+                                 if (self->response->body().size() == 0) {
+                                     write_last();
+                                     return;
+                                 }
+                                 asio::async_write(self->socket,
+                                                   http::make_chunk(self->response->body().data()),
+                                                   [self, write_last](const ErrorCode& body_error,
+                                                                      std::size_t) {
+                                                       if (self->closed)
+                                                           return;
+                                                       if (body_error)
+                                                           self->close();
+                                                       else
+                                                           write_last();
+                                                   });
+                             });
+}
+
+void Session::response_sent(bool interim) {
+    response.reset();
+    if (interim) {
+        read_response();
+        return;
+    }
+    ErrorCode ignored;
+    upstream->shutdown(tcp::socket::shutdown_both, ignored);
+    upstream->close(ignored);
+    upstream.reset();
+    // Read-ahead from this origin must not be interpreted as the next
+    // authorized request's response, which uses a fresh origin connection.
+    upstream_buffer.consume(upstream_buffer.size());
+    request.reset();
+    auto run = owner.lock();
+    if (client_keep_alive && run && run->accepting)
+        read_request();
+    else
+        close();
+}
+
+void Session::send_error(http::status status) {
+    if (closed)
+        return;
+    error_response = std::make_unique<http::response<http::string_body>>(status, 11);
+    error_response->set(http::field::content_type, "text/plain; charset=utf-8");
+    if (status == http::status::proxy_authentication_required)
+        error_response->set(http::field::proxy_authenticate, "Bearer realm=\"MAPP\"");
+    error_response->body() = "MAPP proxy request rejected\n";
+    error_response->keep_alive(false);
+    error_response->prepare_payload();
+    refresh_idle_timer();
+    auto self = shared_from_this();
+    http::async_write(socket, *error_response,
+                      [self](const ErrorCode&, std::size_t) { self->close(); });
 }
 
 void Session::close() {
@@ -217,6 +883,11 @@ void Session::close() {
     socket.cancel(ignored);
     socket.shutdown(tcp::socket::shutdown_both, ignored);
     socket.close(ignored);
+    if (upstream) {
+        upstream->cancel(ignored);
+        upstream->shutdown(tcp::socket::shutdown_both, ignored);
+        upstream->close(ignored);
+    }
     if (auto run = owner.lock())
         run->remove_session(id);
 }
@@ -277,6 +948,21 @@ StartResult Listener::start(const ListenerConfig& config) {
     if (!valid_limits(config))
         return failed(StartError::invalid_limits);
 
+    std::shared_ptr<const AccessGate> access;
+    if (config.forwarding_access) {
+        if (config.connection_limit > max_buffered_forwarding_connections)
+            return failed(StartError::invalid_limits);
+        try {
+            auto gate = std::make_shared<AccessGate>(*config.forwarding_access);
+            if (!gate->configured() || config.forwarding_access->project_id != config.project_id ||
+                config.forwarding_access->generation != config.generation)
+                return failed(StartError::invalid_access);
+            access = std::move(gate);
+        } catch (...) {
+            return failed(StartError::resource_failure);
+        }
+    }
+
     ErrorCode error;
     const auto address = asio::ip::make_address(config.bind_address, error);
     if (error)
@@ -299,7 +985,7 @@ StartResult Listener::start(const ListenerConfig& config) {
 
     std::shared_ptr<Run> run;
     try {
-        run = std::make_shared<Run>(config);
+        run = std::make_shared<Run>(config, access);
     } catch (...) {
         return failed(StartError::resource_failure);
     }
@@ -346,6 +1032,7 @@ StartResult Listener::start(const ListenerConfig& config) {
         started.port = actual.port();
         started.connection_limit = config.connection_limit;
         started.idle_timeout = config.idle_timeout;
+        started.forwarding_enabled = static_cast<bool>(access);
         run->accept_next();
         {
             std::lock_guard state_lock(impl_->state_mutex);
@@ -428,6 +1115,7 @@ StopOutcome Listener::stop(std::chrono::milliseconds grace) {
         impl_->snapshot.state = ListenerState::stopped;
         impl_->snapshot.active_connections = 0;
         impl_->snapshot.port = 0;
+        impl_->snapshot.forwarding_enabled = false;
         impl_->run.reset();
         return outcome;
     };
