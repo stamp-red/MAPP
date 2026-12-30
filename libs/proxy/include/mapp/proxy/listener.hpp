@@ -1,9 +1,12 @@
 #pragma once
 
+#include "mapp/proxy/access.hpp"
+
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace mapp::proxy {
@@ -17,6 +20,7 @@ enum class StartError {
     invalid_generation,
     invalid_address,
     invalid_limits,
+    invalid_access,
     remote_auth_unavailable,
     already_running,
     worker_failed,
@@ -27,8 +31,9 @@ enum class StartError {
 
 enum class StopOutcome { already_stopped, drained, forced };
 
-// Only a numeric loopback address is accepted until remote authentication and
-// destination policy are implemented. No listener in this milestone forwards.
+// Only a numeric loopback address is accepted. HTTP forwarding is enabled only
+// when an explicit, valid project-bound access gate is configured; the
+// lifecycle-only default remains fail-closed on incoming data.
 struct ListenerConfig {
     std::string project_id;
     std::uint64_t generation = 0;
@@ -36,6 +41,7 @@ struct ListenerConfig {
     std::uint16_t port = 0;
     std::size_t connection_limit = 128;
     std::chrono::milliseconds idle_timeout{5000};
+    std::optional<AccessConfig> forwarding_access;
 };
 
 struct ListenerStatus {
@@ -48,6 +54,7 @@ struct ListenerStatus {
     std::size_t active_connections = 0;
     std::size_t connection_limit = 0;
     std::chrono::milliseconds idle_timeout{0};
+    bool forwarding_enabled = false;
 };
 
 struct StartResult {

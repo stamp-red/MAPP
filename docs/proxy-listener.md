@@ -1,8 +1,9 @@
 # Proxy listener lifecycle (MAP-177)
 
 **Status — listener lifecycle implemented.** The headless C++ API covers the
-MAP-177 listener milestone. HTTP forwarding and the Linux service package
-remain separate tasks.
+MAP-177 listener milestone. [MAP-178 HTTP forwarding](proxy-forwarding.md)
+adds an explicitly enabled path through this listener. The Linux service
+package remains a separate task.
 
 | Platform | Listener lifecycle evidence | Status |
 | --- | --- | --- |
@@ -30,11 +31,13 @@ The held-client regression checks that an emergency command interrupts a
 drain normally. A restart uses the caller's project
 generation and a newly bound listener.
 
-This milestone owns sockets and closes client data without interpreting or
-forwarding it. A non-loopback bind returns `remote_auth_unavailable` until
-client authentication and destination authorization are implemented and
-tested. The listener has no browser setup, history, interception, replay,
-certificate management, desktop control or installed daemon yet. The
-[architecture contract](proxy-architecture.md) and later proxy tasks govern
+Without `forwarding_access`, the listener still owns sockets and closes client
+data without interpreting or forwarding it. With a valid project- and
+generation-bound access gate, it forwards authorized HTTP/1.1 requests to
+explicitly granted loopback origins; `status()` reports
+`forwarding_enabled`. A non-loopback bind still returns
+`remote_auth_unavailable`. The listener has no browser setup, live history,
+interception, replay, certificate management, desktop control or installed
+daemon yet. The [architecture contract](proxy-architecture.md) and later proxy tasks govern
 those features. The [offline fixture](../fixtures/proxy-v1/README.md) supplies
 local origin and client inputs for forwarding tests.
