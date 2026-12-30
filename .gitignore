@@ -1,3 +1,5 @@
 /.mapp-work/
 /build/
 /CMakeUserPresets.json
+__pycache__/
+*.pyc

@@ -1,16 +1,16 @@
 # Build the command-line tools
 
-The headless build needs a C++20 compiler, CMake 3.25 or newer (including CTest), Ninja and Git. It uses no Qt or downloaded packages. For exact reference versions, see [the toolchain](../toolchain.md).
+The headless build needs a C++20 compiler, CMake 3.25 or newer (including CTest), Ninja, Git and Python 3.9 or newer for the standard-library proxy fixture test. It uses no Qt or downloaded packages. For exact reference versions, see [the toolchain](../toolchain.md).
 
 ## Prepare a terminal
 
 | Platform | Setup | Check the compiler |
 | --- | --- | --- |
-| Windows x64 | Install Visual Studio 2022 with Desktop development with C++, the Windows SDK and C++ CMake tools. Open **Developer PowerShell for VS 2022** targeting x64. Ensure Ninja and CMake are on PATH. | `cl` |
-| Linux x64 | Use a recent GCC with its C++ standard library. On Ubuntu install `build-essential cmake ninja-build git libsqlite3-dev` and verify the CMake version. | `g++ --version` |
-| macOS 26 arm64 | Install Xcode 26.3 or a newer compatible Xcode, CMake and Ninja. Select that Xcode with `DEVELOPER_DIR` before configuring; use its SDK SQLite headers and library. The [cross-platform CI](../toolchain.md#cross-platform-core-ci) exercises AppleClang on a native arm64 runner with a macOS 26 deployment target. | `xcrun --find clang++` |
+| Windows x64 | Install Visual Studio 2022 with Desktop development with C++, the Windows SDK and C++ CMake tools. Open **Developer PowerShell for VS 2022** targeting x64. Ensure Ninja, CMake and Python 3.9+ are on PATH. | `cl` |
+| Linux x64 | Use a recent GCC with its C++ standard library. On Ubuntu install `build-essential cmake ninja-build git libsqlite3-dev python3` and verify the CMake version. | `g++ --version` |
+| macOS 26 arm64 | Install Xcode 26.3 or a newer compatible Xcode, CMake, Ninja and Python 3.9+. Select that Xcode with `DEVELOPER_DIR` before configuring; use its SDK SQLite headers and library. The [cross-platform CI](../toolchain.md#cross-platform-core-ci) exercises AppleClang on a native arm64 runner with a macOS 26 deployment target. | `xcrun --find clang++` |
 
-Check `cmake --version` and `ninja --version` in that same shell. If CMake finds a different compiler than expected, select the desired compiler in a fresh checkout before configuring. On Linux use `export CXX=g++`. On Windows use `$env:CXX = 'cl'` in Developer PowerShell.
+Check `cmake --version`, `ninja --version` and `python3 --version` in that same shell (use `python --version` on Windows). Ensure CMake can find that Python interpreter. If CMake finds a different compiler than expected, select the desired compiler in a fresh checkout before configuring. On Linux use `export CXX=g++`. On Windows use `$env:CXX = 'cl'` in Developer PowerShell.
 
 ## Build and test
 
@@ -22,7 +22,7 @@ cd MAPP
 cmake --workflow --preset check-core
 ```
 
-The last command configures the build, compiles the library and executables, and runs CTest. Look for `100% tests passed`. All build products stay in `build/core-debug/`. To repeat one test, run `ctest --test-dir build/core-debug -R describe --output-on-failure`.
+The last command configures the build, compiles the library and executables, and runs CTest. Look for `100% tests passed`. All build products stay in `build/core-debug/`. To repeat one test, run `ctest --test-dir build/core-debug -R describe --output-on-failure`. The `proxy_fixture` test uses only loopback addresses and synthetic data; see the [fixture contract](../../fixtures/proxy-v1/README.md).
 
 Run `./build/core-debug/mapp profile describe lines-v1` (or `.\build\core-debug\mapp.exe profile describe lines-v1` on Windows). The output should identify Lines v1 and explain LF and CRLF. This command describes a profile. It does not read your files.
 

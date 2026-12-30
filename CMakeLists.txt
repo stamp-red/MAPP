@@ -54,6 +54,10 @@ target_link_libraries(mapp PRIVATE mapp_compare)
 
 include(CTest)
 if(BUILD_TESTING)
+    find_package(Python3 3.9 COMPONENTS Interpreter REQUIRED)
+    add_test(NAME proxy_fixture COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-fixture.py")
+
     add_executable(test_import_revision tests/import-revision.cpp)
     target_link_libraries(test_import_revision PRIVATE mapp_project)
     add_test(NAME import_revision COMMAND test_import_revision)

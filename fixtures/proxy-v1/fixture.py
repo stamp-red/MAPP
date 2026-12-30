@@ -1,0 +1,418 @@
+"""Offline, test-only origin and client fixtures for proxy acceptance tests.
+
+This module never binds beyond IPv4 loopback and does not implement a proxy.
+Future product tests can send its client traffic through mapp_proxy and inspect
+the origin's per-project transcript.
+"""
+
+from __future__ import annotations
+
+import base64
+import http.client
+import json
+import socket
+import ssl
+import threading
+import time
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Optional
+
+
+HOST = "127.0.0.1"
+MAX_BODY = 64 * 1024
+SOCKET_TIMEOUT = 4.0
+FIXTURE_ROOT = Path(__file__).resolve().parent
+
+
+@dataclass(frozen=True)
+class ReceivedRequest:
+    project: str
+    transport: str
+    request_line: bytes
+    headers: tuple[tuple[str, str], ...]
+    body: bytes
+    wire_body: bytes
+    trailers: tuple[tuple[str, str], ...]
+
+    def normalized(self, ports: tuple[int, ...]) -> dict:
+        """Return a portable evidence record; the live object keeps exact bytes."""
+        def replace_port(value: str) -> str:
+            for port in sorted(ports, key=lambda candidate: len(str(candidate)), reverse=True):
+                value = value.replace(f"{HOST}:{port}", f"{HOST}:<port>")
+            return value
+
+        return {
+            "project": self.project,
+            "transport": self.transport,
+            "request_line": replace_port(self.request_line.decode("latin-1")),
+            "headers": [[name, replace_port(value)] for name, value in self.headers],
+            "body_base64": base64.b64encode(self.body).decode("ascii"),
+            "wire_body_base64": base64.b64encode(self.wire_body).decode("ascii"),
+            "trailers": [list(item) for item in self.trailers],
+        }
+
+
+class Transcript:
+    def __init__(self, project: str):
+        if not project or any(char in project for char in "/\\\0"):
+            raise ValueError("project must be a nonempty local label")
+        self.project = project
+        self._requests: list[ReceivedRequest] = []
+        self._lock = threading.Lock()
+
+    def append(self, request: ReceivedRequest) -> None:
+        if request.project != self.project:
+            raise ValueError("cross-project request")
+        with self._lock:
+            self._requests.append(request)
+
+    def snapshot(self) -> tuple[ReceivedRequest, ...]:
+        with self._lock:
+            return tuple(self._requests)
+
+    def normalized(self, ports: tuple[int, ...]) -> list[dict]:
+        return [request.normalized(ports) for request in self.snapshot()]
+
+    def write_json(self, path: Path, ports: tuple[int, ...]) -> None:
+        path.write_text(json.dumps(self.normalized(ports), indent=2) + "\n", encoding="utf-8")
+
+
+def tls_roles() -> dict:
+    """Paths and intended uses of separate synthetic TLS credentials."""
+    metadata = json.loads((FIXTURE_ROOT / "tls-roles.json").read_text(encoding="utf-8"))
+    for role in metadata["roles"].values():
+        role["certificate"] = FIXTURE_ROOT / role["certificate"]
+        role["private_key"] = FIXTURE_ROOT / role["private_key"]
+        if "trust_certificate" in role:
+            role["trust_certificate"] = FIXTURE_ROOT / role["trust_certificate"]
+    return metadata
+
+
+def origin_client_context() -> ssl.SSLContext:
+    """Verify the fixture origin using only its dedicated test CA."""
+    role = tls_roles()["roles"]["origin"]
+    context = ssl.create_default_context(cafile=str(role["trust_certificate"]))
+    context.check_hostname = True
+    return context
+
+
+def remote_proxy_client_context() -> ssl.SSLContext:
+    """Stage explicit proxy trust and client identity for future mTLS tests."""
+    roles = tls_roles()["roles"]
+    context = ssl.create_default_context(cafile=str(roles["proxy_server"]["certificate"]))
+    context.load_cert_chain(str(roles["mtls_client"]["certificate"]),
+                            str(roles["mtls_client"]["private_key"]))
+    context.check_hostname = True
+    return context
+
+
+class _OriginServer(ThreadingHTTPServer):
+    daemon_threads = False
+    block_on_close = True
+    request_queue_size = 8
+
+    def __init__(self, fixture: "OriginFixture", transport: str):
+        self.fixture = fixture
+        self.transport = transport
+        self.tls_context: Optional[ssl.SSLContext] = None
+        if transport == "https":
+            role = tls_roles()["roles"]["origin"]
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(str(role["certificate"]), str(role["private_key"]))
+            self.tls_context = context
+        super().__init__((HOST, 0), _OriginHandler)
+
+    def get_request(self):
+        connection, address = super().get_request()
+        connection.settimeout(SOCKET_TIMEOUT)
+        if self.tls_context is None:
+            return connection, address
+        try:
+            return self.tls_context.wrap_socket(connection, server_side=True), address
+        except Exception:
+            connection.close()
+            raise
+
+
+class _OriginHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "MAPPFixture/1"
+    sys_version = ""
+
+    def log_message(self, *_args):
+        pass
+
+    def date_time_string(self, _timestamp=None):
+        return "Thu, 01 Jan 1970 00:00:00 GMT"
+
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(SOCKET_TIMEOUT)
+
+    def do_GET(self):
+        self._respond()
+
+    def do_HEAD(self):
+        self._respond()
+
+    def do_POST(self):
+        self._respond()
+
+    def _read_body(self):
+        transfer = self.headers.get("Transfer-Encoding", "").lower()
+        if transfer:
+            if transfer != "chunked" or self.headers.get("Content-Length") is not None:
+                raise ValueError("ambiguous or unsupported request framing")
+            decoded = bytearray()
+            wire = bytearray()
+            trailers = []
+            while True:
+                size_line = self.rfile.readline(128)
+                if not size_line.endswith(b"\r\n"):
+                    raise ValueError("invalid chunk size line")
+                wire.extend(size_line)
+                size = int(size_line.split(b";", 1)[0].strip(), 16)
+                if size > MAX_BODY - len(decoded):
+                    raise ValueError("request body exceeds fixture limit")
+                if size == 0:
+                    while True:
+                        line = self.rfile.readline(512)
+                        wire.extend(line)
+                        if line == b"\r\n":
+                            return bytes(decoded), bytes(wire), tuple(trailers)
+                        if not line.endswith(b"\r\n") or b":" not in line:
+                            raise ValueError("invalid trailer")
+                        name, value = line[:-2].split(b":", 1)
+                        trailers.append((name.decode("latin-1"), value.lstrip().decode("latin-1")))
+                        if len(trailers) > 16:
+                            raise ValueError("too many trailers")
+                part = self.rfile.read(size + 2)
+                if len(part) != size + 2 or not part.endswith(b"\r\n"):
+                    raise ValueError("incomplete chunk")
+                decoded.extend(part[:-2])
+                wire.extend(part)
+        length_text = self.headers.get("Content-Length")
+        if length_text is None:
+            return b"", b"", ()
+        length = int(length_text)
+        if length < 0 or length > MAX_BODY:
+            raise ValueError("request body exceeds fixture limit")
+        body = self.rfile.read(length)
+        if len(body) != length:
+            raise ValueError("incomplete request body")
+        return body, body, ()
+
+    def _respond(self):
+        try:
+            body, wire_body, trailers = self._read_body()
+        except (ValueError, OSError, TimeoutError):
+            self.send_error(400, "Invalid fixture request")
+            self.close_connection = True
+            return
+        fixture = self.server.fixture
+        fixture.transcript.append(ReceivedRequest(
+            project=fixture.project,
+            transport=self.server.transport,
+            request_line=self.raw_requestline,
+            headers=tuple(self.headers.raw_items()),
+            body=body,
+            wire_body=wire_body,
+            trailers=trailers,
+        ))
+        path = self.path.split("?", 1)[0]
+        if path == "/events":
+            self._stream_events(fixture)
+            return
+        if path == "/disconnect":
+            self.send_response(200)
+            self.send_header("Content-Length", "12")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(b"part")
+            self.wfile.flush()
+            self.close_connection = True
+            self.connection.shutdown(socket.SHUT_RDWR)
+            return
+        responses = {
+            "/ok": (200, b"OK"),
+            "/upload": (201, b"UPLOADED"),
+            "/cookie": (200, b"COOKIE"),
+            "/repeat": (200, b"REPEATED"),
+            "/binary": (200, b"\x00\xffOK"),
+        }
+        status, result = responses.get(path, (404, b"NOT FOUND"))
+        self.send_response(status)
+        if path == "/cookie":
+            self.send_header("Set-Cookie", "a=1; HttpOnly")
+            self.send_header("Set-Cookie", "b=two; HttpOnly")
+        if path == "/repeat":
+            self.send_header("X-Repeat", "first")
+            self.send_header("X-Repeat", "second")
+        self.send_header("Content-Type", "application/octet-stream" if path == "/binary" else "text/plain")
+        self.send_header("Content-Length", str(len(result)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(result)
+        self.close_connection = True
+
+    def _stream_events(self, fixture: "OriginFixture"):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        def chunk(data: bytes):
+            self.wfile.write(f"{len(data):x}\r\n".encode("ascii") + data + b"\r\n")
+            self.wfile.flush()
+
+        try:
+            chunk(b"data: one\n\n")
+            fixture.first_event_sent.set()
+            if fixture.release_events.wait(SOCKET_TIMEOUT):
+                chunk(b"data: two\n\n")
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
+            pass
+        finally:
+            self.close_connection = True
+
+
+class OriginFixture:
+    """Two local origins sharing one isolated project transcript."""
+
+    def __init__(self, project: str):
+        self.project = project
+        self.transcript = Transcript(project)
+        self.first_event_sent = threading.Event()
+        self.release_events = threading.Event()
+        self._servers: dict[str, _OriginServer] = {}
+        self._threads: list[threading.Thread] = []
+        self._started: set[str] = set()
+        self.released_ports: tuple[int, ...] = ()
+
+    def __enter__(self) -> "OriginFixture":
+        try:
+            for transport in ("http", "https"):
+                server = _OriginServer(self, transport)
+                self._servers[transport] = server
+                thread = threading.Thread(target=server.serve_forever, name=f"fixture-{self.project}-{transport}")
+                thread.start()
+                self._threads.append(thread)
+                self._started.add(transport)
+            return self
+        except Exception:
+            self.close()
+            raise
+
+    def __exit__(self, _kind, _value, _traceback):
+        self.close()
+
+    def port(self, transport: str) -> int:
+        return self._servers[transport].server_port
+
+    def ports(self) -> tuple[int, ...]:
+        return tuple(server.server_port for server in self._servers.values())
+
+    def close(self) -> None:
+        if not self._servers:
+            return
+        self.release_events.set()
+        self.released_ports = self.ports()
+        for transport, server in self._servers.items():
+            if transport in self._started:
+                server.shutdown()
+            server.server_close()
+            if server.socket.fileno() != -1:
+                raise RuntimeError("fixture listener socket did not close")
+        for thread in self._threads:
+            thread.join(timeout=SOCKET_TIMEOUT)
+            if thread.is_alive():
+                raise RuntimeError("fixture server did not stop")
+        self._servers.clear()
+        self._threads.clear()
+        self._started.clear()
+
+
+def _exchange(connection, method: str, target: str, origin_port: int,
+              headers: tuple[tuple[str, str], ...], body: bytes):
+    try:
+        connection.putrequest(method, target, skip_host=True, skip_accept_encoding=True)
+        connection.putheader("Host", f"{HOST}:{origin_port}")
+        for name, value in headers:
+            connection.putheader(name, value)
+        if body and not any(name.lower() in ("content-length", "transfer-encoding") for name, _ in headers):
+            connection.putheader("Content-Length", str(len(body)))
+        connection.endheaders(body)
+        response = connection.getresponse()
+        result = response.read() if method != "HEAD" else b""
+        return response.status, tuple(response.getheaders()), result
+    finally:
+        connection.close()
+
+
+def request_once(fixture: OriginFixture, transport: str, method: str, path: str,
+                 headers: tuple[tuple[str, str], ...] = (), body: bytes = b""):
+    """Send one origin-form HTTP request and return (status, ordered headers, body)."""
+    port = fixture.port(transport)
+    connection_type = http.client.HTTPSConnection if transport == "https" else http.client.HTTPConnection
+    kwargs = {"timeout": SOCKET_TIMEOUT}
+    if transport == "https":
+        kwargs["context"] = origin_client_context()
+    connection = connection_type(HOST, port, **kwargs)
+    return _exchange(connection, method, path, port, headers, body)
+
+
+def request_via_proxy_once(fixture: OriginFixture, transport: str, proxy_port: int,
+                           method: str, path: str,
+                           headers: tuple[tuple[str, str], ...] = (), body: bytes = b"",
+                           proxy_headers: tuple[tuple[str, str], ...] = ()):
+    """Use an explicitly configured local proxy; future tests supply mapp_proxy.
+
+    HTTP sends an absolute-form target. HTTPS sends CONNECT, then verifies the
+    origin certificate inside that tunnel. This helper does not support remote
+    outer mTLS; that role is reserved for the later service acceptance gate.
+    """
+    if not 1 <= proxy_port <= 65535:
+        raise ValueError("proxy_port must name an explicit local listener")
+    origin_port = fixture.port(transport)
+    if transport == "http":
+        connection = http.client.HTTPConnection(HOST, proxy_port, timeout=SOCKET_TIMEOUT)
+        target = f"http://{HOST}:{origin_port}{path}"
+        return _exchange(connection, method, target, origin_port, proxy_headers + headers, body)
+    if transport == "https":
+        connection = http.client.HTTPSConnection(HOST, proxy_port, timeout=SOCKET_TIMEOUT,
+                                                 context=origin_client_context())
+        connection.set_tunnel(HOST, origin_port, headers=dict(proxy_headers))
+        return _exchange(connection, method, path, origin_port, headers, body)
+    raise ValueError("transport must be http or https")
+
+
+def assert_ports_released(ports: tuple[int, ...]) -> None:
+    """Start a new listener on every released address within a short bound.
+
+    Call this after the owning fixture has closed its sockets and joined its
+    server threads. Windows may time out when probing a closed TCP port, so a
+    negative connect result is not used to infer that the old socket closed.
+    """
+    for port in ports:
+        deadline = time.monotonic() + 2.0
+        while True:
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    probe.bind((HOST, port))
+                    probe.listen(1)
+                    probe.settimeout(0.5)
+                    with socket.create_connection((HOST, port), timeout=0.5):
+                        accepted, _ = probe.accept()
+                        accepted.close()
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)

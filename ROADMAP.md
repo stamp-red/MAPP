@@ -225,7 +225,7 @@ The self-hosted Linux service has a separate deployment gate. The 24 tasks do no
 #### Contract and fixtures
 
 - [x] [MAP-175] **M0** · Design the C++20 proxy as a core product component. Evaluate maintained HTTP, TLS and HTTP/2 libraries, define client and upstream connection ownership, and separate network operations from comparison and storage. [Architecture decision](docs/proxy-architecture.md)
-- [ ] [MAP-176] **M0** · Build the synthetic origin, test client and project-isolated fixtures used by every proxy task. Include uploads, cookies, repeated fields, binary bodies, streaming events and controlled disconnects.
+- [x] [MAP-176] **M0** · Build the synthetic origin, test client and project-isolated fixtures used by every proxy task. Include uploads, cookies, repeated fields, binary bodies, streaming events and controlled disconnects. [Offline fixture](fixtures/proxy-v1/README.md)
 
 #### Transport and live capture
 
