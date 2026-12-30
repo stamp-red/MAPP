@@ -211,6 +211,26 @@ void ipv6_and_idle_limit() {
     listener.emergency_stop();
 }
 
+void ipv6_chosen_port_and_collision() {
+    Listener owner;
+    auto started = owner.start(config(project_a, 1, "::1"));
+    require(static_cast<bool>(started), "start IPv6 owner without clients");
+    const auto port = started.status.port;
+
+    Listener contender;
+    auto collision = contender.start(config(project_b, 1, "::1", port));
+    require(collision.error == StartError::port_in_use, "typed IPv6 fixed-port collision");
+    require(contender.status().state == ListenerState::stopped && owner.status().port == port,
+            "IPv6 collision preserves current owner");
+
+    require(owner.stop() == StopOutcome::drained, "stop idle IPv6 owner");
+    auto chosen = contender.start(config(project_b, 2, "::1", port));
+    require(static_cast<bool>(chosen) && chosen.status.port == port &&
+                chosen.status.requested_port == port,
+            "rebind released IPv6 fixed port");
+    contender.emergency_stop();
+}
+
 void capacity_and_forced_stop() {
     Listener listener;
     auto settings = config(project_a);
@@ -328,6 +348,7 @@ int main() {
         chosen_port_and_collision();
         project_ownership_and_drain();
         ipv6_and_idle_limit();
+        ipv6_chosen_port_and_collision();
         capacity_and_forced_stop();
         graceful_close_race();
         connect_stop_race();
