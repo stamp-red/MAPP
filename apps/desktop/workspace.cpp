@@ -1,0 +1,397 @@
+#include "workspace.hpp"
+#include <QAction>
+#include <QApplication>
+#include <QComboBox>
+#include <QDialog>
+#include <QFileDialog>
+#include <QFontDatabase>
+#include <QFutureWatcher>
+#include <QHeaderView>
+#include <QInputDialog>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMenuBar>
+#include <QPlainTextEdit>
+#include <QPointer>
+#include <QPromise>
+#include <QSplitter>
+#include <QStatusBar>
+#include <QStyleHints>
+#include <QTableView>
+#include <QThreadPool>
+#include <QToolButton>
+#include <QUuid>
+#include <QVBoxLayout>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+#include <QAccessibilityHints>
+#endif
+
+namespace desktop {
+namespace {
+QLabel* label(QString text, QString id) {
+    auto* l = new QLabel(text);
+    l->setObjectName(id);
+    l->setTextFormat(Qt::PlainText);
+    l->setWordWrap(true);
+    return l;
+}
+mapp::Revision session() {
+    return {QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString(), 1};
+}
+std::optional<std::string> readText(QString path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    auto bytes = f.read(mapp::ComparisonLimits{}.max_bytes + 1);
+    if (f.error() != QFile::NoError)
+        return {};
+    if (size_t(bytes.size()) > mapp::ComparisonLimits{}.max_bytes)
+        throw std::length_error("Text too long");
+    return bytes.toStdString();
+}
+} // namespace
+void applyTheme() {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+    if (qApp->styleHints()->accessibility()->contrastPreference() ==
+        Qt::ContrastPreference::HighContrast)
+        return;
+#endif
+    auto p = qApp->palette();
+    p.setColor(QPalette::Window, QColor("#1c1e21"));
+    p.setColor(QPalette::Base, QColor("#141619"));
+    p.setColor(QPalette::AlternateBase, QColor("#222428"));
+    p.setColor(QPalette::Button, QColor("#303339"));
+    p.setColor(QPalette::Highlight, QColor("#394755"));
+    for (auto role :
+         {QPalette::Text, QPalette::ButtonText, QPalette::WindowText, QPalette::HighlightedText})
+        p.setColor(role, QColor("#f3f4f6"));
+    p.setColor(QPalette::PlaceholderText, QColor("#aeb5be"));
+    qApp->setPalette(p);
+    qApp->setStyleSheet(R"(
+        QMainWindow, QDialog {font-size: 14px}
+        QLabel#title {font-size: 18px; font-weight: bold}
+        QTableView, QPlainTextEdit, QLineEdit, QComboBox, QListWidget {border: 1px solid #494d52; padding: 4px}
+        QHeaderView::section {background: palette(window); color: #c1cad5; border: none; padding: 8px 4px}
+        QToolButton {background: palette(button); padding: 7px; border: 1px solid #4b5058; border-radius: 4px}
+        QToolButton:hover {background: palette(highlight)}
+        QTableView::item:selected {background: palette(highlight); color: palette(highlighted-text)}
+        QTableView::item:selected:first {border-left: 3px solid palette(highlighted-text)}
+        QTableView:focus, QLineEdit:focus, QComboBox:focus, QToolButton:focus, QPlainTextEdit:focus, QListWidget:focus {border: 1px solid #9cd2ff}
+    )");
+}
+Workspace::Workspace() {
+    setWindowTitle("MAPP   /   Comparison workspace");
+    resize(1080, 660);
+    auto* center = new QWidget;
+    setCentralWidget(center);
+    auto* stack = new QVBoxLayout(center);
+    stack->setContentsMargins(16, 10, 16, 8);
+    stack->setSpacing(12);
+    auto* top = new QHBoxLayout;
+    stack->addLayout(top);
+    title = label("MAPP   /   Local workspace", "title");
+    top->addWidget(title, 1);
+    split = new QSplitter;
+    stack->addWidget(split, 1);
+    auto* pane = new QWidget;
+    auto* side = new QVBoxLayout(pane);
+    side->setContentsMargins(0, 0, 0, 0);
+    auto* header = new QHBoxLayout;
+    side->addLayout(header);
+    filter = new QLineEdit;
+    filter->setObjectName("filter");
+    filter->setPlaceholderText("Filter history");
+    filter->setAccessibleName("Filter history by source");
+    header->addWidget(filter);
+    history = new QTableView;
+    history->setObjectName("history");
+    history->setAccessibleName("History");
+    history->setModel(&rows);
+    history->setSelectionBehavior(QAbstractItemView::SelectRows);
+    history->setSelectionMode(QAbstractItemView::SingleSelection);
+    history->setMinimumHeight(130);
+    history->setShowGrid(false);
+    history->verticalHeader()->hide();
+    history->verticalHeader()->setDefaultSectionSize(36);
+    history->setColumnWidth(0, 74);
+    history->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    side->addWidget(history, 2);
+    details = label("No occurrence selected", "details");
+    side->addWidget(details);
+    preview = new QPlainTextEdit;
+    preview->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    preview->setReadOnly(true);
+    preview->setAccessibleName("Selected text");
+    preview->setTabChangesFocus(true);
+    preview->setMaximumHeight(130);
+    side->addWidget(preview, 1);
+    auto* actions = new QHBoxLayout;
+    side->addLayout(actions);
+    auto* right = new QWidget;
+    auto* panel = new QVBoxLayout(right);
+    panel->setContentsMargins(12, 0, 0, 0);
+    slotInfo = label("A   Unassigned     /     B   Unassigned", "slots");
+    panel->addWidget(slotInfo);
+    diff = new Comparison;
+    panel->addWidget(diff, 1);
+    split->addWidget(pane);
+    split->addWidget(right);
+    split->setSizes({350, 680});
+    menuBar()->setNativeMenuBar(false);
+    auto* file = menuBar()->addMenu("&File");
+    auto* view = menuBar()->addMenu("&History");
+    auto* compareMenu = menuBar()->addMenu("&Compare");
+    auto add = [this](QMenu* menu, QString name, QString key, auto fn) {
+        auto* action = menu->addAction(name);
+        action->setShortcut(QKeySequence(key));
+        connect(action, &QAction::triggered, this, fn);
+        commands << action;
+        return action;
+    };
+    auto button = [](QHBoxLayout* layout, QAction* action, QString text) {
+        auto* b = new QToolButton;
+        b->setDefaultAction(action);
+        b->setText(text);
+        b->setAccessibleName(action->text());
+        b->setFocusPolicy(Qt::StrongFocus);
+        layout->addWidget(b);
+    };
+    button(top, add(file, "Open delivery example", "Ctrl+D", [this] { delivery(); }),
+           "Delivery   Ctrl+D");
+    add(file, "Open text pair", "Ctrl+O", [this] {
+        auto a = QFileDialog::getOpenFileName(this, "Open before text");
+        if (a.isEmpty())
+            return;
+        auto b = QFileDialog::getOpenFileName(this, "Open after text");
+        if (!b.isEmpty())
+            openPair(a, b);
+    });
+    add(file, "Open Large v1 example", "Ctrl+L", [this] {
+        auto path = QFileDialog::getOpenFileName(this, "Open the generated Large v1 archive");
+        if (!path.isEmpty())
+            openLarge(path);
+    });
+    add(view, "Focus history", "Ctrl+H", [this] { history->setFocus(); });
+    add(view, "Filter history", "Ctrl+F", [this] {
+        filter->setFocus();
+        filter->selectAll();
+    });
+    reverse = add(view, "Reverse source order", "Ctrl+R", [this] { reorder(); });
+    reverse->setCheckable(true);
+    add(view, "Save named view", "Ctrl+S", [this] { saveView(); });
+    add(view, "Recall named view", "Ctrl+Shift+S", [this] { recall(); });
+    add(view, "Load next page", "Ctrl+PgDown", [this] {
+        if (rows.canFetchMore())
+            rows.fetchMore();
+        else
+            statusBar()->showMessage("All matching rows are loaded.");
+    });
+    button(actions, add(compareMenu, "Assign A", "Alt+A", [this] { assign(true); }), "Set A");
+    button(actions, add(compareMenu, "Assign B", "Alt+B", [this] { assign(false); }), "Set B");
+    button(actions, add(compareMenu, "Compare texts", "Ctrl+Return", [this] { compare(); }),
+           "Compare   Ctrl+Enter");
+    add(compareMenu, "Switch pairing", "Ctrl+J", [this] {
+        if (diff->findChild<QComboBox*>()->count() < 2)
+            statusBar()->showMessage("No alternative pairing for this result.");
+        else
+            diff->flip();
+    });
+    auto* paletteAction = view->addAction("Command palette");
+    paletteAction->setShortcut(QKeySequence("Ctrl+K"));
+    connect(paletteAction, &QAction::triggered, this, &Workspace::paletteDialog,
+            Qt::QueuedConnection);
+    button(top, paletteAction, "Commands   Ctrl+K");
+    connect(history->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
+            [this](const QModelIndex& i) {
+                if (i.isValid()) {
+                    chosen = rows.at(i.row());
+                    refresh();
+                }
+            });
+    connect(filter, &QLineEdit::textChanged, this, &Workspace::reorder);
+    connect(filter, &QLineEdit::returnPressed, history, [this] { history->setFocus(); });
+    connect(&rows, &QAbstractItemModel::rowsInserted, this, [this] {
+        statusBar()->showMessage(
+            QString("%1 of %2 rows   /   Local session").arg(rows.rowCount()).arg(rows.total()));
+    });
+    statusBar()->showMessage(
+        "Open the delivery example with Ctrl+D or two local texts with Ctrl+O.");
+    history->setFocus();
+}
+void Workspace::resizeEvent(QResizeEvent* event) {
+    QMainWindow::resizeEvent(event);
+    split->setOrientation(width() < 800 ? Qt::Vertical : Qt::Horizontal);
+}
+void Workspace::delivery() {
+    showSource(texts("standard\nstandard\nexpress\n", "standard\nexpress\n"), session(),
+               "Delivery example");
+}
+void Workspace::openPair(const QString& a, const QString& b) {
+    try {
+        showSource(texts(readText(a), readText(b)), session(), "Local texts");
+    } catch (const std::length_error&) {
+        statusBar()->showMessage("Use two texts up to 16 MiB each.");
+    }
+}
+void Workspace::openLarge(QString path) {
+    const auto ticket = ++generation;
+    statusBar()->showMessage("Checking and reading Large v1…");
+    auto* watcher = new QFutureWatcher<std::optional<Snapshot>>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, ticket] {
+        watcher->deleteLater();
+        if (ticket != generation)
+            return;
+        auto result = watcher->future().takeResult();
+        if (result)
+            showSource(std::move(*result), session(), "Large v1");
+        else
+            statusBar()->showMessage("Use the original Large v1 archive generated by har_corpora.");
+    });
+    auto job = std::make_shared<QPromise<std::optional<Snapshot>>>();
+    watcher->setFuture(job->future());
+    QThreadPool::globalInstance()->start([job, path] {
+        job->start();
+        job->addResult(loadLarge(path));
+        job->finish();
+    });
+}
+void Workspace::showSource(Snapshot data, mapp::Revision revision, QString name) {
+    ++generation;
+    views.clear();
+    chosen.reset();
+    slotA.reset();
+    slotB.reset();
+    diff->clear();
+    QSignalBlocker guard(filter);
+    filter->clear();
+    reverse->setChecked(false);
+    title->setText(QString("MAPP   /   %1   ·   r%2").arg(name).arg(revision.number));
+    rows.reset(std::move(data), std::move(revision));
+    history->setCurrentIndex(rows.index(0, 0));
+    history->setFocus();
+    refresh();
+}
+void Workspace::refresh() {
+    auto describe = [&](const std::optional<Identity>& id) -> QString {
+        if (!id)
+            return "Unassigned";
+        auto* r = rows.lookup(*id);
+        if (!r)
+            return "Missing occurrence";
+        return QString("#%1  %2  ·  %3%4")
+            .arg(id->ordinal)
+            .arg(QString::fromStdString(r->route), availability(*r),
+                 rows.position(*id) < 0 ? "  (hidden)" : "");
+    };
+    slotInfo->setText("A   " + describe(slotA) + "      /      B   " + describe(slotB));
+    auto* r = chosen ? rows.lookup(*chosen) : nullptr;
+    details->setText(r ? describe(chosen) : "No occurrence selected");
+    preview->setPlainText(r && r->body == mapp::har::BodyState::present
+                              ? QString::fromStdString(r->text)
+                              : QString());
+    statusBar()->showMessage(QString("%1 of %2 rows   /   %3   /   Local session")
+                                 .arg(rows.rowCount())
+                                 .arg(rows.total())
+                                 .arg(reverse->isChecked() ? "Reverse order" : "Source order"));
+}
+void Workspace::reorder() {
+    auto previous = chosen;
+    rows.arrange({filter->text(), reverse->isChecked()});
+    if (previous) {
+        int pos = rows.position(*previous);
+        while (pos >= rows.rowCount() && rows.canFetchMore())
+            rows.fetchMore();
+        history->setCurrentIndex(rows.index(pos, 0));
+        chosen = previous;
+    }
+    refresh();
+}
+void Workspace::assign(bool a) {
+    if (!chosen || rows.position(*chosen) < 0) {
+        statusBar()->showMessage("Select a visible occurrence first.");
+        return;
+    }
+    (a ? slotA : slotB) = chosen;
+    diff->clear("Press Ctrl+Enter to compare the assigned texts.");
+    refresh();
+}
+void Workspace::compare() {
+    auto* a = slotA ? rows.lookup(*slotA) : nullptr;
+    auto* b = slotB ? rows.lookup(*slotB) : nullptr;
+    if (!a || !b) {
+        diff->clear();
+        return;
+    }
+    diff->compare(*a, *b);
+}
+void Workspace::saveView() {
+    if (!chosen || rows.position(*chosen) < 0) {
+        statusBar()->showMessage("Select a visible row to save a view.");
+        return;
+    }
+    const auto ticket = generation;
+    auto name = QInputDialog::getText(this, "Save named view", "Name for this session").trimmed();
+    activateWindow();
+    if (name.isEmpty() || ticket != generation || !chosen)
+        return;
+    views.insert(name, {{filter->text(), reverse->isChecked()}, *chosen});
+    statusBar()->showMessage("View saved until you replace the source or close this window.");
+}
+void Workspace::recall() {
+    if (views.isEmpty()) {
+        statusBar()->showMessage("Use Ctrl+S to save a view first.");
+        return;
+    }
+    auto name =
+        QInputDialog::getItem(this, "Recall named view", "Session view", views.keys(), 0, false);
+    activateWindow();
+    if (!views.contains(name))
+        return;
+    auto saved = views.value(name);
+    if (!rows.lookup(saved.choice))
+        return;
+    QSignalBlocker guard(filter);
+    filter->setText(saved.order.filter);
+    reverse->setChecked(saved.order.reverse);
+    chosen = saved.choice;
+    reorder();
+    history->setFocus();
+}
+void Workspace::paletteDialog() {
+    QPointer<QWidget> prior = focusWidget();
+    QDialog dialog(this);
+    dialog.setWindowTitle("Commands");
+    dialog.resize(450, 400);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* search = new QLineEdit;
+    search->setAccessibleName("Search commands");
+    search->setPlaceholderText("Type a command, then press Enter");
+    auto* list = new QListWidget;
+    list->setAccessibleName("Matching commands");
+    layout->addWidget(search);
+    layout->addWidget(list);
+    auto update = [&] {
+        list->clear();
+        for (auto* action : commands) {
+            if (!action->text().contains(search->text(), Qt::CaseInsensitive))
+                continue;
+            auto* item =
+                new QListWidgetItem(action->text() + "     " + action->shortcut().toString(), list);
+            item->setData(Qt::UserRole, commands.indexOf(action));
+        }
+        list->setCurrentRow(0);
+    };
+    update();
+    connect(search, &QLineEdit::textChanged, &dialog, update);
+    connect(search, &QLineEdit::returnPressed, &dialog, &QDialog::accept);
+    connect(list, &QListWidget::itemActivated, &dialog, &QDialog::accept);
+    search->setFocus();
+    const auto accepted = dialog.exec() == QDialog::Accepted;
+    activateWindow();
+    if (prior)
+        prior->setFocus();
+    if (accepted && list->currentItem())
+        commands.at(list->currentItem()->data(Qt::UserRole).toInt())->trigger();
+}
+} // namespace desktop

@@ -1,0 +1,189 @@
+#include "comparison.hpp"
+#include <QComboBox>
+#include <QFontDatabase>
+#include <QGuiApplication>
+#include <QHeaderView>
+#include <QLabel>
+#include <QPalette>
+#include <QTableView>
+#include <QVBoxLayout>
+
+namespace desktop {
+using namespace mapp;
+class Evidence final : public QAbstractTableModel {
+    struct Row {
+        size_t a, b;
+        QString link;
+    };
+    std::vector<Row> rows;
+
+  public:
+    using QAbstractTableModel::QAbstractTableModel;
+    Source left, right;
+    ExactAlignment result;
+    int rowCount(const QModelIndex& p = {}) const override {
+        return p.isValid() ? 0 : int(rows.size());
+    }
+    int columnCount(const QModelIndex& p = {}) const override {
+        return p.isValid() ? 0 : 5;
+    }
+    QVariant headerData(int col, Qt::Orientation o, int role) const override {
+        if (o == Qt::Horizontal && role == Qt::DisplayRole)
+            return QStringList{"A", "Before", "Match", "B", "After"}.value(col);
+        return QAbstractTableModel::headerData(col, o, role);
+    }
+    QVariant data(const QModelIndex& i, int role) const override {
+        if (!i.isValid() || i.row() >= rowCount())
+            return {};
+        const auto& row = rows[i.row()];
+        if (role == Qt::TextAlignmentRole && (i.column() == 2 || i.column() % 3 == 0))
+            return int(Qt::AlignCenter);
+        if (role == Qt::BackgroundRole && (!row.a || !row.b))
+            return QGuiApplication::palette().alternateBase();
+        if (role == Qt::FontRole && !row.b && i.column() == 1) {
+            auto font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+            font.setStrikeOut(true);
+            return font;
+        }
+        if (role != Qt::DisplayRole && role != Qt::AccessibleTextRole)
+            return {};
+        if (i.column() == 2)
+            return row.link;
+        bool a = i.column() < 2;
+        auto n = a ? row.a : row.b;
+        if (!n)
+            return i.column() % 3 == 0 ? "" : "—";
+        if (i.column() % 3 == 0)
+            return QString::number(n);
+        return QString::fromStdString((a ? left : right)->at(n - 1).text);
+    }
+    void draw(int alternative) {
+        beginResetModel();
+        rows.clear();
+        if (left && right) {
+            auto pairs = result.choose(alternative ? Tie::last : Tie::first);
+            size_t a = 1, b = 1;
+            auto gaps = [&](size_t endA, size_t endB) {
+                while (a < endA)
+                    rows.push_back({a++, 0, "− Omitted"});
+                while (b < endB)
+                    rows.push_back({0, b++, "+ Added"});
+            };
+            for (size_t rank = 0; rank < pairs.size(); ++rank) {
+                gaps(pairs[rank].left, pairs[rank].right);
+                rows.push_back(
+                    {a++, b++, result.choices[rank].size() == 1 ? "● Required" : "○ Optional"});
+            }
+            gaps(left->size() + 1, right->size() + 1);
+        }
+        endResetModel();
+    }
+};
+
+Comparison::Comparison(QWidget* parent) : QWidget(parent) {
+    auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    summary = new QLabel;
+    summary->setObjectName("summary");
+    auto font = summary->font();
+    font.setPointSize(15);
+    font.setBold(true);
+    summary->setFont(font);
+    pairing = new QComboBox;
+    pairing->setAccessibleName("Optimal alignment");
+    pairing->setObjectName("pairing");
+    table = new QTableView;
+    table->setObjectName("comparison");
+    table->setAccessibleName("Lines v1 comparison");
+    evidence = new Evidence(table);
+    table->setModel(evidence);
+    table->setShowGrid(false);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->verticalHeader()->hide();
+    table->verticalHeader()->setDefaultSectionSize(40);
+    table->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    for (int i : {1, 4})
+        table->horizontalHeader()->setSectionResizeMode(i, QHeaderView::Stretch);
+    for (int i : {0, 3})
+        table->setColumnWidth(i, 55);
+    table->setColumnWidth(2, table->fontMetrics().horizontalAdvance("● Required") + 40);
+    certainty = new QLabel;
+    certainty->setObjectName("certainty");
+    for (auto* l : {summary, certainty}) {
+        l->setTextFormat(Qt::PlainText);
+        l->setWordWrap(true);
+    }
+    layout->addWidget(summary);
+    layout->addWidget(pairing);
+    layout->addWidget(table, 1);
+    layout->addWidget(certainty);
+    connect(pairing, &QComboBox::currentIndexChanged, this, [this](int n) {
+        if (n >= 0)
+            evidence->draw(n);
+    });
+    clear();
+}
+void Comparison::clear(QString message) {
+    pairing->clear();
+    pairing->hide();
+    summary->setText("Lines v1");
+    certainty->setText(message);
+    evidence->left.reset();
+    evidence->right.reset();
+    evidence->result = {};
+    evidence->draw(0);
+}
+void Comparison::flip() {
+    if (pairing->count() == 2)
+        pairing->setCurrentIndex(1 - pairing->currentIndex());
+}
+void Comparison::compare(const Record& a, const Record& b) {
+    clear();
+    if (a.body != har::BodyState::present || b.body != har::BodyState::present) {
+        clear("Incomplete  ·  A " + availability(a) + "  /  B " + availability(b) +
+              ". Both texts are needed.");
+        return;
+    }
+    auto l = parse_lines(Side::left, a.text), r = parse_lines(Side::right, b.text);
+    if (!std::holds_alternative<Source>(l) || !std::holds_alternative<Source>(r)) {
+        clear("Incomplete  ·  Use valid UTF-8 within the Lines v1 input limits.");
+        return;
+    }
+    auto result = compare_lines(std::get<Source>(l), std::get<Source>(r));
+    auto* exact = std::get_if<ExactAlignment>(&result);
+    if (!exact) {
+        clear("Incomplete  ·  " +
+              QString::fromUtf8(describe(std::get<Incomplete>(result)).explanation.data()));
+        return;
+    }
+    evidence->left = std::move(std::get<Source>(l));
+    evidence->right = std::move(std::get<Source>(r));
+    evidence->result = std::move(*exact);
+    const auto kept = evidence->result.choices.size();
+    auto deleted = evidence->left->size() - kept, added = evidence->right->size() - kept;
+    QStringList counts;
+    if (deleted)
+        counts << QString("%1 deletion%2").arg(deleted).arg(deleted == 1 ? "" : "s");
+    if (added)
+        counts << QString("%1 addition%2").arg(added).arg(added == 1 ? "" : "s");
+    summary->setText(counts.isEmpty() ? "Agree  ·  0 changes"
+                                      : "Different  ·  " + counts.join("  ·  "));
+    QString note = QString("Lines v1   /   2 inputs available   /   %1 lines retained").arg(kept);
+    if (auto other = evidence->result.alternative()) {
+        auto chosen = evidence->result.choose();
+        auto at =
+            std::mismatch(chosen.begin(), chosen.end(), other->begin()).first - chosen.begin();
+        for (auto p : {chosen[at], (*other)[at]})
+            pairing->addItem(QString("Match A line %1 with B line %2").arg(p.left).arg(p.right));
+        pairing->show();
+        if (deleted == 1 && added == 0 && chosen[at].right == (*other)[at].right)
+            note += "\nOne copy is gone. Either original can match here. The texts cannot tell us "
+                    "which copy disappeared.";
+        else
+            note += "\nTwo optimal pairings shown. Optional links can change. Required links hold "
+                    "in every optimum.";
+    } else
+        evidence->draw(0);
+    certainty->setText(note);
+}
+} // namespace desktop

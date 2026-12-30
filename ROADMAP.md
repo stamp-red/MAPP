@@ -134,7 +134,7 @@ Use a documented subset of [HTTP Archive (HAR)](https://webperfwg.org/specs/HAR/
 ### M3 · 0.3 · Make the workbench usable every day
 
 - [ ] [MAP-040] Add create, open, close and recover project actions. Start with one active project per window and explicit project identity on every operation.
-- [ ] [MAP-018] Prototype a Qt Widgets history table backed by a paged C++ model, a details pane, two comparison slots, saved views and a keyboard command palette.
+- [x] [MAP-018] Prototype a Qt Widgets history table backed by a paged C++ model, a details pane, two comparison slots, saved views and a keyboard command palette. [Keyboard walkthrough](docs/desktop.md)
 - [ ] [MAP-041] Add a timeline for recorded durations and group results by approved application labels. Explain time units, missing timings and sample counts.
 - [ ] [MAP-042] Offer preserved text, ordered lines, structured JSON and distinct-value views. Let people inspect the effect of one transformation at a time.
 - [ ] [MAP-043] Add project-local notes, bookmarks, tags and named snapshots. Keep user annotations separate from source observations.

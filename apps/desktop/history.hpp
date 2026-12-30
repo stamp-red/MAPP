@@ -1,0 +1,48 @@
+#pragma once
+#include "mapp/saved_view.hpp"
+#include <QAbstractTableModel>
+
+namespace desktop {
+using Snapshot = mapp::har::Snapshot;
+using Record = mapp::har::Record;
+struct Identity {
+    mapp::Revision revision;
+    size_t ordinal;
+    bool operator==(const Identity&) const = default;
+};
+struct Order {
+    QString filter;
+    bool reverse = false;
+};
+
+class Rows final : public QAbstractTableModel {
+  public:
+    static constexpr int page = 256;
+    int rowCount(const QModelIndex& parent = {}) const override;
+    int columnCount(const QModelIndex& parent = {}) const override;
+    QVariant data(const QModelIndex&, int role = Qt::DisplayRole) const override;
+    QVariant headerData(int, Qt::Orientation, int role) const override;
+    void fetchMore(const QModelIndex& parent = {}) override;
+    bool canFetchMore(const QModelIndex& parent = {}) const override;
+    void reset(Snapshot snapshot, mapp::Revision revision);
+    void arrange(const Order&);
+    std::optional<Identity> at(int row) const;
+    const Record* lookup(const Identity&) const;
+    int position(const Identity&) const;
+    int total() const {
+        return int(selection.ordinals.size());
+    }
+    const mapp::Revision& revision() const {
+        return selection.revision;
+    }
+
+  private:
+    std::shared_ptr<const Snapshot> source;
+    mapp::SavedRows selection{};
+    int visible = 0;
+    bool inserting = false;
+};
+Snapshot texts(const std::optional<std::string>& a, const std::optional<std::string>& b);
+std::optional<Snapshot> loadLarge(const QString& filename);
+QString availability(const Record&);
+} // namespace desktop
