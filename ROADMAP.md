@@ -1302,3 +1302,9 @@ Protect the proxy, the exact CLI, the privacy boundary, count reconciliation and
 [MAP-196]: https://github.com/stamp-red/MAPP/issues/251
 [MAP-197]: https://github.com/stamp-red/MAPP/issues/252
 [MAP-198]: https://github.com/stamp-red/MAPP/issues/253
+[MAP-199]: https://github.com/stamp-red/MAPP/issues/259
+[MAP-200]: https://github.com/stamp-red/MAPP/issues/260
+[MAP-201]: https://github.com/stamp-red/MAPP/issues/261
+[MAP-202]: https://github.com/stamp-red/MAPP/issues/262
+[MAP-203]: https://github.com/stamp-red/MAPP/issues/263
+[MAP-204]: https://github.com/stamp-red/MAPP/issues/264
