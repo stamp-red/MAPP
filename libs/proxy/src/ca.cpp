@@ -233,7 +233,11 @@ Material create_leaf(const Material& ca, std::string_view hostname, TimePoint no
     const auto host = checked_hostname(hostname, is_ip);
     Material leaf;
     leaf.key = generate_key();
-    leaf.cert = new_certificate(leaf.key, now - backdate, end, host);
+    // OpenSSL limits commonName to 64 bytes; DNS SANs support longer names.
+    // Keep the complete identity in SAN rather than truncating the hostname.
+    const std::string_view common_name =
+        host.size() <= 64 ? std::string_view{host} : "MAPP local proxy server";
+    leaf.cert = new_certificate(leaf.key, now - backdate, end, common_name);
     if (X509_set_issuer_name(leaf.cert.get(), X509_get_subject_name(ca.cert.get())) != 1)
         fail("Could not set leaf issuer");
     add_extension(leaf.cert.get(), ca.cert.get(), NID_basic_constraints, "critical,CA:FALSE");

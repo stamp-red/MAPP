@@ -36,9 +36,10 @@ class ServerCertificate {
 };
 
 // Store one per installation outside project/history/export roots. On Linux
-// the directory and state file are owner-only; on Windows the state is
+// and macOS the directory and state file are owner-only; on Windows the state is
 // protected with the current user's DPAPI key. Nothing installs trust into a
-// system or browser store automatically.
+// system or browser store automatically. Supply an absolute store path without
+// symlink components; the API does not resolve user-supplied aliases.
 class LocalCa {
   public:
     static LocalCa

@@ -8,6 +8,12 @@ The MAP-180 library does not install a browser or operating-system trust root
 for you. HTTPS interception still needs MAP-181; MAP-179 CONNECT passthrough
 does not need this CA.
 
+On Linux and macOS, the private directory and state file are owner-only. The
+API requires an absolute store path without symlink components. Select a real
+installation data directory; it deliberately rejects aliases such as macOS's
+`/var` path through `/private/var`. Tests resolve their temporary parent to its
+canonical path before creating a store, while retaining symlink rejection tests.
+
 These steps assume a local operator has exported the **public certificate** to
 `mapp-local-ca.crt` and received its SHA-256 fingerprint through a trusted
 channel. Check that the file contains only a PEM `CERTIFICATE` block, compare
@@ -53,6 +59,25 @@ Firefox can instead import the public CA in a dedicated profile through
 using a Windows store entry so that removing one copy does not leave another
 trust path active.
 
+## macOS
+
+Open **Keychain Access**, select the intended user's **login** keychain, and
+import only `mapp-local-ca.crt`. Double-click the imported certificate and
+compare its SHA-256 fingerprint with MAPP's public fingerprint. Expand
+**Trust** and, only if you intend to trust this CA for web traffic, set the
+**Secure Sockets Layer (SSL)** policy to **Always Trust**. Leave unrelated
+policies unchanged and confirm any macOS authentication prompt yourself.
+The **System** keychain has broader scope and is not required for this
+per-user setup. See Apple's [certificate import instructions](https://support.apple.com/guide/keychain-access/kyca2431/mac)
+and [certificate trust settings](https://support.apple.com/guide/keychain-access/kyca11871/mac).
+
+To remove trust, locate that exact certificate by fingerprint in the same
+keychain, reset its custom trust policies to **Use System Defaults**, then
+delete the certificate entry. Check for any other copies you deliberately
+installed in another keychain or browser profile. Firefox can use a dedicated
+profile as described above; inspect its third-party-root setting as well.
+MAPP does not import, trust, or remove certificates from Keychain Access.
+
 ## Rotation and test trust
 
 Rotation creates a new CA and fingerprint; it does not delete an old public
@@ -64,5 +89,5 @@ interception; do not disable certificate checks to make it connect.
 
 Automated tests load only the public test CA into an isolated TLS client trust
 store. They do not install synthetic roots in a developer's browser, Windows
-certificate store, or Linux system store. Fixture origin trust remains a
+certificate store, macOS keychain, or Linux system store. Fixture origin trust remains a
 separate root from proxy interception trust.

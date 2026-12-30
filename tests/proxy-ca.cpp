@@ -27,9 +27,7 @@
 #include <windows.h>
 #else
 #include <sys/stat.h>
-#ifdef __linux__
 #include <unistd.h>
-#endif
 #endif
 
 namespace {
@@ -61,9 +59,13 @@ struct TempStore {
     std::filesystem::path path;
 
     TempStore() {
+        // macOS exposes its temporary root through /var -> /private/var.
+        // Resolve only the test root; the product must still reject symlinks.
+        const auto temporary_root =
+            std::filesystem::canonical(std::filesystem::temp_directory_path());
         const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
         for (int attempt = 0; attempt < 100; ++attempt) {
-            path = std::filesystem::temp_directory_path() /
+            path = temporary_root /
                    ("mapp-ca-test-" + std::to_string(nonce) + "-" + std::to_string(attempt));
             std::error_code error;
             if (std::filesystem::create_directory(path, error)) {
@@ -270,6 +272,18 @@ void public_identity_and_hostname_verification() {
             "trusted leaf passes chain and DNS hostname verification");
     require(!verifies_at(dns.get(), root.get(), "wrong.invalid", false, issued_at + 1h),
             "wrong DNS hostname fails even with trusted CA");
+    for (const auto& hostname : {std::string(62, 'a') + ".b", std::string(63, 'a') + ".b",
+                                 std::string(63, 'a') + "." + std::string(63, 'b') + "." +
+                                     std::string(63, 'c') + "." + std::string(61, 'd')}) {
+        auto identity = first.issue_server_certificate(hostname, issued_at);
+        auto certificate = parse_certificate(identity.public_certificate_pem());
+        require(has_dns_san(certificate.get(), hostname),
+                "full DNS hostname survives the common-name length boundary");
+        require(verifies_at(certificate.get(), root.get(), hostname, false, issued_at + 1h),
+                "long DNS hostname verifies against its full SAN");
+        require(!verifies_at(certificate.get(), root.get(), "wrong.invalid", false, issued_at + 1h),
+                "long DNS certificate still rejects a different hostname");
+    }
     require(dns_identity.valid_at(issued_at + 1h) && !dns_identity.valid_at(issued_at + 25h),
             "issued leaf has a bounded lifetime");
     require(!verifies_at(dns.get(), root.get(), "localhost", false, issued_at + 25h),
@@ -442,6 +456,15 @@ void store_boundary_rejections() {
             "malformed persisted CA state fails closed");
 
 #ifndef _WIN32
+    TempStore directory_link;
+    TempStore directory_target;
+    const auto alias = directory_link.path / "alias";
+    std::filesystem::create_directory_symlink(directory_target.path, alias);
+    rejects([&] { (void)LocalCa::open_or_create(alias / "installation", issued_at); },
+            "symlinked CA directory ancestor is rejected");
+    require(!std::filesystem::exists(directory_target.path / "installation"),
+            "rejected directory symlink creates no installation state");
+
     TempStore open_directory;
     std::filesystem::permissions(
         open_directory.path,
@@ -485,10 +508,10 @@ void store_boundary_rejections() {
 #endif
 }
 
-#ifdef __linux__
+#ifndef _WIN32
 void rotation_write_failure_faults_handle() {
     // Root can bypass directory mode bits, so this permission fault requires
-    // the ordinary unprivileged Linux runner.
+    // an ordinary unprivileged POSIX process.
     if (::geteuid() == 0)
         return;
     TempStore store;
@@ -535,7 +558,7 @@ int main() {
         public_identity_and_hostname_verification();
         reopening_expiry_and_rotation();
         store_boundary_rejections();
-#ifdef __linux__
+#ifndef _WIN32
         rotation_write_failure_faults_handle();
 #endif
     } catch (const std::exception& error) {
