@@ -61,14 +61,15 @@ test transcript proves what the origin received; it is **not** MAPP live
 history. On Linux, the targeted `proxy_e2e_http` CTest passed for this change.
 Reproduce from a configured build with
 `ctest --preset core-debug -R '^proxy_e2e_http$' --output-on-failure`, or run
-the full `cmake --workflow --preset check-core` gate.
+the full `cmake --workflow --preset check-core` gate. PR #266's native Windows
+x64 MSVC core job also passed all 28 CTests, including `proxy_e2e_http`.
 
 ## Remaining product gates
 
 | Capability | Current status |
 | --- | --- |
 | Linux HTTP/1.1 library forwarding to an owned loopback origin | Verified by the real client-to-MAPP-to-origin local test. |
-| Windows HTTP/1.1 forwarding | Pending native CI acceptance on this change. |
+| Windows HTTP/1.1 forwarding | Verified by PR #266 native Windows x64 MSVC core CI, including the real product-library forwarding test. |
 | macOS HTTP/1.1 forwarding | Pending; PingPlus owns platform verification. |
 | HTTPS inspection, certificate trust and origin TLS verification | Pending MAP-179–181; this test does not connect through MAPP to the HTTPS fixture. |
 | Paired live request/response history and saved project capture | Pending MAP-182 and later tasks; the fixture transcript is an origin-side test oracle only. |
