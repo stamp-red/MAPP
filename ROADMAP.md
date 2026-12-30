@@ -225,11 +225,11 @@ The self-hosted Linux service has a separate deployment gate. The 24 tasks do no
 #### Contract and fixtures
 
 - [x] [MAP-175] **M0** · Design the C++20 proxy as a core product component. Evaluate maintained HTTP, TLS and HTTP/2 libraries, define client and upstream connection ownership, and separate network operations from comparison and storage. [Architecture decision](docs/proxy-architecture.md)
-- [ ] [MAP-176] **M0** · Build the synthetic origin, test client and project-isolated fixtures used by every proxy task. Include uploads, cookies, repeated fields, binary bodies, streaming events and controlled disconnects.
+- [x] [MAP-176] **M0** · Build the synthetic origin, test client and project-isolated fixtures used by every proxy task. Include uploads, cookies, repeated fields, binary bodies, streaming events and controlled disconnects. [Offline fixture](fixtures/proxy-v1/README.md)
 
 #### Transport and live capture
 
-- [ ] [MAP-177] **M2** · Implement configurable listeners, active connection counts, per-project ownership, graceful stop and emergency stop. Surface the effective bind address and port.
+- [x] [MAP-177] **M2** · Implement configurable listeners, active connection counts, per-project ownership, graceful stop and emergency stop. Surface the effective bind address and port. [Listener platform evidence](docs/proxy-listener.md)
 - [ ] [MAP-178] **M2** · Implement bidirectional HTTP/1.1 forwarding with correct authority handling, message boundaries and hop-by-hop fields. Preserve duplicate field values where the protocol permits them.
 - [ ] [MAP-179] **M2** · Add CONNECT tunneling and explicit host-based TLS passthrough. Distinguish tunnel metadata from readable HTTP history.
 - [ ] [MAP-180] **M2** · Implement local CA lifecycle and explicit trust installation and removal instructions for supported systems and browsers. Use established TLS libraries and supported trust mechanisms.

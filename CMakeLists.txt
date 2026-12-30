@@ -49,11 +49,26 @@ else()
     target_link_libraries(mapp_project PRIVATE SQLite::SQLite3)
 endif()
 
+include(cmake/BoostAsio.cmake)
+mapp_add_boost_asio_headers()
+add_library(mapp_proxy STATIC libs/proxy/src/listener.cpp)
+target_include_directories(mapp_proxy PUBLIC libs/proxy/include)
+target_link_libraries(mapp_proxy PRIVATE mapp_boost_asio)
+target_compile_features(mapp_proxy PUBLIC cxx_std_20)
+
 add_executable(mapp apps/cli/main.cpp)
 target_link_libraries(mapp PRIVATE mapp_compare)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(test_proxy_listener tests/proxy-listener.cpp)
+    target_link_libraries(test_proxy_listener PRIVATE mapp_proxy mapp_boost_asio)
+    add_test(NAME proxy_listener COMMAND test_proxy_listener)
+
+    find_package(Python3 3.9 COMPONENTS Interpreter REQUIRED)
+    add_test(NAME proxy_fixture COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-fixture.py")
+
     add_executable(test_import_revision tests/import-revision.cpp)
     target_link_libraries(test_import_revision PRIVATE mapp_project)
     add_test(NAME import_revision COMMAND test_import_revision)
