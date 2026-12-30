@@ -87,6 +87,11 @@ class ProxyFixtureTests(unittest.TestCase):
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.load_cert_chain(str(role["certificate"]), str(role["private_key"]))
         self.assertEqual(len(certificates), len(set(certificates)))
+        origin_context = fixture.origin_client_context()
+        self.assertTrue(origin_context.check_hostname)
+        self.assertEqual(origin_context.verify_mode, ssl.CERT_REQUIRED)
+        # A CA trust anchor also works with Apple's Python 3.9/LibreSSL.
+        self.assertEqual(origin_context.cert_store_stats()["x509_ca"], 1)
         remote_context = fixture.remote_proxy_client_context()
         self.assertTrue(remote_context.check_hostname)
         self.assertEqual(remote_context.verify_mode, ssl.CERT_REQUIRED)

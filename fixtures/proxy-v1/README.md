@@ -29,7 +29,9 @@ does not preserve insignificant raw header whitespace.
 | `/disconnect` | Advertises 12 bytes, sends `part` | Client sees `IncompleteRead` with exactly four partial bytes |
 
 Both HTTP and HTTPS run the same endpoint checks. The HTTPS client trusts only
-the synthetic origin certificate and verifies its IP name. A wrong-host TLS
+the dedicated synthetic origin CA and verifies the server's IP name. The origin
+leaf chains to `origin-ca-test.crt`, including on Apple's Python 3.9 with LibreSSL.
+A wrong-host TLS
 handshake fails before the origin receives any HTTP request. Project A and B
 have separate transcripts and listener ports. Teardown joins server threads,
 checks that the original listener sockets closed, and starts new listeners on

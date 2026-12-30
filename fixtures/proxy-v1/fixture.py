@@ -85,13 +85,15 @@ def tls_roles() -> dict:
     for role in metadata["roles"].values():
         role["certificate"] = FIXTURE_ROOT / role["certificate"]
         role["private_key"] = FIXTURE_ROOT / role["private_key"]
+        if "trust_certificate" in role:
+            role["trust_certificate"] = FIXTURE_ROOT / role["trust_certificate"]
     return metadata
 
 
 def origin_client_context() -> ssl.SSLContext:
-    """Verify the fixture origin using only its explicitly trusted certificate."""
+    """Verify the fixture origin using only its dedicated test CA."""
     role = tls_roles()["roles"]["origin"]
-    context = ssl.create_default_context(cafile=str(role["certificate"]))
+    context = ssl.create_default_context(cafile=str(role["trust_certificate"]))
     context.check_hostname = True
     return context
 

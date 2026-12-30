@@ -2,7 +2,8 @@
   "test_only": true,
   "roles": {
     "origin": {
-      "purpose": "Local HTTPS origin and explicit client trust store",
+      "purpose": "Local HTTPS origin with a dedicated test CA trust store",
+      "trust_certificate": "origin-ca-test.crt",
       "certificate": "origin-test.crt",
       "private_key": "origin-test.key"
     },
