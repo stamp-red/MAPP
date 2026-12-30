@@ -271,6 +271,14 @@ class _OriginHandler(BaseHTTPRequestHandler):
                 self.wfile.flush()
             self.close_connection = True
             return
+        if path == "/response-304-chunked":
+            self.send_response(304)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Trailer", "X-End")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            return
         if path == "/response-extra":
             if self.command != "HEAD":
                 # One TCP write reliably puts the forged response in the

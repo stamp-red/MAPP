@@ -47,7 +47,9 @@ The proxy rewrites the absolute target to origin form, removes proxy and
 connection-specific fields, preserves permitted repeated values, and rejects
 ambiguous framing and unsafe hop-by-hop nominations before dialing. It also
 checks a chunked response trailer and a close-delimited origin response with
-a usable client-side message boundary.
+a usable client-side message boundary. Raw persistent-client regressions check
+empty chunked requests and responses, HEAD and 304 header-only responses, and
+that origin read-ahead cannot become a later request's response.
 
 The negative tests assert that a missing or wrong token, a denied origin,
 invalid authority or ambiguous request framing leaves the owned origin's

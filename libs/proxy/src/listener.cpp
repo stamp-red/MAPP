@@ -684,6 +684,8 @@ void Session::handle_response_header() {
     if (!unambiguous_framing(header) || unsafe_connection_nominations(header.base()) ||
         (header.result_int() >= 100 && header.result_int() < 200 &&
          (header.chunked() || header.has_content_length())) ||
+        (header.result() == http::status::no_content &&
+         (header.chunked() || header.has_content_length())) ||
         header.result() == http::status::switching_protocols) {
         send_error(http::status::bad_gateway);
         return;
@@ -695,7 +697,8 @@ void Session::handle_response_header() {
     }
     // A HEAD response advertises the representation's framing but has no
     // payload or actual trailer section on this connection.
-    if (!head_request)
+    if (!head_request && header.result() != http::status::not_modified &&
+        header.result() != http::status::no_content && header.result_int() >= 200)
         response_trailer_names = *trailers;
     if (!response_trailer_names.empty())
         response_parser->merge_all_trailers(true);
@@ -763,18 +766,21 @@ void Session::write_response(bool interim) {
     response->keep_alive(interim || client_keep_alive);
     refresh_idle_timer();
     auto self = shared_from_this();
-    if (head_request && !interim) {
+    // HEAD, 1xx, 204 and 304 end at the header even when their fields
+    // describe the representation's hypothetical GET framing.
+    if (head_request || interim || response->result() == http::status::no_content ||
+        response->result() == http::status::not_modified) {
         response_serializer =
             std::make_unique<http::response_serializer<http::dynamic_body>>(*response);
         http::async_write_header(socket, *response_serializer,
-                                 [self](const ErrorCode& error, std::size_t) {
+                                 [self, interim](const ErrorCode& error, std::size_t) {
                                      if (self->closed)
                                          return;
                                      self->response_serializer.reset();
                                      if (error)
                                          self->close();
                                      else
-                                         self->response_sent(false);
+                                         self->response_sent(interim);
                                  });
         return;
     }

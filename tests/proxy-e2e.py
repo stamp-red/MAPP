@@ -187,6 +187,35 @@ def raw_status(proxy_port: int, request: bytes) -> int:
 
 
 class RealProductHttpTests(unittest.TestCase):
+    def test_chunked_304_has_no_wire_body_before_next_response(self):
+        with fixture.OriginFixture("not-modified-A") as origin, \
+                ProductHost(origin.port("http")) as host:
+            authority = f"127.0.0.1:{origin.port('http')}".encode("ascii")
+            auth_line = b"Proxy-Authorization: Bearer " + TEST_TOKEN.encode("ascii") + b"\r\n"
+            with socket.create_connection((fixture.HOST, host.port),
+                                          timeout=fixture.SOCKET_TIMEOUT) as connection:
+                connection.settimeout(fixture.SOCKET_TIMEOUT)
+                with connection.makefile("rb") as stream:
+                    connection.sendall(
+                        b"GET http://" + authority + b"/response-304-chunked HTTP/1.1\r\n"
+                        + b"Host: " + authority + b"\r\n" + auth_line
+                        + b"Connection: keep-alive\r\n\r\n")
+                    status, headers = read_raw_head(stream)
+                    self.assertEqual(status, 304)
+                    self.assertIn(("Trailer", "X-End"), headers)
+                    connection.sendall(
+                        b"GET http://" + authority + b"/ok HTTP/1.1\r\n"
+                        + b"Host: " + authority + b"\r\n" + auth_line
+                        + b"Connection: close\r\n\r\n")
+                    next_status, _headers, body = read_raw_response(stream)
+                    self.assertEqual((next_status, body), (200, b"OK"))
+            self.assertEqual(origin.accepted_connections("http"), 2)
+            received = origin.transcript.snapshot()
+            self.assertEqual(len(received), 2)
+            self.assertEqual(received[0].request_line,
+                             b"GET /response-304-chunked HTTP/1.1\r\n")
+            self.assertEqual(received[1].request_line, b"GET /ok HTTP/1.1\r\n")
+
     def test_origin_read_ahead_cannot_become_next_client_response(self):
         with fixture.OriginFixture("read-ahead-A") as origin, \
                 ProductHost(origin.port("http")) as host:
