@@ -8,6 +8,96 @@ permissions:
   contents: read
 
 jobs:
+  metadata:
+    name: Roadmap, agent and whitespace
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the proposed merge and its parents
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Validate the roadmap
+        run: node .github/roadmap.mjs check
+      - name: Test the agent and roadmap workflow
+        run: node --test .github/work.test.mjs tests/roadmap.test.mjs
+      - name: Check the proposed changes for whitespace errors
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git diff --check "$BASE_SHA" HEAD --
+
+  core_linux:
+    name: Linux x64 GCC core
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CXX: g++
+    steps:
+      - name: Check out the proposed merge
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build, test and report selected toolchain
+        shell: bash
+        run: |
+          test "$(uname -m)" = x86_64
+          dpkg-query -W libsqlite3-dev
+          test -f /usr/include/sqlite3.h
+          test ! -e build/core-debug
+          cmake --workflow --preset check-core
+          python3 .github/ci-core-evidence.py core-debug Linux x86_64 GNU x86_64
+
+  core_windows:
+    name: Windows x64 MSVC core
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Check out the proposed merge
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Initialize x64 MSVC, build, test and report selected toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $installation) { throw 'MSVC installation not found' }
+          $devshell = Join-Path $installation 'Common7\Tools\Launch-VsDevShell.ps1'
+          & $devshell -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) { throw 'x64 MSVC shell not initialized' }
+          if (Test-Path build/core-debug) { throw 'Core build directory is not fresh' }
+          cmake --workflow --preset check-core
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python .github/ci-core-evidence.py core-debug Windows AMD64 MSVC x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  core_macos:
+    name: macOS arm64 AppleClang core
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Check out the proposed merge
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build, test and report selected toolchain
+        shell: bash
+        run: |
+          test "$(uname -m)" = arm64
+          export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+          test -d "$DEVELOPER_DIR"
+          xcodebuild -version
+          export MACOSX_DEPLOYMENT_TARGET=26.0
+          export CXX="$(xcrun --find clang++)"
+          export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+          test -f "$SDKROOT/usr/include/sqlite3.h"
+          test -e "$SDKROOT/usr/lib/libsqlite3.tbd"
+          test ! -e build/core-debug
+          cmake --workflow --preset check-core
+          python3 .github/ci-core-evidence.py core-debug Darwin arm64 AppleClang arm64
+
   sanitizers:
     name: Clang ASan and UBSan
     runs-on: ubuntu-24.04
@@ -18,49 +108,32 @@ jobs:
         with:
           persist-credentials: false
       - name: Build and test the instrumented core
+        shell: bash
         run: |
-          uname -m
-          clang++ --version
+          test "$(uname -m)" = x86_64
+          test ! -e build/core-sanitizers
           cmake --workflow --preset check-sanitizers
+          python3 .github/ci-core-evidence.py core-sanitizers Linux x86_64 Clang x86_64
 
   checks:
     name: MAPP checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    needs: [metadata, core_linux, core_windows, core_macos, sanitizers]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - name: Check out the proposed merge and its parents
-        id: checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-
-      - name: Validate the roadmap
-        run: node .github/roadmap.mjs check
-
-      - name: Test the agent workflow
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
-        run: node --test .github/work.test.mjs
-
-      - name: Check the proposed changes for whitespace errors
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: git diff --check "$BASE_SHA" HEAD --
-
-      - name: Build and test the native core
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+      - name: Require every platform, metadata and sanitizer job
         shell: bash
+        env:
+          METADATA: ${{ needs.metadata.result }}
+          LINUX: ${{ needs.core_linux.result }}
+          WINDOWS: ${{ needs.core_windows.result }}
+          MACOS: ${{ needs.core_macos.result }}
+          SANITIZERS: ${{ needs.sanitizers.result }}
         run: |
-          if [[ -f CMakePresets.json ]]; then
-            cmake --workflow --preset check-core
-          else
-            native=$(git ls-files -- 'CMakeLists.txt' '*/CMakeLists.txt' '*.cmake' \
-              '*.c' '*.cc' '*.cpp' '*.cxx' '*.C' '*.cppm' '*.ixx' '*.mm' \
-              '*.h' '*.hh' '*.hpp' '*.hxx' '*.inl' '*.ipp' '*.tpp')
-            if [[ -n "$native" ]]; then
-              echo '::error::Native files require a root CMakePresets.json with the check-core workflow.'
+          for result in "$METADATA" "$LINUX" "$WINDOWS" "$MACOS" "$SANITIZERS"; do
+            if [[ "$result" != success ]]; then
+              echo "::error::Required job ended as $result"
               exit 1
             fi
-            echo 'No native sources or CMake build files yet.'
-          fi
+          done
