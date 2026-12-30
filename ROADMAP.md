@@ -220,9 +220,11 @@ The default listener uses loopback. A user can configure another address and por
 
 Every task below receives an `area:proxy` label, a kind, priority, availability state and native sub-issue relationship to its release parent. Prerequisites and concrete acceptance tests live in the [task catalog](.github/roadmap.tsv). All 24 tasks are required before the beta package gate [MAP-077], and consequently before 1.0.
 
+The self-hosted Linux service has a separate deployment gate. The 24 tasks do not yet test inbound proxy-client authentication, per-project and destination authorization, a headless admin API, or the installed Linux service. [MAP-175's architecture contract](docs/proxy-architecture.md#explicit-follow-on-acceptance-tasks) requires tracked acceptance and local fixture evidence for these behaviors before enabling a non-loopback service listener or claiming service support. Completing the desktop beta gate alone does not certify that deployment.
+
 #### Contract and fixtures
 
-- [ ] [MAP-175] **M0** · Design the C++20 proxy as a core product component. Evaluate maintained HTTP, TLS and HTTP/2 libraries, define client and upstream connection ownership, and separate network operations from comparison and storage.
+- [x] [MAP-175] **M0** · Design the C++20 proxy as a core product component. Evaluate maintained HTTP, TLS and HTTP/2 libraries, define client and upstream connection ownership, and separate network operations from comparison and storage. [Architecture decision](docs/proxy-architecture.md)
 - [ ] [MAP-176] **M0** · Build the synthetic origin, test client and project-isolated fixtures used by every proxy task. Include uploads, cookies, repeated fields, binary bodies, streaming events and controlled disconnects.
 
 #### Transport and live capture
@@ -1245,3 +1247,27 @@ Protect the proxy, the exact CLI, the privacy boundary, count reconciliation and
 [MAP-172]: https://github.com/stamp-red/MAPP/issues/180
 [MAP-173]: https://github.com/stamp-red/MAPP/issues/181
 [MAP-174]: https://github.com/stamp-red/MAPP/issues/185
+[MAP-175]: https://github.com/stamp-red/MAPP/issues/230
+[MAP-176]: https://github.com/stamp-red/MAPP/issues/231
+[MAP-177]: https://github.com/stamp-red/MAPP/issues/232
+[MAP-178]: https://github.com/stamp-red/MAPP/issues/233
+[MAP-179]: https://github.com/stamp-red/MAPP/issues/234
+[MAP-180]: https://github.com/stamp-red/MAPP/issues/235
+[MAP-181]: https://github.com/stamp-red/MAPP/issues/236
+[MAP-182]: https://github.com/stamp-red/MAPP/issues/237
+[MAP-183]: https://github.com/stamp-red/MAPP/issues/238
+[MAP-184]: https://github.com/stamp-red/MAPP/issues/239
+[MAP-185]: https://github.com/stamp-red/MAPP/issues/240
+[MAP-186]: https://github.com/stamp-red/MAPP/issues/241
+[MAP-187]: https://github.com/stamp-red/MAPP/issues/242
+[MAP-188]: https://github.com/stamp-red/MAPP/issues/243
+[MAP-189]: https://github.com/stamp-red/MAPP/issues/244
+[MAP-190]: https://github.com/stamp-red/MAPP/issues/245
+[MAP-191]: https://github.com/stamp-red/MAPP/issues/246
+[MAP-192]: https://github.com/stamp-red/MAPP/issues/247
+[MAP-193]: https://github.com/stamp-red/MAPP/issues/248
+[MAP-194]: https://github.com/stamp-red/MAPP/issues/249
+[MAP-195]: https://github.com/stamp-red/MAPP/issues/250
+[MAP-196]: https://github.com/stamp-red/MAPP/issues/251
+[MAP-197]: https://github.com/stamp-red/MAPP/issues/252
+[MAP-198]: https://github.com/stamp-red/MAPP/issues/253
