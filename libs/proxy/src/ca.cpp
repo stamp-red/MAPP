@@ -159,7 +159,7 @@ Cert new_certificate(const Key& key, TimePoint start, TimePoint end, std::string
 }
 
 void validate_ca_time(TimePoint now) {
-    if (now < TimePoint::min() + backdate || now > TimePoint::max() - ca_lifetime)
+    if (now < (TimePoint::min)() + backdate || now > (TimePoint::max)() - ca_lifetime)
         fail("Certificate time is outside the supported range");
     (void)as_time_t(now - backdate);
     (void)as_time_t(now + ca_lifetime);
@@ -223,7 +223,7 @@ Material create_leaf(const Material& ca, std::string_view hostname, TimePoint no
     if (!certificate_valid_at(ca.cert.get(), now) || lifetime <= std::chrono::seconds{0} ||
         lifetime > std::chrono::hours{24 * 30})
         fail("Local CA is expired or leaf validity is invalid");
-    if (now < TimePoint::min() + backdate || now > TimePoint::max() - lifetime)
+    if (now < (TimePoint::min)() + backdate || now > (TimePoint::max)() - lifetime)
         fail("Certificate time is outside the supported range");
     const auto end = now + lifetime;
     auto end_epoch = as_time_t(end);
@@ -494,7 +494,7 @@ void mark_initialized(HANDLE handle) {
 }
 
 std::vector<unsigned char> protect(std::vector<unsigned char>& plain) {
-    if (plain.size() > std::numeric_limits<DWORD>::max())
+    if (plain.size() > (std::numeric_limits<DWORD>::max)())
         fail("Local CA state is too large");
     DATA_BLOB input{static_cast<DWORD>(plain.size()), plain.data()};
     DATA_BLOB output{};
@@ -508,7 +508,7 @@ std::vector<unsigned char> protect(std::vector<unsigned char>& plain) {
 }
 
 std::vector<unsigned char> unprotect(std::vector<unsigned char>& protected_data) {
-    if (protected_data.size() > std::numeric_limits<DWORD>::max())
+    if (protected_data.size() > (std::numeric_limits<DWORD>::max)())
         fail("Invalid local CA state");
     DATA_BLOB input{static_cast<DWORD>(protected_data.size()), protected_data.data()};
     DATA_BLOB output{};

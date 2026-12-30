@@ -370,7 +370,7 @@ void reopening_expiry_and_rotation() {
 
 void store_boundary_rejections() {
     TempStore invalid_first_time;
-    rejects([&] { (void)LocalCa::open_or_create(invalid_first_time.path, TimePoint::max()); },
+    rejects([&] { (void)LocalCa::open_or_create(invalid_first_time.path, (TimePoint::max)()); },
             "out-of-range first CA time is rejected");
     require(!std::filesystem::exists(invalid_first_time.path / "ca-state.bin"),
             "invalid first create never exposes persisted CA state");
