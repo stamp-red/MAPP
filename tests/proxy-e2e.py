@@ -811,7 +811,9 @@ class RealProductConnectTests(unittest.TestCase):
     def test_failed_pinned_origin_dial_never_returns_connect_success(self):
         with fixture.OriginFixture("connect-fail-A") as origin, \
                 socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reserved:
-            # A bound socket with no listen call reserves an unused local port.
+            # Reserve an unused port until the proxy client is connected. A
+            # bound, non-listening socket can silently drop SYNs on macOS, so
+            # release it immediately before CONNECT to test a refused dial.
             reserved.bind((fixture.HOST, 0))
             closed_port = reserved.getsockname()[1]
             with ProductHost(origin.port("http"), closed_port) as host:
@@ -822,6 +824,7 @@ class RealProductConnectTests(unittest.TestCase):
                 with socket.create_connection((fixture.HOST, host.port),
                                               timeout=fixture.SOCKET_TIMEOUT) as connection:
                     connection.settimeout(fixture.SOCKET_TIMEOUT)
+                    reserved.close()
                     connection.sendall(request)
                     with connection.makefile("rb") as stream:
                         status, headers, body = read_raw_response(stream)

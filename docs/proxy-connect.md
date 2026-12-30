@@ -79,6 +79,9 @@ enforce inner SNI or `Host`.
 From a configured build, run
 `ctest --preset core-debug -R '^proxy_e2e_http$' --output-on-failure`.
 PR #267's native Windows x64 MSVC core job passed all 28 CTests, including the
-real `proxy_e2e_http` CONNECT cases. macOS platform verification is a separate
-PingPlus task. This milestone does not establish the
+real `proxy_e2e_http` CONNECT cases. Local macOS arm64 AppleClang verification
+also passes all 28 CTests. The refused-dial fixture releases its reserved port
+immediately before CONNECT: a bound, non-listening socket can leave connections
+waiting on macOS instead of rejecting them. The required macOS CI job remains
+the check for the pinned Xcode toolchain. This milestone does not establish the
 full user-facing HTTP/HTTPS plus paired live-history acceptance demonstration.
