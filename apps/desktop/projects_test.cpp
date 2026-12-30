@@ -8,6 +8,11 @@
 #include <QStatusBar>
 #include <QTableView>
 #include <QtTest>
+#ifdef _MSC_VER
+#include <winsqlite/winsqlite3.h>
+#else
+#include <sqlite3.h>
+#endif
 
 using namespace desktop;
 using namespace mapp::fixtures::privacy;
@@ -40,13 +45,22 @@ QTableView* history(Workspace& w) {
 const Rows& model(Workspace& w) {
     return *static_cast<Rows*>(history(w)->model());
 }
+// Trace only fixture IDs. Keep approved bytes in the view and the owning project.
+QString previewId(Workspace& w) {
+    auto text = w.findChild<QPlainTextEdit*>()->toPlainText();
+    for (auto id : {Id::approved_a, Id::approved_b})
+        if (text == QString::fromLatin1(bytes(id)))
+            return QString::fromStdString(std::string(marker(id).id));
+    if (text == "ice" || text == "snow")
+        return text;
+    return text.isEmpty() ? "empty" : "other";
+}
 QString state(Workspace& w) {
     auto& rows = model(w);
     auto revision = rows.revision();
     return QString::fromStdString(revision.project) + " r" + QString::number(revision.number) +
            " rows=" + QString::number(rows.rowCount()) + " | " +
-           w.findChild<QLabel*>("details")->text() + " | " +
-           w.findChild<QPlainTextEdit*>()->toPlainText() + " | " +
+           w.findChild<QLabel*>("details")->text() + " | " + previewId(w) + " | " +
            w.findChild<QLabel*>("slots")->text();
 }
 void focus(Workspace& w) {
@@ -81,8 +95,10 @@ void verifyRecovered(Workspace& a, Workspace& b) {
     QCOMPARE(model(a).snapshot().skipped.size(), 1u);
     QCOMPARE(model(a).snapshot().skipped.front().ordinal, 2u);
     QCOMPARE(model(b).at(0)->ordinal, 1u);
-    QCOMPARE(model(a).lookup(*model(a).at(0))->text, bytes(Id::approved_a).toStdString());
-    QCOMPARE(model(b).lookup(*model(b).at(0))->text, bytes(Id::approved_b).toStdString());
+    QVERIFY(model(a).lookup(*model(a).at(0))->text == bytes(Id::approved_a).toStdString());
+    QVERIFY(model(b).lookup(*model(b).at(0))->text == bytes(Id::approved_b).toStdString());
+    QCOMPARE(previewId(a), "approved-a");
+    QCOMPARE(previewId(b), "approved-b");
     QVERIFY(state(a).contains("Unassigned"));
     QVERIFY(state(b).contains("Unassigned"));
 }
@@ -93,6 +109,7 @@ class ProjectTest : public QObject {
   private slots:
     void recovery();
     void errors();
+    void migration();
 };
 
 void ProjectTest::recovery() {
@@ -189,6 +206,8 @@ void ProjectTest::recovery() {
     child.start(QCoreApplication::applicationFilePath(), {"recovery"});
     QVERIFY(child.waitForFinished());
     auto output = child.readAllStandardOutput();
+    for (size_t i = 0; i < markers.size(); ++i)
+        QVERIFY(!output.contains(bytes(static_cast<Id>(i))));
     QVERIFY(output.contains("Restart"));
     QVERIFY(output.contains(first.project.c_str()));
     QCOMPARE(child.exitStatus(), QProcess::NormalExit);
@@ -243,6 +262,56 @@ void ProjectTest::errors() {
     QCOMPARE(model(a).revision().project, id);
     QCOMPARE(model(a).rowCount(), 0);
     QCOMPARE(state(b), original);
+}
+void ProjectTest::migration() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path = dir.filePath("legacy");
+    const auto copy = dir.filePath("copy");
+    Workspace a, b;
+    auto change = [&](const char* sql) {
+        sqlite3* db = nullptr;
+        QCOMPARE(sqlite3_open(path.toUtf8().constData(), &db), SQLITE_OK);
+        const auto rc = sqlite3_exec(db, sql, nullptr, nullptr, nullptr);
+        QCOMPARE(sqlite3_close(db), SQLITE_OK);
+        QCOMPARE(rc, SQLITE_OK);
+    };
+    change(R"sql(
+        PRAGMA application_id=0x4D415050;
+        PRAGMA user_version=1;
+        CREATE TABLE project(id TEXT NOT NULL);
+        CREATE TABLE revision(id INTEGER PRIMARY KEY, policy TEXT NOT NULL);
+        CREATE TABLE entry(rev INTEGER, ordinal INTEGER, reason INTEGER, method TEXT,
+                           route TEXT, status INTEGER, duration REAL, media INTEGER, body INTEGER,
+                           content TEXT, PRIMARY KEY(rev,ordinal));
+        INSERT INTO revision VALUES(1,'review-v1');
+    )sql");
+    auto invalid = contents(path);
+    QVERIFY(!a.openProject(path));
+    QCOMPARE(contents(path), invalid);
+    change("INSERT INTO project VALUES(lower(hex(randomblob(16))));"
+           "INSERT INTO entry(rev,ordinal,reason) VALUES(1,0,1);");
+    invalid = contents(path);
+    QVERIFY(!a.openProject(path));
+    QCOMPARE(contents(path), invalid);
+    change("UPDATE entry SET ordinal=2");
+    const auto valid = contents(path);
+    QVERIFY(QFile::copy(path, copy));
+    QVERIFY(a.openProject(path));
+    QCOMPARE(model(a).snapshot().evicted, 0u);
+    QCOMPARE(model(a).snapshot().skipped.size(), 1u);
+    QCOMPARE(contents(path).at(63), char(2));
+    QVERIFY(!b.openProject(copy));
+    QVERIFY(b.statusBar()->currentMessage().contains("already open"));
+    QCOMPARE(contents(copy), valid);
+    a.closeProject();
+    QVERIFY(b.openProject(copy));
+    QCOMPARE(contents(copy).at(63), char(2));
+    b.closeProject();
+    change("DELETE FROM revision; DROP TABLE entry;");
+    invalid = contents(path);
+    QVERIFY(!a.openProject(path));
+    QCOMPARE(contents(path), invalid);
 }
 QTEST_MAIN(ProjectTest)
 #include "projects_test.moc"

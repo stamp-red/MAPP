@@ -7,6 +7,7 @@
 #include <QStatusBar>
 #include <QTemporaryFile>
 #include <QTimer>
+#include <vector>
 
 namespace desktop {
 namespace {
@@ -72,20 +73,21 @@ bool Workspace::openProject(const QString& path) {
         return false;
     }
     try {
-        auto file = std::make_unique<Project>(localPath(path), Project::Open::existing);
+        std::vector<std::string> active;
         for (auto* widget : QApplication::topLevelWidgets()) {
             auto* owner = dynamic_cast<Workspace*>(widget);
-            if (owner && owner->project && owner->project->id() == file->id()) {
-                statusBar()->showMessage(
-                    "This project is already open. Close it before opening a copy.");
-                return false;
-            }
+            if (owner && owner->project)
+                active.push_back(owner->project->id());
         }
+        auto file = std::make_unique<Project>(localPath(path), Project::Open::existing, active);
         auto key = latest(*file);
         auto snapshot = read(*file, key);
         project = std::move(file);
         restore(std::move(snapshot), key);
         return true;
+    } catch (const mapp::ProjectInUse&) {
+        statusBar()->showMessage("This project is already open. Close it before opening a copy.");
+        return false;
     } catch (const mapp::ProjectError&) {
         statusBar()->showMessage(
             "Cannot open project. Choose a readable, supported MAPP database.");

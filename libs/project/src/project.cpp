@@ -92,8 +92,7 @@ std::int64_t scalar(sqlite3* db, const char* sql) {
     return query.integer(0);
 }
 
-void migrate(sqlite3* db, Project::Open mode) {
-    Transaction tx(db);
+bool migrate(sqlite3* db, Project::Open mode) {
     const auto version = scalar(db, "PRAGMA user_version");
     if (version == 0) {
         require(mode == Project::Open::initialize);
@@ -120,7 +119,7 @@ void migrate(sqlite3* db, Project::Open mode) {
         execute(db, "ALTER TABLE revision ADD COLUMN evicted INTEGER NOT NULL DEFAULT 0;"
                     "PRAGMA user_version=2;");
     }
-    tx.commit();
+    return version == 1;
 }
 
 template <class T> T tag(std::int64_t value, T last) {
@@ -147,7 +146,7 @@ struct Project::Storage {
     }
 };
 
-Project::Project(const std::filesystem::path& file, Open mode)
+Project::Project(const std::filesystem::path& file, Open mode, std::span<const std::string> active)
     : storage(std::make_unique<Storage>()) {
     const auto name = file.u8string();
     // Only ordinary local filenames. SQLite special names and URIs can select transient storage.
@@ -159,11 +158,25 @@ Project::Project(const std::filesystem::path& file, Open mode)
                         SQLITE_OPEN_READWRITE | (mode == Open::initialize ? SQLITE_OPEN_CREATE : 0),
                         nullptr) == SQLITE_OK);
     execute(db, "PRAGMA foreign_keys=ON");
-    migrate(db, mode);
+    Transaction tx(db);
+    const bool upgraded = migrate(db, mode);
     Statement query(db, "SELECT id FROM project");
     require(query.next());
     storage->id = query.string(0);
     require(id().size() == 32 && !query.next());
+    for (const auto& other : active)
+        if (id() == other)
+            throw ProjectInUse{};
+    if (mode == Open::existing || upgraded) {
+        // Validate even an empty project before accepting the file.
+        Statement entries(
+            db, "SELECT rev,ordinal,reason,method,route,status,duration,media,body,content FROM "
+                "entry LIMIT 0");
+        Statement revisions(db, "SELECT id,policy,evicted FROM revision LIMIT 0");
+        if (auto key = latest(); upgraded && key)
+            (void)load(*key);
+    }
+    tx.commit();
 }
 Project::~Project() = default;
 const std::string& Project::id() const noexcept {
