@@ -20,7 +20,7 @@ else()
     add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
 
-add_library(mapp_model STATIC libs/model/src/result.cpp libs/model/src/outcome.cpp)
+add_library(mapp_model STATIC libs/model/src/result.cpp libs/model/src/outcome.cpp libs/model/src/settings.cpp)
 target_include_directories(mapp_model PUBLIC libs/model/include)
 target_compile_features(mapp_model PUBLIC cxx_std_20)
 
@@ -136,6 +136,10 @@ if(BUILD_TESTING)
     add_executable(test_outcome tests/outcome.cpp)
     target_link_libraries(test_outcome PRIVATE mapp_model)
     add_test(NAME outcome COMMAND test_outcome)
+
+    add_executable(test_settings tests/settings.cpp)
+    target_link_libraries(test_settings PRIVATE mapp_model)
+    add_test(NAME settings COMMAND test_settings)
 
     add_executable(test_lines tests/lines.cpp)
     target_link_libraries(test_lines PRIVATE mapp_compare)

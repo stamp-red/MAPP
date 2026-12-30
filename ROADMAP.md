@@ -317,7 +317,7 @@ Record the reference version, test data, platforms, expected result and observed
 
 ### Settings and preferences
 
-- [ ] [MAP-119] **M3** · Define a versioned registry for appearance, shortcuts, table layouts and project defaults with explicit user and project scopes.
+- [x] [MAP-119] **M3** · Define a versioned registry for appearance, shortcuts, table layouts and project defaults with explicit user and project scopes. [Headless registry and validation](docs/settings.md)
 - [ ] [MAP-120] **M3** · Resolve built-in defaults, user preferences and permitted project overrides independently for each open project.
 - [ ] [MAP-121] **M3** · Add staged edits with Apply and Cancel, plus a preview of the effective changes when restoring one setting or a whole category.
 - [ ] [MAP-122] **M3** · Export selected preferences as versioned data and show per-key differences, conflicts and destination scope before applying an import.
