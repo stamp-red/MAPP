@@ -220,6 +220,8 @@ The default listener uses loopback. A user can configure another address and por
 
 Every task below receives an `area:proxy` label, a kind, priority, availability state and native sub-issue relationship to its release parent. Prerequisites and concrete acceptance tests live in the [task catalog](.github/roadmap.tsv). All 24 tasks are required before the beta package gate [MAP-077], and consequently before 1.0.
 
+The self-hosted Linux service has a separate deployment gate. The 24 tasks do not yet test inbound proxy-client authentication, per-project and destination authorization, a headless admin API, or the installed Linux service. [MAP-175's architecture contract](docs/proxy-architecture.md#explicit-follow-on-acceptance-tasks) requires tracked acceptance and local fixture evidence for these behaviors before enabling a non-loopback service listener or claiming service support. Completing the desktop beta gate alone does not certify that deployment.
+
 #### Contract and fixtures
 
 - [x] [MAP-175] **M0** · Design the C++20 proxy as a core product component. Evaluate maintained HTTP, TLS and HTTP/2 libraries, define client and upstream connection ownership, and separate network operations from comparison and storage. [Architecture decision](docs/proxy-architecture.md)
