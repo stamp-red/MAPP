@@ -6,8 +6,8 @@ progress. It does not implement HTTP forwarding or the Linux service package.
 
 | Platform | Listener lifecycle evidence | Status |
 | --- | --- | --- |
-| Linux x64 | `check-core` and Clang `check-sanitizers` passed 26/26 CTests, including IPv4/IPv6 loopback, counts, ownership, limits, shutdown and restart. | Local verification complete. |
-| Windows x64 | Native MSVC build and listener acceptance test have not run for this branch. | Pending. |
+| Linux x64 | Local `check-core` and Clang `check-sanitizers` passed 26/26 CTests; PR #257 GCC core and Clang sanitizer checks passed. Tests include IPv4/IPv6 loopback, counts, ownership, limits, shutdown and restart. | Verified for this listener milestone. |
+| Windows x64 | PR #257 native MSVC 19.52 build passed 26/26 CTests, including `proxy_listener`; the checked CI head was `b2e0ae4`. | Verified for this listener milestone. |
 | macOS arm64 | Pingplus owns platform work. No listener acceptance evidence is claimed here. | Not done. |
 
 `mapp::proxy::Listener` accepts an explicit numeric IPv4 or IPv6 loopback
