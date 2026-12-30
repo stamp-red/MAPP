@@ -415,7 +415,7 @@ class ProductProxyHistoryTests(unittest.TestCase):
                                              capture_output=True,
                                              timeout=fixture.SOCKET_TIMEOUT)
                 self.assertNotEqual(unsafe_lock.returncode, 0)
-                self.assertIn("Unsafe proxy lock ACL", unsafe_lock.stderr)
+                self.assertEqual(unsafe_lock.stderr.strip(), "Proxy operation failed.")
                 secure_windows_path(lock_path, directory=False)
                 lock_hardlink = root / "lock-hardlink"
                 try:
@@ -424,7 +424,7 @@ class ProductProxyHistoryTests(unittest.TestCase):
                                                  capture_output=True,
                                                  timeout=fixture.SOCKET_TIMEOUT)
                     self.assertNotEqual(linked_lock.returncode, 0)
-                    self.assertIn("Unsafe proxy lock path", linked_lock.stderr)
+                    self.assertEqual(linked_lock.stderr.strip(), "Proxy operation failed.")
                 except OSError:
                     pass  # A filesystem may disallow hard links for this account.
                 finally:
