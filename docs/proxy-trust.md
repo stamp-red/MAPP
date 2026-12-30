@@ -1,0 +1,68 @@
+# Local proxy CA trust (MAP-180 development)
+
+MAPP's per-installation interception CA is separate from the HTTPS origin CA,
+the remote proxy server certificate, and client authentication. Its public PEM
+certificate and SHA-256 fingerprint are the only CA values intended for a
+client. Keep the CA's private store outside project directories and exports.
+The MAP-180 library does not install a browser or operating-system trust root
+for you. HTTPS interception still needs MAP-181; MAP-179 CONNECT passthrough
+does not need this CA.
+
+These steps assume a local operator has exported the **public certificate** to
+`mapp-local-ca.crt` and received its SHA-256 fingerprint through a trusted
+channel. Check that the file contains only a PEM `CERTIFICATE` block, compare
+its fingerprint with the CA shown by MAPP's API, and keep a record of every
+profile or store in which it is installed. Never install a certificate from
+`fixtures/proxy-v1/`: those checked-in credentials are public test data.
+Never copy or share the CA's private store as a trust certificate.
+
+## Linux
+
+For a dedicated Firefox profile, open Settings, find the Certificates section,
+open View Certificates, choose **Authorities**, and import `mapp-local-ca.crt`
+for website identification. Check the displayed certificate and fingerprint
+before accepting it. To remove trust, return to **Authorities**, find the
+matching fingerprint, and choose **Delete or Distrust**. Firefox's treatment
+of roots installed in the operating system can depend on its third-party-root
+setting, so check that setting if removing the profile entry does not remove
+trust. See [Mozilla's CA setup guidance](https://support.mozilla.org/en-US/kb/setting-certificate-authorities-firefox)
+and [third-party-root setting](https://support.mozilla.org/en-US/kb/automatically-trust-third-party-certificates).
+
+On Ubuntu, an operator who deliberately wants broader **system** trust can
+place the public PEM in `/usr/local/share/ca-certificates/mapp-local-ca.crt`
+and run `sudo update-ca-certificates`. To remove it, delete only that named
+file and run `sudo update-ca-certificates --fresh`. This affects applications
+that use Ubuntu's system CA bundle; a confined or independently configured
+browser may need separate trust setup. See [Ubuntu's trust-store instructions](https://ubuntu.com/server/docs/security-trust-store/).
+MAPP does not run these commands or change the system store itself.
+
+## Windows
+
+For an application that uses locally installed Windows roots, open
+`certmgr.msc` as the intended user and inspect **Current User → Trusted Root
+Certification Authorities → Certificates**. Import `mapp-local-ca.crt` into
+that Current User root store only after comparing its fingerprint. To remove
+trust, find that exact certificate by fingerprint in the same store and delete
+it. This store affects the signed-in user's other applications too; the
+**Local Computer** root store has a wider scope. Microsoft Edge also checks
+locally installed platform roots. See [Microsoft's certificate-store scopes](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/local-machine-and-current-user-certificate-stores)
+and [Edge verification behavior](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-security-cert-verification).
+
+Firefox can instead import the public CA in a dedicated profile through
+**Authorities**, as described above. Check its third-party-root setting when
+using a Windows store entry so that removing one copy does not leave another
+trust path active.
+
+## Rotation and test trust
+
+Rotation creates a new CA and fingerprint; it does not delete an old public
+root from any browser or operating-system store. Remove every old fingerprint
+explicitly, then inspect and install the new public certificate where needed.
+Closing a project or stopping its listener does not revoke a previously
+installed trust root. A client that rejects the local CA should keep rejecting
+interception; do not disable certificate checks to make it connect.
+
+Automated tests load only the public test CA into an isolated TLS client trust
+store. They do not install synthetic roots in a developer's browser, Windows
+certificate store, or Linux system store. Fixture origin trust remains a
+separate root from proxy interception trust.
