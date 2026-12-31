@@ -18,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace {
 using namespace mapp;
@@ -367,6 +368,138 @@ void generated_proxy_error() {
           "frozen generated error never invents an origin response");
 }
 
+void response_capture_exclusion_is_durable() {
+    TempProject temporary;
+    LiveRevision revision;
+    std::uint64_t excluded_id = 0;
+    {
+        Project project(temporary.file);
+        const auto generation = project.reserve_live_generation();
+        LiveHistory live(project, generation, 3);
+        auto start = request(project, generation, 1, "/no-capture");
+        excluded_id = live.start(start);
+        live.request_transmitted(excluded_id, start.original_request);
+        live.mark_response_capture_excluded(excluded_id);
+        const auto marked = live.snapshot().rows.front();
+        check(marked.response_capture_excluded && !marked.received_response &&
+                  !marked.delivered_response,
+              "response exclusion marker commits before response metadata");
+        auto downgrade = marked;
+        downgrade.response_capture_excluded = false;
+        rejected([&] { (void)project.update_live(downgrade); },
+                 "response capture exclusion must never revert from true to false");
+        rejected([&] { live.response_received(excluded_id, response(200, 4, 4)); },
+                 "excluded origin response headers must never reach the journal");
+        auto origin = response(200, 4, 4);
+        origin.headers.clear();
+        live.response_received(excluded_id, origin);
+        auto delivered = response(200, 4, 4);
+        delivered.headers.clear();
+        live.response_delivered(excluded_id, delivered);
+        live.finish(excluded_id, LiveOutcome::complete, 2.5);
+        const auto row = live.snapshot().rows.front();
+        check(row.response_capture_excluded && row.received_response &&
+                  row.delivered_response && row.received_response->status == 200 &&
+                  row.delivered_response->status == 200 &&
+                  row.received_response->headers.empty() &&
+                  row.delivered_response->headers.empty() &&
+                  row.received_response->body.observed_bytes == 4,
+              "excluded responses keep paired status/body accounting without headers");
+        revision = live.freeze();
+
+        const auto late_id = live.start(request(project, generation, 2, "/late-exclusion"));
+        live.response_received(late_id, response(200, 0, 0));
+        rejected([&] { live.mark_response_capture_excluded(late_id); },
+                 "late exclusion cannot leave earlier response headers in journal");
+        live.finish(late_id, LiveOutcome::incomplete, std::nullopt);
+    }
+    Project reopened(temporary.file, Project::Open::existing);
+    const auto journal = reopened.live_journal();
+    check(journal.rows.front().id == excluded_id &&
+              journal.rows.front().response_capture_excluded &&
+              journal.rows.front().received_response->headers.empty() &&
+              journal.rows.front().delivered_response->headers.empty(),
+          "MXL2 journal retains response exclusion after project reopen");
+    const auto frozen = reopened.load_live(revision);
+    check(frozen.rows.size() == 1 && frozen.rows.front().response_capture_excluded &&
+              frozen.rows.front().received_response->headers.empty(),
+          "frozen revision retains response exclusion independently of later journal rows");
+}
+
+std::vector<unsigned char> payload(sqlite3* db, const char* query_text) {
+    sqlite3_stmt* statement = nullptr;
+    check(sqlite3_prepare_v2(db, query_text, -1, &statement, nullptr) == SQLITE_OK,
+          "prepare legacy payload read");
+    check(sqlite3_step(statement) == SQLITE_ROW, "read legacy payload row");
+    const auto count = sqlite3_column_bytes(statement, 0);
+    check(count > 5, "legacy payload must contain header and fields");
+    const auto* bytes = static_cast<const unsigned char*>(sqlite3_column_blob(statement, 0));
+    check(bytes != nullptr, "legacy payload bytes must exist");
+    std::vector<unsigned char> result(bytes, bytes + count);
+    check(sqlite3_step(statement) == SQLITE_DONE &&
+              sqlite3_finalize(statement) == SQLITE_OK,
+          "complete legacy payload read");
+    return result;
+}
+
+void rewrite_as_legacy(sqlite3* db, const char* query_text, const char* update_text) {
+    auto bytes = payload(db, query_text);
+    check(bytes[0] == 'M' && bytes[1] == 'X' && bytes[2] == 'L' &&
+              bytes[3] == '2' && bytes.back() == 0,
+          "current fixture must contain an unexcluded MXL2 row");
+    bytes[3] = '1';
+    bytes.pop_back(); // MXL1 had no response exclusion field.
+    sqlite3_stmt* statement = nullptr;
+    check(sqlite3_prepare_v2(db, update_text, -1, &statement, nullptr) == SQLITE_OK,
+          "prepare legacy payload write");
+    check(sqlite3_bind_blob(statement, 1, bytes.data(), static_cast<int>(bytes.size()),
+                            SQLITE_TRANSIENT) == SQLITE_OK &&
+              sqlite3_step(statement) == SQLITE_DONE &&
+              sqlite3_changes(db) == 1 &&
+              sqlite3_finalize(statement) == SQLITE_OK,
+          "write one MXL1 payload");
+}
+
+void reopen_mxl1_history_without_new_marker() {
+    TempProject temporary;
+    LiveRevision old_revision;
+    {
+        Project project(temporary.file);
+        const auto generation = project.reserve_live_generation();
+        LiveHistory live(project, generation);
+        auto start = request(project, generation, 1, "/legacy");
+        const auto id = live.start(start);
+        live.request_transmitted(id, start.original_request);
+        live.response_received(id, response(200, 2, 2));
+        live.response_delivered(id, response(200, 2, 2));
+        live.finish(id, LiveOutcome::complete, 1.25);
+        old_revision = live.freeze();
+    }
+    sqlite3* db = nullptr;
+    check(sqlite3_open(temporary.file.string().c_str(), &db) == SQLITE_OK,
+          "open MXL1 migration fixture");
+    rewrite_as_legacy(db, "SELECT payload FROM live_journal LIMIT 1",
+                      "UPDATE live_journal SET payload=?");
+    rewrite_as_legacy(db, "SELECT payload FROM live_revision_entry LIMIT 1",
+                      "UPDATE live_revision_entry SET payload=?");
+    check(sqlite3_close(db) == SQLITE_OK, "close MXL1 migration fixture");
+    Project reopened(temporary.file, Project::Open::existing);
+    const auto journal = reopened.live_journal();
+    const auto frozen = reopened.load_live(old_revision);
+    check(journal.rows.size() == 1 && frozen.rows.size() == 1 &&
+              !journal.rows.front().response_capture_excluded &&
+              !frozen.rows.front().response_capture_excluded &&
+              journal.rows.front().received_response &&
+              journal.rows.front().received_response->headers.size() == 5 &&
+              frozen.rows.front().received_response->status == 200,
+          "MXL1 journal and frozen rows reopen with false marker and intact response pair");
+    const auto next_generation = reopened.reserve_live_generation();
+    LiveHistory live(reopened, next_generation);
+    const auto rewritten = live.freeze();
+    check(reopened.load_live(rewritten).rows.front() == journal.rows.front(),
+          "legacy row can be frozen into the current MXL2 format without data loss");
+}
+
 void reject_incomplete_live_schema() {
     const auto reject = [](const char* damage, const char* message) {
         TempProject temporary;
@@ -439,9 +572,11 @@ int main() {
         generation_without_requests();
         frozen_revision_limit();
         generated_proxy_error();
+        response_capture_exclusion_is_durable();
+        reopen_mxl1_history_without_new_marker();
         reject_incomplete_live_schema();
         migrate_v5_without_losing_saved_history();
-        std::cout << "live pairs, redaction, durable eviction, freeze/reopen, recovery and v5 migration passed\n";
+        std::cout << "live pairs, response exclusion, MXL1 reopen, recovery and v5 migration passed\n";
     } catch (const std::exception& error) {
         std::cerr << "live_history: " << error.what() << '\n';
         return 1;

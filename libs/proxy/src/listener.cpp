@@ -366,6 +366,7 @@ struct Session : std::enable_shared_from_this<Session> {
     asio::steady_timer timer;
     const std::chrono::milliseconds idle_timeout;
     std::shared_ptr<const AccessGate> access;
+    std::shared_ptr<const ScopePolicy> scope;
     std::shared_ptr<mapp::LiveCapture> capture;
     std::string capture_source_label;
     std::optional<std::uint64_t> exchange_id;
@@ -418,6 +419,13 @@ struct Session : std::enable_shared_from_this<Session> {
     std::uint64_t last_delivered_capture = 0;
     bool request_header_sent = false;
     bool response_header_sent = false;
+    bool capture_allowed = true;
+    bool response_capture_excluded = false;
+    std::string scoped_host;
+    std::uint16_t scoped_port = 0;
+    std::string scoped_path;
+    std::string scoped_method;
+    std::string scoped_media;
     std::array<char, 1> first_byte{};
     bool closed = false;
 
@@ -462,6 +470,9 @@ struct Session : std::enable_shared_from_this<Session> {
     void send_error(http::status status);
     void close();
     bool admit_capture();
+    bool apply_request_scope(const Authorization& authorized, std::string_view method,
+                             std::string_view target, bool inspected);
+    ScopeInput response_scope_input(const Response& response);
     void capture_original_request(bool complete_body);
     void capture_transmitted_request(bool complete_body = true);
     void capture_received_response(const Response& origin, bool complete_body);
@@ -495,6 +506,7 @@ struct Run : std::enable_shared_from_this<Run> {
     const std::string project_id;
     const std::uint64_t generation;
     std::shared_ptr<const AccessGate> access;
+    std::shared_ptr<const ScopePolicy> scope;
     std::shared_ptr<mapp::LiveCapture> capture;
     std::string capture_source_label;
     std::shared_ptr<LocalCa> inspection_ca;
@@ -511,6 +523,10 @@ struct Run : std::enable_shared_from_this<Run> {
     std::atomic<std::size_t> client_tls_handshake_failures{0};
     std::atomic<std::size_t> capture_failures{0};
     std::atomic<std::size_t> capture_admission_failures{0};
+    std::atomic<std::size_t> route_excluded{0};
+    std::atomic<std::size_t> capture_excluded{0};
+    std::atomic<std::size_t> response_capture_excluded{0};
+    std::atomic<std::size_t> opaque_passthrough{0};
     std::atomic<TlsDiagnostic> last_tls_diagnostic{TlsDiagnostic::none};
     std::atomic<bool> worker_failed{false};
     std::atomic<bool> worker_finished{false};
@@ -518,8 +534,10 @@ struct Run : std::enable_shared_from_this<Run> {
     std::condition_variable active_changed;
     bool emergency_requested = false; // protected by active_mutex
 
-    Run(const ListenerConfig& config, std::shared_ptr<const AccessGate> gate)
+    Run(const ListenerConfig& config, std::shared_ptr<const AccessGate> gate,
+        std::shared_ptr<const ScopePolicy> policy)
         : project_id(config.project_id), generation(config.generation), access(std::move(gate)),
+          scope(std::move(policy)),
           capture(config.capture), capture_source_label(config.capture_source_label),
           connection_limit(config.connection_limit), idle_timeout(config.idle_timeout) {
         if (config.forwarding_access && !config.forwarding_access->tls_inspection.empty()) {
@@ -645,9 +663,58 @@ Session::Session(std::shared_ptr<Run> run, std::size_t session_id, tcp::socket a
                  std::chrono::milliseconds idle_timeout)
     : owner(run), project_id(run->project_id), generation(run->generation), id(session_id),
       socket(std::move(accepted)), timer(socket.get_executor()), idle_timeout(idle_timeout),
-      access(run->access), capture(run->capture), capture_source_label(run->capture_source_label),
+      access(run->access), scope(run->scope), capture(run->capture),
+      capture_source_label(run->capture_source_label),
       client_buffer(max_header_bytes + transfer_chunk_bytes),
       upstream_buffer(max_header_bytes + transfer_chunk_bytes) {}
+
+bool Session::apply_request_scope(const Authorization& authorized, std::string_view method,
+                                  std::string_view target, bool inspected) {
+    capture_allowed = true;
+    scoped_host = inspected ? authorized.tls_hostname : authorized.origin.address;
+    // AccessGate requires each TLS grant's requested and pinned ports to match.
+    scoped_port = authorized.origin.port;
+    scoped_method = method;
+    scoped_path.assign(target.substr(0, target.find('?')));
+    if (!scope)
+        return true;
+    const ScopeInput input{scoped_host, scoped_port, scoped_path, scoped_method, {}, {}};
+    const auto route = scope->evaluate(ScopeKind::route, ScopePhase::request,
+                                       project_id, generation, input);
+    if (!route.include) {
+        if (auto run = owner.lock())
+            run->route_excluded.fetch_add(1, std::memory_order_relaxed);
+        send_error(http::status::forbidden);
+        return false;
+    }
+    const auto capture_decision = scope->evaluate(
+        ScopeKind::capture, ScopePhase::request, project_id, generation, input);
+    capture_allowed = capture_decision.include;
+    if (!capture_allowed) {
+        if (auto run = owner.lock())
+            run->capture_excluded.fetch_add(1, std::memory_order_relaxed);
+    }
+    return true;
+}
+
+ScopeInput Session::response_scope_input(const Response& origin) {
+    scoped_media.clear();
+    std::optional<std::string_view> media;
+    if (origin.base().count(http::field::content_type) == 1) {
+        const auto raw = origin.base()[http::field::content_type];
+        std::string_view value(raw.data(), raw.size());
+        value = value.substr(0, value.find(';'));
+        const auto first = value.find_first_not_of(" \t");
+        if (first != std::string_view::npos) {
+            value.remove_prefix(first);
+            value.remove_suffix(value.size() - value.find_last_not_of(" \t") - 1);
+            scoped_media = lower_ascii(value);
+            media = scoped_media;
+        }
+    }
+    return {scoped_host, scoped_port, scoped_path, scoped_method,
+            static_cast<std::uint16_t>(origin.result_int()), media};
+}
 
 void Session::start() {
     refresh_idle_timer();
@@ -680,6 +747,11 @@ void Session::read_request() {
     trailer_names.clear();
     outbound_trailers.clear();
     generated_continue = false;
+    capture_allowed = true;
+    response_capture_excluded = false;
+    scoped_host.clear();
+    scoped_path.clear();
+    scoped_method.clear();
     request_observed = 0;
     request_sent = 0;
     last_original_capture = 0;
@@ -777,6 +849,20 @@ void Session::handle_request_header() {
     }
 
     if (is_connect) {
+        if (scope) {
+            // Apply authority-only rules before either tunnel dials. Rules
+            // needing an inner path or method fail closed on opaque CONNECT;
+            // inspected HTTPS receives a second check after decryption.
+            const auto route = scope->evaluate_connect_outer(
+                project_id, generation, authorized.tls_hostname, authorized.origin.port,
+                authorized.connect_mode == ConnectMode::inspect);
+            if (!route.include) {
+                if (auto run = owner.lock())
+                    run->route_excluded.fetch_add(1, std::memory_order_relaxed);
+                send_error(http::status::forbidden);
+                return;
+            }
+        }
         authorized_request = authorized;
         // async_read_header may have read tunnel bytes into client_buffer.
         // Drop only the HTTP parser; those bytes are sent upstream verbatim
@@ -800,6 +886,11 @@ void Session::handle_request_header() {
     trailer_names = *trailers;
     if (!trailer_names.empty())
         request_parser->merge_all_trailers(true);
+    if (!apply_request_scope(authorized,
+                             std::string_view(header.method_string().data(),
+                                              header.method_string().size()),
+                             authorized.origin_target, false))
+        return;
     authorized_request = authorized;
     client_keep_alive = header.keep_alive();
     head_request = header.method() == http::verb::head;
@@ -836,7 +927,7 @@ void Session::note_capture_failure(bool admission) {
 }
 
 bool Session::admit_capture() {
-    if (!capture)
+    if (!capture || !capture_allowed)
         return true;
     try {
         mapp::LiveExchangeStart start;
@@ -903,6 +994,8 @@ void Session::capture_received_response(const Response& origin, bool complete_bo
         auto received = capture_response(origin, response_observed, complete_body, no_body);
         if (!origin_response_headers_set) {
             origin_response_headers = std::move(received.headers);
+            if (response_capture_excluded)
+                origin_response_headers.clear();
             origin_response_headers_set = true;
         }
         received.headers = origin_response_headers;
@@ -925,6 +1018,8 @@ void Session::capture_delivered_response(bool complete_body) {
             for (auto& trailer : capture_headers(outbound_response_trailers))
                 delivered.headers.push_back(std::move(trailer));
         }
+        if (response_capture_excluded)
+            delivered.headers.clear();
         capture->response_delivered(*exchange_id, std::move(delivered));
         last_delivered_capture = response_sent_bytes;
     } catch (...) {
@@ -939,7 +1034,8 @@ void Session::capture_delivered_error_response() {
     try {
         mapp::LiveResponse delivered;
         delivered.status = error_response->result_int();
-        delivered.headers = capture_headers(error_response->base());
+        if (!response_capture_excluded)
+            delivered.headers = capture_headers(error_response->base());
         delivered.body = capture_body(*error_response, error_response->body().size());
         capture->response_delivered(*exchange_id, std::move(delivered));
     } catch (...) {
@@ -1186,6 +1282,11 @@ void Session::read_inspected_request() {
     trailer_names.clear();
     outbound_trailers.clear();
     generated_continue = false;
+    capture_allowed = true;
+    response_capture_excluded = false;
+    scoped_host.clear();
+    scoped_path.clear();
+    scoped_method.clear();
     request_observed = 0;
     request_sent = 0;
     last_original_capture = 0;
@@ -1262,6 +1363,11 @@ void Session::handle_inspected_header() {
                                                                   : http::status::bad_request);
         return;
     }
+    if (!apply_request_scope(inner,
+                             std::string_view(header.method_string().data(),
+                                              header.method_string().size()),
+                             inner.origin_target, true))
+        return;
     const auto trailers = declared_trailers(header);
     if (!trailers) {
         send_error(http::status::bad_request);
@@ -1366,6 +1472,7 @@ void Session::send_tunnel_established() {
                           if (auto run = self->owner.lock()) {
                               self->tunnel_active = true;
                               run->active_tunnels.fetch_add(1, std::memory_order_release);
+                              run->opaque_passthrough.fetch_add(1, std::memory_order_relaxed);
                               self->flush_tunnel_prefix();
                           } else {
                               self->close();
@@ -1661,6 +1768,24 @@ void Session::handle_response_header() {
     }
     response = std::make_unique<Response>();
     response->base() = header.base();
+    if (scope && header.result_int() >= 200 && capture_allowed) {
+        const auto decision = scope->evaluate(ScopeKind::capture, ScopePhase::response,
+                                               project_id, generation,
+                                               response_scope_input(*response));
+        if (!decision.include) {
+            response_capture_excluded = true;
+            if (auto run = owner.lock())
+                run->response_capture_excluded.fetch_add(1, std::memory_order_relaxed);
+            if (capture && exchange_id && !capture_gap) {
+                try {
+                    capture->mark_response_capture_excluded(*exchange_id);
+                } catch (...) {
+                    capture_gap = true;
+                    note_capture_failure(false);
+                }
+            }
+        }
+    }
     if (header.result_int() >= 200)
         capture_received_response(*response, false);
     // A HEAD response advertises the representation's framing but has no
@@ -1968,6 +2093,12 @@ StartResult Listener::start(const ListenerConfig& config) {
             current.capture_failures = impl_->run->capture_failures.load(std::memory_order_acquire);
             current.capture_admission_failures =
                 impl_->run->capture_admission_failures.load(std::memory_order_acquire);
+            current.route_excluded = impl_->run->route_excluded.load(std::memory_order_acquire);
+            current.capture_excluded = impl_->run->capture_excluded.load(std::memory_order_acquire);
+            current.response_capture_excluded =
+                impl_->run->response_capture_excluded.load(std::memory_order_acquire);
+            current.opaque_passthrough =
+                impl_->run->opaque_passthrough.load(std::memory_order_acquire);
             if (impl_->run->worker_failed.load(std::memory_order_acquire) ||
                 impl_->run->worker_finished.load(std::memory_order_acquire)) {
                 current.state = ListenerState::faulted;
@@ -2001,6 +2132,20 @@ StartResult Listener::start(const ListenerConfig& config) {
     }
     if (config.capture && (!access || !valid_capture_source_label(config.capture_source_label)))
         return failed(StartError::invalid_access);
+    std::shared_ptr<const ScopePolicy> scope;
+    if (config.scope) {
+        if (!access || config.scope->project_id != config.project_id ||
+            config.scope->generation != config.generation)
+            return failed(StartError::invalid_access);
+        try {
+            auto policy = std::make_shared<ScopePolicy>(*config.scope);
+            if (!policy->configured())
+                return failed(StartError::invalid_access);
+            scope = std::move(policy);
+        } catch (...) {
+            return failed(StartError::resource_failure);
+        }
+    }
     if (config.forwarding_access && !config.forwarding_access->tls_inspection.empty() &&
         (!config.inspection_ca ||
          !config.inspection_ca->valid_at(std::chrono::system_clock::now()) ||
@@ -2029,7 +2174,7 @@ StartResult Listener::start(const ListenerConfig& config) {
 
     std::shared_ptr<Run> run;
     try {
-        run = std::make_shared<Run>(config, access);
+        run = std::make_shared<Run>(config, access, scope);
     } catch (const std::runtime_error&) {
         return failed(StartError::invalid_access);
     } catch (...) {
@@ -2084,6 +2229,7 @@ StartResult Listener::start(const ListenerConfig& config) {
         started.tls_inspection_enabled =
             access && !config.forwarding_access->tls_inspection.empty();
         started.capture_enabled = static_cast<bool>(config.capture);
+        started.scope_enabled = static_cast<bool>(scope);
         run->accept_next();
         {
             std::lock_guard state_lock(impl_->state_mutex);
@@ -2146,6 +2292,12 @@ ListenerStatus Listener::status() const {
         result.capture_failures = impl_->run->capture_failures.load(std::memory_order_acquire);
         result.capture_admission_failures =
             impl_->run->capture_admission_failures.load(std::memory_order_acquire);
+        result.route_excluded = impl_->run->route_excluded.load(std::memory_order_acquire);
+        result.capture_excluded = impl_->run->capture_excluded.load(std::memory_order_acquire);
+        result.response_capture_excluded =
+            impl_->run->response_capture_excluded.load(std::memory_order_acquire);
+        result.opaque_passthrough =
+            impl_->run->opaque_passthrough.load(std::memory_order_acquire);
         if (result.state == ListenerState::running &&
             (impl_->run->worker_failed.load(std::memory_order_acquire) ||
              impl_->run->worker_finished.load(std::memory_order_acquire))) {
@@ -2191,11 +2343,18 @@ StopOutcome Listener::stop(std::chrono::milliseconds grace) {
         impl_->snapshot.capture_failures = run->capture_failures.load(std::memory_order_acquire);
         impl_->snapshot.capture_admission_failures =
             run->capture_admission_failures.load(std::memory_order_acquire);
+        impl_->snapshot.route_excluded = run->route_excluded.load(std::memory_order_acquire);
+        impl_->snapshot.capture_excluded = run->capture_excluded.load(std::memory_order_acquire);
+        impl_->snapshot.response_capture_excluded =
+            run->response_capture_excluded.load(std::memory_order_acquire);
+        impl_->snapshot.opaque_passthrough =
+            run->opaque_passthrough.load(std::memory_order_acquire);
         impl_->snapshot.port = 0;
         impl_->snapshot.forwarding_enabled = false;
         impl_->snapshot.tls_passthrough_enabled = false;
         impl_->snapshot.tls_inspection_enabled = false;
         impl_->snapshot.capture_enabled = false;
+        impl_->snapshot.scope_enabled = false;
         impl_->run.reset();
         return outcome;
     };

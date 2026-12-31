@@ -624,6 +624,7 @@ LiveExchange Project::update_live(const LiveExchange& exchange) {
     require(prior_start == proposed.start &&
             can_refine(prior.start.original_request, proposed.start.original_request) &&
             prior.outcome == LiveOutcome::in_flight &&
+            (!prior.response_capture_excluded || proposed.response_capture_excluded) &&
             can_refine(prior.transmitted_request, proposed.transmitted_request) &&
             can_refine(prior.received_response, proposed.received_response) &&
             can_refine(prior.delivered_response, proposed.delivered_response));

@@ -146,6 +146,9 @@ inline void sanitize(LiveExchange& row) {
         sanitize_response(*row.received_response);
     if (row.delivered_response)
         sanitize_response(*row.delivered_response);
+    if (row.response_capture_excluded)
+        check((!row.received_response || row.received_response->headers.empty()) &&
+              (!row.delivered_response || row.delivered_response->headers.empty()));
     if (row.outcome == LiveOutcome::complete)
         check(row.transmitted_request && row.received_response && row.delivered_response);
 }
@@ -265,7 +268,7 @@ inline std::vector<unsigned char> encode(const LiveExchange& source) {
     auto row = source;
     sanitize(row);
     Encoder output;
-    for (unsigned char byte : std::string_view{"MXL1"})
+    for (unsigned char byte : std::string_view{"MXL2"})
         output.u8(byte);
     output.u64(row.id);
     output.text(row.start.project_id);
@@ -291,13 +294,16 @@ inline std::vector<unsigned char> encode(const LiveExchange& source) {
     output.u8(row.duration_ms ? 1 : 0);
     if (row.duration_ms)
         output.u64(std::bit_cast<std::uint64_t>(*row.duration_ms));
+    output.u8(row.response_capture_excluded ? 1 : 0);
     check(output.bytes.size() <= 256 * 1024);
     return output.bytes;
 }
 
 inline LiveExchange decode(std::span<const unsigned char> bytes) {
     Decoder input(bytes);
-    check(input.u8() == 'M' && input.u8() == 'X' && input.u8() == 'L' && input.u8() == '1');
+    check(input.u8() == 'M' && input.u8() == 'X' && input.u8() == 'L');
+    const auto version = input.u8();
+    check(version == '1' || version == '2');
     LiveExchange row;
     row.id = input.u64();
     row.start.project_id = input.text();
@@ -320,6 +326,11 @@ inline LiveExchange decode(std::span<const unsigned char> bytes) {
     row.outcome = static_cast<LiveOutcome>(input.u8());
     if (input.u8())
         row.duration_ms = std::bit_cast<double>(input.u64());
+    if (version == '2') {
+        const auto excluded = input.u8();
+        check(excluded <= 1);
+        row.response_capture_excluded = excluded == 1;
+    }
     check(input.offset == bytes.size());
     const auto original = row;
     sanitize(row);

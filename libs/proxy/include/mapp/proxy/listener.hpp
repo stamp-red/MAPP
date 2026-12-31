@@ -3,6 +3,7 @@
 #include "mapp/live_exchange.hpp"
 #include "mapp/proxy/access.hpp"
 #include "mapp/proxy/ca.hpp"
+#include "mapp/proxy/scope.hpp"
 
 #include <chrono>
 #include <cstddef>
@@ -57,6 +58,9 @@ struct ListenerConfig {
     std::size_t connection_limit = 128;
     std::chrono::milliseconds idle_timeout{5000};
     std::optional<AccessConfig> forwarding_access;
+    // Scope can only narrow the separately authorized destination set. The
+    // project and generation must match this listener before it binds.
+    std::optional<ScopeConfig> scope;
     // Both values are required when an HTTPS inspection rule is configured.
     // The origin trust file is independent of the interception CA.
     std::shared_ptr<LocalCa> inspection_ca;
@@ -87,6 +91,11 @@ struct ListenerStatus {
     std::size_t client_tls_handshake_failures = 0;
     TlsDiagnostic last_tls_diagnostic = TlsDiagnostic::none;
     bool capture_enabled = false;
+    bool scope_enabled = false;
+    std::size_t route_excluded = 0;
+    std::size_t capture_excluded = 0;
+    std::size_t response_capture_excluded = 0;
+    std::size_t opaque_passthrough = 0;
     std::size_t capture_failures = 0;
     std::size_t capture_admission_failures = 0;
     // Opaque CONNECT never exposes an application's encrypted payload.

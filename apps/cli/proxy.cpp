@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cerrno>
 #include <cctype>
 #include <chrono>
 #include <cstdint>
@@ -19,6 +20,7 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -43,9 +45,11 @@ using proxy::ListenerState;
 
 constexpr std::string_view proxy_usage =
     "Usage: mapp proxy serve --project FILE --bearer-file FILE --http-origin PORT "
-    "[--https-origin PORT --origin-ca FILE --ca-store DIR --public-ca FILE]\n"
+    "[--https-origin PORT --origin-ca FILE --ca-store DIR --public-ca FILE] "
+    "[--scope-file FILE]\n"
     "       mapp proxy reopen --project FILE --revision NUMBER\n"
-    "Commands while serving: STATUS, HISTORY, FILTER TEXT, CLEAR, STOP, START, FREEZE, QUIT\n"
+    "Commands while serving: STATUS, SCOPE, HISTORY, FILTER TEXT, CLEAR, STOP, START, "
+    "FREEZE, QUIT\n"
     "Local loopback demo: keep project and CA state private; history includes route metadata.\n";
 
 struct ServeOptions {
@@ -56,6 +60,7 @@ struct ServeOptions {
     fs::path origin_ca;
     fs::path ca_store;
     fs::path public_ca;
+    fs::path scope_file;
 };
 
 #ifdef _WIN32
@@ -74,18 +79,9 @@ std::vector<unsigned char> current_user_token() {
     return bytes;
 }
 
-bool private_current_user_acl(const fs::path& path) {
+bool private_current_user_descriptor(PSECURITY_DESCRIPTOR raw, PSID owner, PACL dacl) {
     const auto token_bytes = current_user_token();
     const auto* user = reinterpret_cast<const TOKEN_USER*>(token_bytes.data());
-    PSID owner = nullptr;
-    PACL dacl = nullptr;
-    PSECURITY_DESCRIPTOR raw = nullptr;
-    auto native_path = path.wstring();
-    if (GetNamedSecurityInfoW(native_path.data(), SE_FILE_OBJECT,
-                              OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-                              &owner, nullptr, &dacl, nullptr, &raw) != ERROR_SUCCESS)
-        return false;
-    std::unique_ptr<void, decltype(&LocalFree)> descriptor(raw, LocalFree);
     if (!owner || !EqualSid(owner, user->User.Sid) || !dacl || dacl->AceCount == 0)
         return false;
     SECURITY_DESCRIPTOR_CONTROL control = 0;
@@ -110,6 +106,31 @@ bool private_current_user_acl(const fs::path& path) {
         user_can_read |= (allowed->Mask & (FILE_READ_DATA | GENERIC_READ | GENERIC_ALL)) != 0;
     }
     return user_can_read;
+}
+
+bool private_current_user_acl(const fs::path& path) {
+    PSID owner = nullptr;
+    PACL dacl = nullptr;
+    PSECURITY_DESCRIPTOR raw = nullptr;
+    auto native_path = path.wstring();
+    if (GetNamedSecurityInfoW(native_path.data(), SE_FILE_OBJECT,
+                              OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                              &owner, nullptr, &dacl, nullptr, &raw) != ERROR_SUCCESS)
+        return false;
+    std::unique_ptr<void, decltype(&LocalFree)> descriptor(raw, LocalFree);
+    return private_current_user_descriptor(raw, owner, dacl);
+}
+
+bool private_current_user_acl(HANDLE handle) {
+    PSID owner = nullptr;
+    PACL dacl = nullptr;
+    PSECURITY_DESCRIPTOR raw = nullptr;
+    if (GetSecurityInfo(handle, SE_FILE_OBJECT,
+                        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                        &owner, nullptr, &dacl, nullptr, &raw) != ERROR_SUCCESS)
+        return false;
+    std::unique_ptr<void, decltype(&LocalFree)> descriptor(raw, LocalFree);
+    return private_current_user_descriptor(raw, owner, dacl);
 }
 
 void restrict_current_user_acl(const fs::path& path) {
@@ -232,7 +253,7 @@ bool parse_serve(int argc, char** argv, ServeOptions& options) {
     if (argc < 9 || argc % 2 == 0)
         return false;
     bool project = false, bearer = false, http = false;
-    bool https = false, origin_ca = false, ca_store = false, public_ca = false;
+    bool https = false, origin_ca = false, ca_store = false, public_ca = false, scope_file = false;
     for (int index = 3; index + 1 < argc; index += 2) {
         const std::string_view name(argv[index]);
         const std::string_view value(argv[index + 1]);
@@ -265,6 +286,9 @@ bool parse_serve(int argc, char** argv, ServeOptions& options) {
         } else if (name == "--public-ca" && !public_ca) {
             options.public_ca = std::string(value);
             public_ca = true;
+        } else if (name == "--scope-file" && !scope_file) {
+            options.scope_file = std::string(value);
+            scope_file = true;
         } else {
             return false;
         }
@@ -323,15 +347,18 @@ bool safe_public_export_target(const ServeOptions& options) {
         return false;
     auto lock_path = options.project;
     lock_path += ".proxy.lock";
-    const std::array<fs::path, 6> protected_files = {
+    const std::array<fs::path, 7> protected_files = {
         options.project,
         options.bearer_file,
         options.origin_ca,
         options.ca_store / "ca-state.bin",
         options.ca_store / "ca.lock",
         lock_path,
+        options.scope_file,
     };
     for (const auto& protected_file : protected_files) {
+        if (protected_file.empty())
+            continue;
         const auto normalized_protected = fs::weakly_canonical(protected_file, error);
         if (error || normalized_target == normalized_protected)
             return false;
@@ -357,6 +384,222 @@ std::optional<fs::path> private_project_path(const fs::path& supplied) {
     if (error)
         return std::nullopt;
     return normalized;
+}
+
+std::optional<std::string> read_private_scope_text(const fs::path& path) {
+    std::string content;
+    std::array<char, 4096> block{};
+#ifdef _WIN32
+    const auto native = path.wstring();
+    const HANDLE raw = CreateFileW(native.c_str(), GENERIC_READ | READ_CONTROL,
+                                   FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                   FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (raw == INVALID_HANDLE_VALUE)
+        return std::nullopt;
+    struct HandleCloser {
+        HANDLE value;
+        ~HandleCloser() { CloseHandle(value); }
+    } handle{raw};
+    BY_HANDLE_FILE_INFORMATION information{};
+    if (!GetFileInformationByHandle(raw, &information) ||
+        (information.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+        information.nNumberOfLinks != 1 || information.nFileSizeHigh != 0 ||
+        information.nFileSizeLow == 0 || information.nFileSizeLow > 64 * 1024 ||
+        !private_current_user_acl(raw))
+        return std::nullopt;
+    content.reserve(information.nFileSizeLow);
+    for (;;) {
+        DWORD received = 0;
+        if (!ReadFile(raw, block.data(), static_cast<DWORD>(block.size()), &received, nullptr))
+            return std::nullopt;
+        if (received == 0)
+            break;
+        if (content.size() + received > 64 * 1024)
+            return std::nullopt;
+        content.append(block.data(), received);
+    }
+    if (content.size() != information.nFileSizeLow)
+        return std::nullopt;
+#else
+    const int raw = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (raw < 0)
+        return std::nullopt;
+    struct DescriptorCloser {
+        int value;
+        ~DescriptorCloser() { ::close(value); }
+    } descriptor{raw};
+    struct stat information{};
+    if (::fstat(raw, &information) != 0 || !S_ISREG(information.st_mode) ||
+        information.st_nlink != 1 || information.st_uid != ::geteuid() ||
+        (information.st_mode & 0077) != 0 || information.st_size <= 0 ||
+        information.st_size > 64 * 1024)
+        return std::nullopt;
+    content.reserve(static_cast<std::size_t>(information.st_size));
+    for (;;) {
+        const auto received = ::read(raw, block.data(), block.size());
+        if (received < 0) {
+            if (errno == EINTR)
+                continue;
+            return std::nullopt;
+        }
+        if (received == 0)
+            break;
+        if (content.size() + static_cast<std::size_t>(received) > 64 * 1024)
+            return std::nullopt;
+        content.append(block.data(), static_cast<std::size_t>(received));
+    }
+    if (content.size() != static_cast<std::size_t>(information.st_size))
+        return std::nullopt;
+#endif
+    return content;
+}
+
+std::optional<proxy::ScopeConfig> read_scope_file(const fs::path& path,
+                                                  std::string project_id,
+                                                  std::uint64_t generation) {
+    const auto content = read_private_scope_text(path);
+    if (!content)
+        return std::nullopt;
+    std::istringstream source(*content);
+    proxy::ScopeConfig config;
+    config.project_id = std::move(project_id);
+    config.generation = generation;
+    std::size_t rule_count = 0;
+    std::string line;
+    while (std::getline(source, line)) {
+        if (line.size() > 2048 || line.find('\0') != std::string::npos)
+            return std::nullopt;
+        std::istringstream fields(line);
+        std::string id, kind, phase, action, host, port, path_prefix, method, status, media, extra;
+        if (!(fields >> id))
+            continue;
+        if (id.starts_with('#'))
+            continue;
+        if (!(fields >> kind >> phase >> action >> host >> port >> path_prefix >> method >>
+              status >> media) || (fields >> extra) || ++rule_count > 64)
+            return std::nullopt;
+        proxy::ScopeRule rule;
+        rule.id = std::move(id);
+        if (phase == "request")
+            rule.phase = proxy::ScopePhase::request;
+        else if (phase == "response")
+            rule.phase = proxy::ScopePhase::response;
+        else
+            return std::nullopt;
+        if (action == "include")
+            rule.action = proxy::ScopeAction::include;
+        else if (action == "exclude")
+            rule.action = proxy::ScopeAction::exclude;
+        else
+            return std::nullopt;
+        if (host != "*") rule.selector.host = std::move(host);
+        if (port != "*") {
+            const auto parsed = parse_port(port);
+            if (!parsed) return std::nullopt;
+            rule.selector.port = *parsed;
+        }
+        if (path_prefix != "*") rule.selector.path_prefix = std::move(path_prefix);
+        if (method != "*") rule.selector.method = std::move(method);
+        if (status != "*") {
+            const auto parsed = parse_port(status);
+            if (!parsed || *parsed < 100 || *parsed > 599) return std::nullopt;
+            rule.selector.status = *parsed;
+        }
+        if (media != "*") rule.selector.media_type = std::move(media);
+        if (kind == "route") config.route.rules.push_back(std::move(rule));
+        else if (kind == "capture") config.capture.rules.push_back(std::move(rule));
+        else if (kind == "intercept") config.intercept.rules.push_back(std::move(rule));
+        else return std::nullopt;
+    }
+    if (!source.eof())
+        return std::nullopt;
+    const proxy::ScopePolicy policy(config);
+    if (!policy.configured())
+        return std::nullopt;
+    return config;
+}
+
+std::string_view scope_source_name(proxy::ScopeDecisionSource source) {
+    using proxy::ScopeDecisionSource;
+    switch (source) {
+    case ScopeDecisionSource::invalid_policy: return "invalid_policy";
+    case ScopeDecisionSource::wrong_session: return "wrong_session";
+    case ScopeDecisionSource::exclude_rule: return "exclude_rule";
+    case ScopeDecisionSource::unavailable_exclusion: return "unavailable_exclusion";
+    case ScopeDecisionSource::include_rule: return "include_rule";
+    case ScopeDecisionSource::include_no_match: return "include_no_match";
+    case ScopeDecisionSource::default_action: return "default_action";
+    case ScopeDecisionSource::deferred_inner: return "deferred_inner";
+    }
+    return "invalid_policy";
+}
+
+void write_scope_decision(const proxy::ScopeDecision& decision) {
+    std::cout << "{\"include\":" << (decision.include ? "true" : "false")
+              << ",\"source\":";
+    quote(std::cout, scope_source_name(decision.source));
+    std::cout << ",\"rule_id\":";
+    quote(std::cout, decision.rule_id);
+    std::cout << ",\"unavailable_fields\":" << decision.unavailable_fields
+              << ",\"pending_response_rules\":"
+              << (decision.pending_response_rules ? "true" : "false")
+              << ",\"pending_inner_rules\":"
+              << (decision.pending_inner_rules ? "true" : "false") << '}';
+}
+
+bool ascii_ci_equal(std::string_view left, std::string_view right) {
+    return left.size() == right.size() &&
+           std::equal(left.begin(), left.end(), right.begin(), [](unsigned char a, unsigned char b) {
+               return std::tolower(a) == std::tolower(b);
+           });
+}
+
+bool write_scope_preview(std::string_view command, const proxy::ScopeConfig& config,
+                         const ServeOptions& options) {
+    if (command.size() > 2048)
+        return false;
+    std::istringstream fields(std::string{command});
+    std::string keyword, phase, method, host, port, path, status, media, extra;
+    if (!(fields >> keyword >> phase >> method >> host >> port >> path >> status >> media) ||
+        (fields >> extra) || keyword != "SCOPE")
+        return false;
+    proxy::ScopePhase selected_phase;
+    if (phase == "request") selected_phase = proxy::ScopePhase::request;
+    else if (phase == "response") selected_phase = proxy::ScopePhase::response;
+    else return false;
+    const auto selected_port = parse_port(port);
+    if (!selected_port)
+        return false;
+    std::optional<std::uint16_t> selected_status;
+    if (status != "*") {
+        selected_status = parse_port(status);
+        if (!selected_status || *selected_status < 100 || *selected_status > 599)
+            return false;
+    }
+    const proxy::ScopeInput input{host, *selected_port,
+        path == "*" ? std::nullopt : std::optional<std::string_view>{path},
+        method == "*" ? std::nullopt : std::optional<std::string_view>{method},
+        selected_status,
+        media == "*" ? std::nullopt : std::optional<std::string_view>{media}};
+    const proxy::ScopePolicy policy(config);
+    auto decision = policy.preview(selected_phase, config.project_id,
+                                   config.generation, input);
+    if (selected_phase == proxy::ScopePhase::request && method == "CONNECT" && path == "*" &&
+        options.https_port == *selected_port && ascii_ci_equal(host, "localhost")) {
+        decision.route = policy.evaluate_connect_outer(
+            config.project_id, config.generation, host, *selected_port, true);
+    }
+    std::cout << "{\"event\":\"scope\",\"route\":";
+    if (selected_phase == proxy::ScopePhase::request)
+        write_scope_decision(decision.route);
+    else
+        std::cout << "null";
+    std::cout << ",\"capture\":";
+    write_scope_decision(decision.capture);
+    std::cout << ",\"intercept\":";
+    write_scope_decision(decision.intercept);
+    std::cout << "}\n" << std::flush;
+    return true;
 }
 
 std::string_view state_name(ListenerState state) {
@@ -498,6 +741,8 @@ void write_exchange(const LiveExchange& row) {
     write_response(row.received_response);
     std::cout << ",\"delivered_response\":";
     write_response(row.delivered_response);
+    std::cout << ",\"response_capture_excluded\":"
+              << (row.response_capture_excluded ? "true" : "false");
     std::cout << ",\"outcome\":";
     quote(std::cout, outcome_name(row.outcome));
     std::cout << ",\"duration_ms\":";
@@ -558,6 +803,11 @@ void write_status(const proxy::ListenerStatus& status, const ServeOptions& optio
     quote(std::cout, tls_diagnostic_name(status.last_tls_diagnostic));
     std::cout
               << ",\"capture_enabled\":" << (status.capture_enabled ? "true" : "false")
+              << ",\"scope_enabled\":" << (status.scope_enabled ? "true" : "false")
+              << ",\"route_excluded\":" << status.route_excluded
+              << ",\"capture_excluded\":" << status.capture_excluded
+              << ",\"response_capture_excluded\":" << status.response_capture_excluded
+              << ",\"opaque_passthrough\":" << status.opaque_passthrough
               << ",\"capture_failures\":" << status.capture_failures
               << ",\"capture_admission_failures\":" << status.capture_admission_failures
               << "}\n" << std::flush;
@@ -635,6 +885,13 @@ int serve(const ServeOptions& options) {
     proxy::ListenerConfig config;
     config.project_id = project.id();
     config.generation = project.reserve_live_generation();
+    if (!options.scope_file.empty()) {
+        config.scope = read_scope_file(options.scope_file, config.project_id, config.generation);
+        if (!config.scope) {
+            std::cerr << "Proxy scope file is invalid or insecure.\n";
+            return 2;
+        }
+    }
     config.bind_address = "127.0.0.1";
     config.port = 0;
     config.connection_limit = 16;
@@ -668,6 +925,10 @@ int serve(const ServeOptions& options) {
         try {
             if (command == "STATUS") {
                 write_status(listener.status(), options, "status");
+            } else if (command.starts_with("SCOPE ")) {
+                if (!config.scope ||
+                    !write_scope_preview(command, *config.scope, options))
+                    write_error("invalid-scope-preview");
             } else if (command == "HISTORY" || command == "CLEAR" ||
                        command.starts_with("FILTER ")) {
                 if (command == "CLEAR")
@@ -697,6 +958,8 @@ int serve(const ServeOptions& options) {
                 config.generation = next_generation;
                 config.port = requested_restart_port;
                 config.forwarding_access->generation = next_generation;
+                if (config.scope)
+                    config.scope->generation = next_generation;
                 config.capture = next_history;
                 started = listener.start(config);
                 if (!started) {
