@@ -75,6 +75,8 @@ class Project {
     [[nodiscard]] static std::string read_existing_id(const std::filesystem::path& file);
     [[nodiscard]] const std::string& id() const noexcept;
     [[nodiscard]] std::optional<Revision> latest() const;
+    // Committed HTTP snapshots in source order, independent of the current History view.
+    [[nodiscard]] std::vector<Revision> revisions() const;
     // Accept only approved, frozen inputs. Cancellation rolls back and returns nullopt.
     [[nodiscard]] std::optional<Revision> save(const har::Snapshot& snapshot,
                                                std::stop_token stop = {});

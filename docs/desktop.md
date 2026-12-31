@@ -142,6 +142,16 @@ Use Up and Down to follow the review in source order. Tab moves from the table t
 
 Escape returns to History. Replacing the project dismisses the inspector. To try the synthetic reopen case, run `build/ui/apps/desktop/test_desktop savedFields` on a display. The second reviewed request occurrence is at position 3. The next two values are withheld.
 
+## Pair saved cases
+
+Open a project with two or more committed snapshots containing [reviewed case IDs](har-v1.md#approved-case-ids). Choose Compare → Pair saved cases or press Ctrl+Shift+P. The first tab compares the oldest and newest saved revisions using the [seven delivery cases](../fixtures/delivery-v1/README.md). To open another tab, choose snapshots A and B, enter the expected IDs separated by commas and press Ctrl+Enter. Matching is case-sensitive and ignores the current History filter and sort order.
+
+Use Up and Down to select a case. Each side shows its original one-based source ordinal or **None** for a gap. A **Conflict** leaves the case unresolved. The pane below lists every candidate on both sides, including those abbreviated in the table. Unexpected IDs and rows without an approved ID appear after the expected cases. The counts describe [pairing](project.md#pairing-saved-cases) only. A unique pair can still differ in status or content.
+
+Open a corrected revision in a new tab and use Ctrl+Tab to revisit the earlier result. Each tab keeps its own selection until closed. Escape returns to History. The dialog saves no edits or comparisons. Reopen any pairing by selecting the same revisions and expected IDs.
+
+Run `build/ui/apps/desktop/test_projects casePairing` on a display to try the synthetic project. For `delivery-04`, A has ordinal 4 and B has ordinals 1 and 8. The corrected B has only ordinal 1. The test revisits the conflict, checks a missing ID and reopens the project to verify the saved rows are unchanged.
+
 ## Compare saved fields
 
 Pin two saved History records with Alt+A and Alt+B. Press Ctrl+Shift+I or choose Compare → Compare saved fields. The dialog uses [HTTP fields v1](http-fields-v1.md) on reviewed positions in the pinned revision, including pins hidden by a History filter.

@@ -86,6 +86,7 @@ class Workspace final : public QMainWindow {
     void inspectFields();
     void inspectFieldAt(Identity id, int initialRow, QWidget* origin);
     void compareFields();
+    void pairCases();
     void showTimeline();
     void saveNote();
     void notebook();

@@ -16,6 +16,7 @@
 #include <QPushButton>
 #include <QStatusBar>
 #include <QTabBar>
+#include <QTabWidget>
 #include <QTableView>
 #include <QThreadPool>
 #include <QtTest>
@@ -127,9 +128,127 @@ class ProjectTest : public QObject {
     void migration();
     void notebook();
     void pinnedProfiles();
+    void casePairing();
     void staleLargeImportDoesNotCrossProjects_data();
     void staleLargeImportDoesNotCrossProjects();
 };
+
+void ProjectTest::casePairing() {
+    applyTheme();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto path = root.filePath("cases.db");
+    std::vector<mapp::Revision> saved;
+    std::vector<std::vector<mapp::har::Record>> originals;
+    {
+        mapp::Project file(QFile(path).filesystemFileName());
+        auto save = [&](std::initializer_list<int> ids) {
+            using namespace mapp::har;
+            Snapshot snapshot;
+            snapshot.policy = "review-details-v1";
+            for (int id : ids) {
+                Record row{snapshot.rows.size() + 1,
+                           "GET",
+                           "delivery-options",
+                           200,
+                           1,
+                           MediaType::unavailable,
+                           BodyState::unavailable,
+                           {}};
+                if (id)
+                    row.case_id = CaseId{"delivery-0" + std::to_string(id), "entry._mappCaseId",
+                                         snapshot.policy};
+                snapshot.rows.push_back(row);
+            }
+            saved.push_back(file.save(snapshot).value());
+            originals.push_back(snapshot.rows);
+        };
+        save({1, 2, 3, 4, 5, 6, 7});
+        save({4, 7, 2, 6, 1, 0, 5, 4, 4, 4});
+        save({4, 7, 2, 6, 1, 3, 5});
+        save({4, 7, 2, 6, 1, 3, 5, 4});
+    }
+
+    Preferences prefs(root.filePath("preferences.json"));
+    Workspace w(prefs);
+    QVERIFY(w.openProject(path));
+    focus(w);
+    const auto prior = state(w);
+    QTest::keyClick(history(w), Qt::Key_P, Qt::ControlModifier | Qt::ShiftModifier);
+    auto* dialog = w.findChild<QDialog*>("casePairing");
+    QVERIFY(dialog);
+    QTRY_VERIFY(dialog->isActiveWindow());
+    auto* tabs = dialog->findChild<QTabWidget*>();
+    auto* right = dialog->findChild<QComboBox*>("snapshotB");
+    QVERIFY(tabs && right);
+    auto table = [&] { return tabs->currentWidget()->findChild<QTableView*>(); };
+    auto cell = [&](int row, int column) {
+        return table()->model()->index(row, column).data().toString();
+    };
+    auto detail = [&] {
+        return tabs->currentWidget()->findChild<QPlainTextEdit*>()->toPlainText();
+    };
+    QCOMPARE(right->count(), 4);
+    QCOMPARE(table()->model()->rowCount(), 7);
+    for (int i = 0; i < 3; ++i)
+        QTest::keyClick(table(), Qt::Key_Down);
+    QCOMPARE(table()->currentIndex().row(), 3);
+    QCOMPARE(cell(3, 0), "delivery-04");
+    QCOMPARE(cell(3, 1), "#4");
+    QCOMPARE(cell(3, 2), "#1, #8");
+    QCOMPARE(cell(3, 3), "Conflict");
+    const auto conflict = detail();
+    QVERIFY(conflict.contains("r1    #4"));
+    QVERIFY(conflict.contains("r4    #1, #8"));
+    if (auto folder = qEnvironmentVariable("MAPP_SHOTS"); !folder.isEmpty()) {
+        QTest::qWait(60);
+        QVERIFY(dialog->grab().save(folder + "/case-pairing.png"));
+    }
+    auto open = [&](int index) {
+        right->setCurrentIndex(index);
+        QTest::keyClick(right, Qt::Key_Return, Qt::ControlModifier);
+    };
+    open(2);
+    QCOMPARE(tabs->count(), 2);
+    QCOMPARE(tabs->currentIndex(), 1);
+    QCOMPARE(cell(3, 2), "#1");
+    QCOMPARE(cell(6, 2), "#2");
+    for (int i = 0; i < 7; ++i)
+        QCOMPARE(cell(i, 3), "Unique pair");
+    QTest::keyClick(table(), Qt::Key_Tab, Qt::ControlModifier);
+    QCOMPARE(tabs->currentIndex(), 0);
+    QCOMPARE(table()->currentIndex().row(), 3);
+    QCOMPARE(detail(), conflict);
+    QCOMPARE(cell(3, 3), "Conflict");
+    open(1);
+    QCOMPARE(cell(2, 1), "#3");
+    QCOMPARE(cell(2, 2), "None");
+    QCOMPARE(cell(2, 3), "Missing");
+    table()->setCurrentIndex(table()->model()->index(3, 0));
+    QCOMPARE(cell(3, 2), "4 candidates");
+    QVERIFY(detail().contains("r2    #1, #8, #9, #10"));
+    QCOMPARE(cell(7, 2), "#6");
+    QCOMPARE(cell(7, 3), "Unidentified");
+    auto* ids = dialog->findChild<QLineEdit*>();
+    ids->setText("delivery-04, delivery-04");
+    open(1);
+    QCOMPARE(tabs->count(), 3);
+    ids->setText("delivery-04, Delivery-01");
+    open(1);
+    QCOMPARE(cell(0, 0), "delivery-04");
+    QCOMPARE(cell(0, 3), "Conflict");
+    QCOMPARE(cell(1, 3), "Missing");
+    QCOMPARE(cell(2, 0), "delivery-01");
+    QCOMPARE(cell(2, 3), "Unexpected ID");
+    QTest::keyClick(table(), Qt::Key_Escape);
+    QTRY_VERIFY(w.isActiveWindow());
+    QCOMPARE(state(w), prior);
+    w.closeProject();
+    mapp::Project reopened(QFile(path).filesystemFileName(), mapp::Project::Open::existing);
+    QVERIFY(reopened.revisions() == saved);
+    for (std::size_t i = 0; i < saved.size(); ++i)
+        QVERIFY(reopened.load(saved[i]).rows == originals[i]);
+}
 
 void ProjectTest::notebook() {
     applyTheme();
