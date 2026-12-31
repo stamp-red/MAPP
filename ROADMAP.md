@@ -335,7 +335,7 @@ Record the reference version, test data, platforms, expected result and observed
 - [ ] [MAP-111] **M3** · Add a read-only inspector that connects each displayed value or omission to the approved occurrence and its transformation history.
 - [ ] [MAP-112] **M3** · Show preserved bytes in paged hexadecimal and text columns with synchronized selection and explicit end-of-input markers.
 - [ ] [MAP-113] **M3** · Provide an HTTP field comparison table with the effective matching rules and a link from each result to the corresponding inspector row.
-- [ ] [MAP-114] **M3** · Define the supported numeric range and object and array equality rules, then expose the first divergent value path or precision limitation.
+- [x] [MAP-114] **M3** · Define the supported numeric range and object and array equality rules, then expose the first divergent value path or precision limitation. [JSON values v1](docs/desktop.md#json-values-v1)
 - [ ] [MAP-115] **M3** · Add a phase breakdown for each saved exchange with a shared time scale and a tabular alternative.
 - [ ] [MAP-116] **M3** · Pin profile versions and normalized options per input representation, and explain incompatible profile choices before comparison.
 - [ ] [MAP-117] **M3** · Show all expected case IDs side by side, including gaps and conflicts, and let readers inspect them without altering either snapshot.

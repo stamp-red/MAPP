@@ -5,6 +5,7 @@
 #include <functional>
 
 class QLabel;
+class QLineEdit;
 class QTableView;
 class QComboBox;
 class QTabBar;
@@ -26,6 +27,8 @@ class Comparison final : public QWidget {
     void selectProfile(int index);
     QTabBar* profiles;
     QWidget* values;
+    QWidget* difference;
+    QLineEdit* path;
     QPlainTextEdit *before, *after;
     std::string rawA, rawB;
     Matcher match;

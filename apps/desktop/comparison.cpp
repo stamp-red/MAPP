@@ -5,6 +5,7 @@
 #include <QGuiApplication>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPalette>
 #include <QPlainTextEdit>
 #include <QSignalBlocker>
@@ -106,6 +107,16 @@ Comparison::Comparison(QWidget* parent, Matcher matcher)
     profiles->addTab("Preserved text");
     profiles->addTab("Distinct values");
     profiles->addTab("JSON values");
+    difference = new QWidget;
+    auto* location = new QHBoxLayout(difference);
+    location->setContentsMargins(0, 0, 0, 0);
+    location->addWidget(new QLabel("First difference"));
+    path = new QLineEdit;
+    path->setObjectName("jsonDifference");
+    path->setAccessibleName("First differing JSON path");
+    path->setReadOnly(true);
+    path->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    location->addWidget(path, 1);
     values = new QWidget;
     auto* columns = new QHBoxLayout(values);
     columns->setContentsMargins(0, 0, 0, 0);
@@ -157,6 +168,7 @@ Comparison::Comparison(QWidget* parent, Matcher matcher)
     layout->addWidget(profiles);
     layout->addWidget(summary);
     layout->addWidget(pairing);
+    layout->addWidget(difference);
     layout->addWidget(table, 1);
     layout->addWidget(values, 1);
     layout->addWidget(certainty);
@@ -184,6 +196,8 @@ void Comparison::clear(QString message) {
 }
 void Comparison::discardResult() {
     ++generation;
+    path->setText({});
+    difference->hide();
     pairing->clear();
     pairing->hide();
     before->clear();
@@ -234,7 +248,8 @@ void Comparison::selectProfile(int index) {
             break;
         case ProfileError::unsupported_number:
             certainty->setText(
-                "Unsupported JSON number. Only integers up to 15 digits are supported.");
+                "Unsupported JSON number. Use integer literals from -9223372036854775808 to "
+                "9223372036854775807. Fractions and exponents are unsupported.");
             break;
         }
         return;
@@ -265,7 +280,15 @@ void Comparison::selectProfile(int index) {
         summary->setText(verdict + "  ·  " + counts + " JSON values");
         certainty->setText(
             "JSON values v1  ·  Decode escapes, sort object keys and remove formatting. "
-            "Array order matters. Only integers up to 15 digits are supported.");
+            "Array order matters. Indices start at 0. Use signed 64-bit integer literals.");
+        if (!view.first_difference.empty()) {
+            const auto text = QString::fromStdString(view.first_difference);
+            // The bounded input can still produce a path beyond the default edit limit.
+            path->setMaxLength(static_cast<int>(text.size()));
+            path->setText(text);
+            path->setCursorPosition(0);
+            difference->show();
+        }
         break;
     }
 }

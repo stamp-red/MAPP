@@ -18,6 +18,7 @@ struct ValueView {
     bool agree;
     std::string before, after;             // Display text only. Never reused as the source.
     std::size_t before_count, after_count; // Bytes, distinct lines, or JSON values.
+    std::string first_difference{}; // JSON display path rooted at $, empty for other results.
 };
 using ValueResult = std::variant<ValueView, ProfileFailure>;
 
