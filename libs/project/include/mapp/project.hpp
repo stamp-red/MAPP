@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mapp/events.hpp"
 #include "mapp/har.hpp"
 #include "mapp/live_exchange.hpp"
 
@@ -26,6 +27,12 @@ struct ProjectError : std::runtime_error {
 
 struct ProjectInUse : ProjectError {};
 
+struct EventRevision {
+    std::string project;
+    std::int64_t number;
+    bool operator==(const EventRevision&) const = default;
+};
+
 struct LiveAdmission {
     LiveExchange row;
     std::vector<std::uint64_t> evicted_ids;
@@ -36,7 +43,7 @@ struct LiveAdmission {
 class Project {
   public:
     enum class Open { initialize, existing };
-    static constexpr int schema_version = 7;
+    static constexpr int schema_version = 8;
     // Refuse an active ID before committing any migration, including copies of an open file.
     explicit Project(const std::filesystem::path& file, Open mode = Open::initialize,
                      std::span<const std::string> active = {});
@@ -49,6 +56,13 @@ class Project {
     [[nodiscard]] std::optional<Revision> save(const har::Snapshot& snapshot,
                                                std::stop_token stop = {});
     [[nodiscard]] har::Snapshot load(const Revision& revision) const;
+
+    // One immutable offline transcript per successful import, separate from HTTP history.
+    [[nodiscard]] std::variant<har::ArchiveError, EventRevision>
+    import_events(std::istream& source, const events::Review& review = {}, har::Limits limits = {},
+                  std::stop_token stop = {});
+    [[nodiscard]] std::optional<EventRevision> latest_events() const;
+    [[nodiscard]] events::Transcript load_events(const EventRevision& revision) const;
 
     // Live proxy journal and frozen pair revisions use distinct tables from
     // imported HAR revisions. The journal admits before origin forwarding,

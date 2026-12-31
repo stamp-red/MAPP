@@ -1,0 +1,7 @@
+{"format":"events-v1","protocol":"websocket","stream":"cart","direction":"sent","at":"2026-01-02T10:00:00Z","data":"add item","url":"https://OMIT_URL.invalid","headers":{"note":"OMIT_HEADER"}}
+{"format":"events-v1","protocol":"sse","stream":"shipping","direction":"received","at":"2026-01-02T11:00:00.100+01:00","data":"standard\nexpress"}
+{"format":"events-v1","protocol":"websocket","stream":"cart","direction":"received","at":"1998-01-02T00:00:00Z","data":"OMIT_CART"}
+{"format":"events-v1","protocol":"sse","stream":"shipping","direction":"received"}
+{"format":"events-v1","protocol":"websocket","stream":"cart","direction":"sent","data":"","at":"2026-01-02T10:00:02Z"}
+{"format":"events-v1","protocol":"sse","stream":"shipping","direction":"received","data":"OMIT_PARTIAL","end":"2026-01-02T10:00:03.123456789Z"}
+{"format":"events-v1","protocol":"websocket","stream":"cart","direction":"received","data":"OMIT_BINARY","encoding":"base64","end":"2026-01-02T11:00:04+01:00"}

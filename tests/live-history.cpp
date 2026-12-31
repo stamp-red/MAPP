@@ -549,11 +549,14 @@ void migrate_v5_without_losing_saved_history() {
                                  "DROP TABLE live_journal;"
                                  "DROP TABLE live_meta;"
                                  "DROP TABLE saved_case_id;"
+                                 "DROP TABLE event_record;"
+                                 "DROP TABLE event_revision;"
                                  "PRAGMA user_version=5;",
                                  nullptr, nullptr, nullptr);
     check(sqlite3_close(db) == SQLITE_OK && rc == SQLITE_OK,
           "restore a valid v5 fixture");
     Project upgraded(temporary.file, Project::Open::existing);
+    check(!upgraded.latest_events(), "existing project starts with no event transcripts");
     const auto saved = upgraded.load(old).rows.front();
     check(upgraded.latest() == old && saved.text == "old" && saved.request_fields.size() == 2 &&
               saved.request_fields[0].value == "first" &&
