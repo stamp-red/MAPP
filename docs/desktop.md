@@ -32,6 +32,16 @@ Alt+A and Alt+B pin the selected History occurrence in each slot until you repla
 
 Try the delivery pair. Use Ctrl+J to show the alternative match and select the second standard. Ctrl+1 points to line 2 at bytes `[9, 17)`. After returning, swap twice. Switch back to the first alignment and select the first standard. Ctrl+1 now points to line 1 at `[0, 8)`. Both match B line 1. The revision stays the same.
 
+## Duration timeline
+
+Press Ctrl+T or choose History → Duration timeline. The dialog uses every row matching the current History filter, including later pages. It keeps the original source numbers. Approved starts appear in UTC order at full precision, with the original offset and spelling shown. Ties follow source order. Rows without a start appear last and can still have a duration. Escape returns to History with its previous order, filter and selection.
+
+**Recorded total** shows the saved duration in milliseconds (ms). Select an [approved phase](har-v1.md#approved-timing) to examine its observations separately. A value of 0 means the duration was measured as zero. Missing means the value was unavailable or withheld. Each row stays visible. Only known values count as timed samples and contribute to the minimum and maximum. The bars compare each duration with the longest measured value for the selected metric across matching rows. The number beside each bar gives the value even when there is no visible bar.
+
+The lower table groups exact, case-sensitive application labels from the approved History source field. Labels come from the local review. MAPP never derives them from URLs or bodies. Entries without an approved label appear under **(Unlabelled)**. The local text example has two such rows and no timings. Tab moves between the timeline, groups, Close and the metric selector.
+
+Try the saved fixture with `build/ui/apps/desktop/test_desktop savedTimeline`. The two basket rows have recorded totals of 12.5 and 0 ms. For DNS, one duration is missing and one is 0 ms. Both rows remain and the group has one timed sample. The separate `timeline` test exercises a missing total in memory. Saved HAR entries require a valid total at import.
+
 ## Inspect saved fields
 
 Open a trusted project with [reviewed headers](har-v1.md#selected-saved-fields). Select a visible History row and press Ctrl+I or choose History → Inspect saved fields. The heading identifies the project, revision, record's original ordinal, assigned slots and saved policy. The body representation is separate from header values. The inspector can identify a derived display but cannot reconstruct unrecorded steps.
