@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mapp/saved_field.hpp"
 #include "mapp/timing.hpp"
 
 #include <cstddef>
@@ -54,15 +55,7 @@ struct DetailApproval {
 };
 using DetailReview = std::map<std::size_t, DetailApproval>;
 
-enum class FieldState { missing, removed, present };
 [[nodiscard]] bool may_save_field_value(std::string_view name);
-struct Field {
-    std::size_t position;
-    std::string name;
-    FieldState state;
-    std::string value;
-    bool operator==(const Field&) const = default;
-};
 
 enum class BodyState { unavailable, removed, unsupported, truncated, present };
 enum class MediaType { unavailable, unsupported, text_plain, application_json };
