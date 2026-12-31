@@ -51,11 +51,11 @@ void construction_rejects(std::vector<mapp::SettingDefinition> definitions,
 
 void test_registry() {
     const auto registry = SettingsRegistry::builtins();
-    require(SettingsRegistry::schema_version == 1, "schema version");
+    require(SettingsRegistry::schema_version == 2, "schema version");
     const auto& entries = registry.definitions();
     require(entries.size() == 6, "entry count");
     const std::vector<std::string> expected_keys = {
-        "appearance.high_contrast", "appearance.theme",      "project.default_history_rows",
+        "appearance.high_contrast", "appearance.theme",      "project.history_default_rows",
         "shortcuts.keymap",         "tables.history_layout", "tables.visible_rows"};
     for (std::size_t i = 0; i < expected_keys.size(); ++i) {
         require(entries[i].key == expected_keys[i], "stable key order");
@@ -79,7 +79,7 @@ void test_registry() {
     require(std::get<mapp::TextChoices>(entries[1].rule).allowed ==
                 std::vector<std::string>{"system", "light", "dark"},
             "pinned theme choices");
-    require(entries[2].default_value == SettingValue{std::int64_t{1000}}, "pinned history default");
+    require(entries[2].default_value == SettingValue{std::int64_t{1024}}, "pinned history default");
     require(entries[3].default_value == SettingValue{std::string("standard")},
             "pinned keymap default");
     require(std::get<mapp::TextChoices>(entries[3].rule).allowed ==
@@ -141,7 +141,12 @@ void test_registry() {
     accepts(registry, "shortcuts.keymap", SettingScope::user, std::string("vim"));
     accepts(registry, "tables.visible_rows", SettingScope::user, std::int64_t{50});
     accepts(registry, "tables.visible_rows", SettingScope::project, std::int64_t{50});
-    accepts(registry, "project.default_history_rows", SettingScope::project, std::int64_t{1000});
+    accepts(registry, "project.history_default_rows", SettingScope::project, std::int64_t{1000});
+    accepts(registry, "project.history_default_rows", SettingScope::project, std::int64_t{1024});
+    require(registry.find("project.default_history_rows") == nullptr,
+            "legacy name is not a v2 registry key");
+    rejects(registry, "project.default_history_rows", SettingScope::project, std::int64_t{1000},
+            SettingErrorCode::unknown_key);
 
     rejects(registry, "appearance.high_contrast", SettingScope::project, true,
             SettingErrorCode::invalid_scope);
@@ -149,7 +154,7 @@ void test_registry() {
             SettingErrorCode::invalid_scope);
     rejects(registry, "shortcuts.keymap", SettingScope::project, std::string("vim"),
             SettingErrorCode::invalid_scope);
-    rejects(registry, "project.default_history_rows", SettingScope::user, std::int64_t{1000},
+    rejects(registry, "project.history_default_rows", SettingScope::user, std::int64_t{1000},
             SettingErrorCode::invalid_scope);
     rejects(registry, "appearance.theme", static_cast<SettingScope>(0), std::string("dark"),
             SettingErrorCode::invalid_scope);
@@ -173,11 +178,11 @@ void test_registry() {
         rejects(registry, "tables.visible_rows", scope, std::int64_t{501},
                 SettingErrorCode::out_of_range);
     }
-    accepts(registry, "project.default_history_rows", SettingScope::project, std::int64_t{1});
-    accepts(registry, "project.default_history_rows", SettingScope::project, std::int64_t{100000});
-    rejects(registry, "project.default_history_rows", SettingScope::project, std::int64_t{0},
+    accepts(registry, "project.history_default_rows", SettingScope::project, std::int64_t{1});
+    accepts(registry, "project.history_default_rows", SettingScope::project, std::int64_t{100000});
+    rejects(registry, "project.history_default_rows", SettingScope::project, std::int64_t{0},
             SettingErrorCode::out_of_range);
-    rejects(registry, "project.default_history_rows", SettingScope::project, std::int64_t{100001},
+    rejects(registry, "project.history_default_rows", SettingScope::project, std::int64_t{100001},
             SettingErrorCode::out_of_range);
 
     const auto* before = registry.find("tables.visible_rows");

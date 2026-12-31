@@ -150,8 +150,8 @@ SettingsRegistry SettingsRegistry::builtins() {
          encode_history_layout(default_history_layout()), SettingScopes::both, HistoryLayoutRule{}},
         {"tables.visible_rows", SettingCategory::tables, SettingType::integer, std::int64_t{50},
          SettingScopes::both, IntegerRange{10, 500}},
-        {"project.default_history_rows", SettingCategory::project_defaults, SettingType::integer,
-         std::int64_t{1000}, SettingScopes::project, IntegerRange{1, 100000}},
+        {"project.history_default_rows", SettingCategory::project_defaults, SettingType::integer,
+         std::int64_t{1024}, SettingScopes::project, IntegerRange{1, 100000}},
     });
 }
 

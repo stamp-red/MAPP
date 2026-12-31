@@ -625,8 +625,11 @@ void Workspace::showPreferences() {
     auto effective = preferences.resolve(visibleRows, projectId());
     int count = int(std::get<std::int64_t>(effective.value));
     visible->setWordWrap(!preferences.warning().isEmpty());
+    const QString state = preferences.warning().isEmpty()     ? QString{}
+                          : preferences.usingLegacyFallback() ? " · Migration pending (read-only)"
+                                                              : " · Check preferences";
     visible->setText(QString("Visible rows  %1 · %2").arg(count).arg(sourceName(effective.source)) +
-                     (preferences.warning().isEmpty() ? "" : " · Check preferences"));
+                     state);
     visible->setToolTip(preferences.warning().isEmpty()
                             ? "Target rows in History, space permitting. See History → Preferences."
                             : preferences.warning());
@@ -722,7 +725,7 @@ void Workspace::settingsDialog() {
             return "High contrast";
         if (def.key == "shortcuts.keymap")
             return "Keymap";
-        if (def.key == "project.default_history_rows")
+        if (def.key == "project.history_default_rows")
             return "Default history rows";
         return QString::fromStdString(def.key);
     };

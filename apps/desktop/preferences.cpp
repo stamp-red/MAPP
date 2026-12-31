@@ -1,4 +1,5 @@
 #include "preferences.hpp"
+#include "settings_migration.hpp"
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -15,6 +16,8 @@ constexpr auto user = "user";
 constexpr auto malformed = "Invalid preferences. Check the local settings file before editing.";
 constexpr auto failure = "Cannot save preferences. Check the settings folder and retry.";
 constexpr auto stale = "Preferences changed on disk. Restart before editing.";
+constexpr auto legacyDefaultHistoryKey = "project.history_default_rows";
+constexpr std::int64_t legacyDefaultHistoryRows = 1000;
 constexpr qint64 limit = 1024 * 1024;
 bool projectId(const std::string& id) {
     return id.size() == 32 && id.find_first_not_of("0123456789abcdef") == std::string::npos;
@@ -71,12 +74,29 @@ Preferences::Preferences(QString filename) : path(std::move(filename)) {
     original = file.read(limit + 1);
     if (file.error() != QFile::NoError || original.size() > limit)
         return;
-    auto root = QJsonDocument::fromJson(original).object();
-    if (root.size() != 2 || !root["schema"].isDouble() || !root["values"].isObject())
+    // Close the original file before atomic replacement, especially on Windows.
+    // Its exact bytes remain the compare-and-save precondition under the lock.
+    file.close();
+    if (!strictSettingsDocument(original))
         return;
-    if (root["schema"].toInteger(-1) != mapp::SettingsRegistry::schema_version) {
+    auto root = QJsonDocument::fromJson(original).object();
+    if (!root["schema"].isDouble())
+        return;
+    const auto schema = root["schema"].toInteger(-1);
+    const bool migrating = schema == 1 && mapp::SettingsRegistry::schema_version == 2;
+    if (!migrating && schema != mapp::SettingsRegistry::schema_version) {
         problem = "Unsupported preferences version. Use a compatible version before editing.";
         return;
+    }
+    if (root.size() != 2 || !root["values"].isObject())
+        return;
+    if (migrating) {
+        auto result = migratePreferencesV1(original, registry);
+        if (auto* error = std::get_if<QString>(&result)) {
+            problem = *error;
+            return;
+        }
+        root = std::get<QJsonObject>(std::move(result));
     }
     problem.clear();
     auto layers = root["values"].toObject();
@@ -96,6 +116,20 @@ Preferences::Preferences(QString filename) : path(std::move(filename)) {
                 continue;
             }
             values[id][key] = *value;
+        }
+    }
+    if (migrating) {
+        if (!problem.isEmpty()) {
+            // The v1 codec must supply a fully validated canonical document.
+            // Never expose or persist a partial migration.
+            values.clear();
+            return;
+        }
+        if (const auto error = save(values); !error.isEmpty()) {
+            legacyRecovery = true;
+            problem = "Preferences migration could not be saved. Previous preferences are "
+                      "available read-only. Reopen MAPP to retry. " +
+                      error;
         }
     }
 }
@@ -135,6 +169,10 @@ Effective Preferences::resolveIn(const Store& store, const std::string& key,
         return {*value, Source::project};
     if (auto value = storedIn(store, key, Scope::user, project))
         return {*value, Source::user};
+    // An unsuccessful migration must resolve the previous effective default,
+    // not silently adopt the v2 default while the persisted document is v1.
+    if (legacyRecovery && key == legacyDefaultHistoryKey)
+        return {legacyDefaultHistoryRows, Source::builtin};
     auto* def = registry.find(key);
     if (!def)
         throw std::invalid_argument("Unknown preference");
@@ -256,6 +294,7 @@ QString Preferences::save(const Store& next) {
     if (auto error = verifyOriginal(); !error.isEmpty())
         return error;
     QSaveFile file(path);
+    file.setDirectWriteFallback(false);
     if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
         return failure;
     original = data;

@@ -371,7 +371,7 @@ Record the reference version, test data, platforms, expected result and observed
 - [x] [MAP-120] **M3** · Resolve built-in defaults, user preferences and permitted project overrides independently for each open project. [Preferences](docs/desktop.md#preferences)
 - [x] [MAP-121] **M3** · Add staged edits with Apply and Cancel, plus a preview of the effective changes when restoring one setting or a whole category.
 - [x] [MAP-122] **M3** · Export selected preferences as versioned data and show per-key differences, conflicts and destination scope before applying an import. [Portable preferences](docs/desktop.md#portable-preferences)
-- [ ] [MAP-123] **M3** · Provide a deterministic migration for the first settings schema change with recovery tests for interrupted writes and newer schemas.
+- [x] [MAP-123] **M3** · Provide a deterministic migration for the first settings schema change with recovery tests for interrupted writes and newer schemas. [Preferences migration](docs/desktop.md#settings-schema-migration)
 - [ ] [MAP-124] **M3** · Build a searchable settings window with category navigation, scope filters, modified-only results and a visible source for each effective value.
 
 ### Search and filters
