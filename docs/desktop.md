@@ -5,7 +5,8 @@ Install Qt 6.5 or later with Widgets and Qt Test alongside the [core toolchain](
 ```sh
 cmake --workflow --preset check-core
 cmake -S . -B build/ui -G Ninja -DMAPP_DESKTOP=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build build/ui --target mapp_desktop test_desktop test_projects test_preferences
+cmake --build build/ui --target mapp_desktop test_desktop test_projects test_preferences \
+  test_history_layout test_preferences_transfer test_preferences_migration test_isolation
 MAPP_LARGE="$PWD/build/core-debug/large.har" ctest --test-dir build/ui -L desktop --no-tests=error --output-on-failure
 build/ui/apps/desktop/mapp_desktop
 ```
