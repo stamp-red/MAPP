@@ -1,11 +1,13 @@
 #include "mapp/search_fields.hpp"
+#include "saved_search.hpp"
 #include "workspace.hpp"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QElapsedTimer>
-#include <QFormLayout>
+#include <QFontDatabase>
+#include <QFrame>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
@@ -20,7 +22,7 @@
 
 namespace desktop {
 namespace {
-enum Scope { selection, snapshot, project };
+enum Scope { selection, snapshot, project, pinned };
 constexpr int listLimit = 200;
 
 // All SQLite calls stay on the owning thread. Only this scan owns the loaded
@@ -30,6 +32,8 @@ struct Scan {
     std::shared_ptr<const Snapshot> source;
     std::span<const Record> rows;
     mapp::TextSources saved;
+    std::optional<SearchFilter> filter;
+    std::size_t pinnedOrdinal = 0;
     std::size_t nextRevision = 0, nextNote = 0;
     std::optional<mapp::ComparisonNote> note;
     qint64 revision = 0;
@@ -79,7 +83,9 @@ struct Scan {
         };
         if (!rows.empty()) {
             ordinal = rows.front().ordinal;
-            mapp::for_each_search_field(rows.front(), collect);
+            if (!filter || filter->rules.matches(rows.front(), source->policy == "desktop-pair-v1",
+                                                 filter->route))
+                mapp::for_each_search_field(rows.front(), collect);
             rows = rows.subspan(1);
         } else if (nextRevision < saved.revisions.size()) {
             const auto& key = saved.revisions[nextRevision++];
@@ -87,6 +93,12 @@ struct Scan {
             source.reset();
             source = std::make_shared<const Snapshot>(file->load(key));
             rows = source->rows;
+            if (pinnedOrdinal) {
+                const auto found = std::ranges::find(rows, pinnedOrdinal, &Record::ordinal);
+                if (found == rows.end())
+                    throw mapp::ProjectError{};
+                rows = {&*found, 1};
+            }
         } else if (nextNote < saved.results.size()) {
             note = file->note(saved.results[nextNote++]);
             revision = note->source.number;
@@ -102,6 +114,9 @@ class TextSearch final : public QDialog {
     QLineEdit* term = new QLineEdit;
     QComboBox* scope = new QComboBox;
     QCheckBox* matchCase = new QCheckBox("Match &case");
+    QCheckBox* useFilter = new QCheckBox;
+    SearchFilter liveFilter, activeFilter;
+    SavedSearchBar* savedBar = nullptr;
     QLabel* status = new QLabel;
     QTreeWidget* results = new QTreeWidget;
     QPushButton* search;
@@ -151,7 +166,11 @@ class TextSearch final : public QDialog {
                 }
             }
         } catch (const mapp::ProjectError&) {
-            report("Incomplete · Cannot read a saved source", true);
+            report(scope->currentData().toInt() == pinned
+                       ? "Incomplete · Pinned source unavailable. Choose Project to search current "
+                         "sources"
+                       : "Incomplete · Cannot read a saved source",
+                   true);
             return;
         }
         report("Incomplete · Searching", false);
@@ -161,6 +180,57 @@ class TextSearch final : public QDialog {
         });
     }
 
+    std::optional<SavedSearch> capture() const {
+        if (!isVisible() || term->text().isEmpty())
+            return {};
+        SavedSearch item;
+        const int target = scope->currentData().toInt();
+        if (target == pinned) {
+            item = *savedBar->current();
+        } else if (target == project) {
+            try {
+                item.sources = file->text_sources();
+            } catch (const mapp::ProjectError&) {
+                return {};
+            }
+        } else {
+            if (!revision)
+                return {};
+            item.sources.revisions.push_back({file->id(), revision});
+            item.target = target == selection ? SavedSearch::selection : SavedSearch::snapshot;
+            if (target == selection)
+                item.ordinal = selected->ordinal;
+        }
+        item.term = term->text();
+        item.matchCase = matchCase->isChecked();
+        item.filter.reset();
+        if (useFilter->isChecked())
+            item.filter = activeFilter;
+        return item;
+    }
+
+    void choose(const SavedSearch* saved) {
+        scope->removeItem(scope->findData(pinned));
+        if (saved) {
+            scope->addItem(saved->scopeLabel(), pinned);
+            scope->setCurrentIndex(scope->findData(pinned));
+        } else {
+            scope->setCurrentIndex(std::max(0, scope->findData(snapshot)));
+        }
+        term->setText(saved ? saved->term : QString{});
+        matchCase->setChecked(saved && saved->matchCase);
+        activeFilter = saved && saved->filter ? *saved->filter : liveFilter;
+        const auto description = activeFilter.summary();
+        useFilter->setText(useFilter->fontMetrics()
+                               .elidedText(description, Qt::ElideRight, 600)
+                               .replace("&", "&&"));
+        useFilter->setAccessibleDescription(description);
+        useFilter->setToolTip("<qt>" + description.toHtmlEscaped() + "</qt>");
+        useFilter->setVisible(!activeFilter.route.isEmpty() || !activeFilter.rules.groups.empty());
+        useFilter->setChecked(saved && saved->filter);
+        reset();
+    }
+
     void start() {
         if (term->text().isEmpty() || !isVisible())
             return;
@@ -168,7 +238,13 @@ class TextSearch final : public QDialog {
         scan.emplace();
         scan->matcher = QStringMatcher(term->text(), matchCase->isChecked() ? Qt::CaseSensitive
                                                                             : Qt::CaseInsensitive);
-        if (scope->currentData().toInt() == project) {
+        if (useFilter->isChecked())
+            scan->filter = activeFilter;
+        if (scope->currentData().toInt() == pinned) {
+            const auto* saved = savedBar->current();
+            scan->saved = saved->sources;
+            scan->pinnedOrdinal = saved->ordinal;
+        } else if (scope->currentData().toInt() == project) {
             try {
                 scan->saved = file->text_sources();
             } catch (const mapp::ProjectError&) {
@@ -183,37 +259,60 @@ class TextSearch final : public QDialog {
             else
                 scan->rows = source->rows;
         }
+        if (scan->filter)
+            scan->saved.results.clear(); // Notebook entries have no History row to filter.
         search->setEnabled(false);
         cancel->setEnabled(true);
         advance();
     }
 
   public:
-    TextSearch(Workspace* owner, const Rows& history, const Record* row, const mapp::Project* db)
-        : QDialog(owner), file(db), source(history.sharedSnapshot()),
+    TextSearch(Workspace* owner, const Rows& history, const Record* row, const mapp::Project* db,
+               const QString& storage, SearchFilter filter)
+        : QDialog(owner), liveFilter(std::move(filter)), file(db), source(history.sharedSnapshot()),
           revision(file && history.revision().project == file->id() ? history.revision().number
                                                                     : 0),
           selected(row) {
         setObjectName("textSearch");
         setWindowTitle("Search text");
         setAttribute(Qt::WA_DeleteOnClose);
-        resize(620, 430);
+        resize(740, 448);
         auto* layout = new QVBoxLayout(this);
-        auto* form = new QFormLayout;
+        auto* form = new QHBoxLayout;
         layout->addLayout(form);
-        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-        form->addRow("&Find", term);
-        form->addRow("&Scope", scope);
-        form->addRow("", matchCase);
+        auto* findLabel = new QLabel("&Find");
+        findLabel->setBuddy(term);
+        form->addWidget(findLabel);
+        term->setPlaceholderText("Literal text");
+        term->setAccessibleName("Find");
+        form->addWidget(term, 1);
+        form->addWidget(matchCase);
+        auto* scopeLabel = new QLabel("Sc&ope");
+        scopeLabel->setBuddy(scope);
+        form->addWidget(scopeLabel);
+        scope->setAccessibleName("Scope");
+        form->addWidget(scope);
+        useFilter->setObjectName("searchFilter");
+        layout->addWidget(useFilter);
+        if (file) {
+            auto* divider = new QFrame;
+            divider->setFrameShape(QFrame::HLine);
+            divider->setForegroundRole(QPalette::Mid);
+            layout->insertWidget(0, divider);
+            savedBar = new SavedSearchBar(storage, *file);
+            savedBar->capture = [this] { return capture(); };
+            savedBar->select = [this](const SavedSearch* saved) { choose(saved); };
+            layout->insertWidget(0, savedBar);
+        }
         if (selected)
             scope->addItem(QString("Selection · History row #%1").arg(row->ordinal), selection);
         if (source && !source->rows.empty())
-            scope->addItem(revision ? QString("Snapshot · r%1 · all rows").arg(revision)
-                                    : "Snapshot · current session · all rows",
+            scope->addItem(revision ? QString("Snapshot · r%1").arg(revision)
+                                    : "Snapshot · current session",
                            snapshot);
         if (file)
             scope->addItem("Project · all saved revisions and notes", project);
-        scope->setCurrentIndex(std::max(0, scope->findData(snapshot)));
+        status->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
         status->setWordWrap(true);
         status->setTextFormat(Qt::PlainText);
         status->setObjectName("searchStatus");
@@ -243,9 +342,10 @@ class TextSearch final : public QDialog {
         connect(term, &QLineEdit::textChanged, this, &TextSearch::reset);
         connect(scope, &QComboBox::currentIndexChanged, this, &TextSearch::reset);
         connect(matchCase, &QCheckBox::toggled, this, &TextSearch::reset);
+        connect(useFilter, &QCheckBox::toggled, this, &TextSearch::reset);
         connect(this, &QDialog::finished, this, &TextSearch::reset);
         connect(owner, &Workspace::sourceChanging, this, &QDialog::reject);
-        reset();
+        choose(nullptr);
         term->setFocus();
     }
 };
@@ -257,7 +357,8 @@ void Workspace::searchText() {
         return;
     }
     const auto id = rows.at(history->currentIndex().row());
-    auto* dialog = new TextSearch(this, rows, id ? rows.lookup(*id) : nullptr, project.get());
+    auto* dialog = new TextSearch(this, rows, id ? rows.lookup(*id) : nullptr, project.get(),
+                                  preferences.searchPath(projectId()), {filter->text(), rules});
     restoreFocusOnClose(dialog);
     dialog->open();
     dialog->activateWindow();

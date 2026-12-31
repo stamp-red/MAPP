@@ -122,6 +122,8 @@ QTableWidget* inventory(const QString& db, const Preferences& prefs, const std::
     add("Keyboard shortcuts", diskBytes({shortcuts}), shortcuts);
     const auto policy = prefs.retentionPath(owner);
     add("Project retention", diskBytes({policy}), policy);
+    const auto searches = prefs.searchPath(owner);
+    add("Saved searches", diskBytes({searches}), searches);
     add("Search cache", "0 B", "In memory only. Closing the project releases the index.");
     add("Managed backups", "0 B",
         "No automatic backups. Independent copies remain where you saved them.");

@@ -34,6 +34,20 @@ The [approved text fields](project.md#project-text-index) are the same in all sc
 
 Run `build/ui/apps/desktop/test_projects textSearch` to verify all three scopes, case options, cancellation and project switching. Set `MAPP_SHOTS` to an existing temporary directory to capture `text-search.png` with synthetic results.
 
+## Saved searches
+
+Open a project, set the route or [build a History filter](#build-a-history-filter), then press Ctrl+Alt+F. Enter a phrase and choose a scope. Check **History filters (rows only)** to apply the displayed route and conditions to every searched snapshot. This skips notebook results. Leave it unchecked to search regardless of the visible History rows.
+
+Choose **Save as…** and enter a unique name. You can save before running the search. Selection pins a committed revision and row ordinal. Snapshot pins one committed revision. Project pins the revision and notebook IDs present when you choose Save as. Commit a session snapshot before pinning it.
+
+1. Choose a saved name to restore the phrase, case option, filter and pinned scope. Press Return in **Find** to run it.
+2. After an import, rerun the pinned search, then change **Scope** to **Project** and run it again to include new sources. A missing pinned source leaves the search **Incomplete**. MAPP keeps the pinned scope until you choose another.
+3. **Rename…** and **Duplicate…** use the saved criteria. To keep edited criteria under a new name, use **Save as…**. **Delete…** removes the definition after confirmation and preserves project records. Read-only projects can run searches without changing definitions.
+
+Names, literal text and filters are stored in plain text on this device. Choose terms safe to keep. Each project ID has a separate file under `preferences.json.searches/` in local configuration. A database copy alone does not include that file. The file holds up to 128 names and 1 MiB of definitions, with no result rows, previews or match counts. An unreadable file disables edits. If another window changes the file, reopen Search text before editing.
+
+Run `build/ui/apps/desktop/test_projects savedSearch` to exercise a synthetic import, pinned and current results, missing sources and read-only access. Set `MAPP_SHOTS` to an existing temporary directory to capture `saved-search.png`.
+
 ## Build a history filter
 
 Press Ctrl+Shift+F or choose History → Build history filter. Use Tab and Shift+Tab between controls, arrow keys in lists and Space to switch a condition on or off. Choose **Match all groups** or **Match any group**. Each group can require all or any of its active conditions. A group with no active conditions has no effect.
@@ -264,7 +278,7 @@ The desktop test holds a background import while switching from A to B. It relea
 
 ## Storage and retention
 
-Open a project and choose **Project → Storage and retention**. The table shows file sizes in bytes at the time you open it. The SQLite database includes approved revisions, notes and history. SQLite working files can change during use. Shared preferences, workspace layouts, keyboard shortcuts and project retention files live in the local configuration folder. The search cache lives in memory. MAPP creates no automatic backups. Independent copies, original archives and exports remain in the folders you chose. The inventory never scans those folders. Read-only sessions can inspect storage and leave the policy unchanged.
+Open a project and choose **Project → Storage and retention**. The table shows file sizes in bytes at the time you open it. The SQLite database includes approved revisions, notes and history. SQLite working files can change during use. Shared preferences, workspace layouts, keyboard shortcuts, saved searches and project retention files live in the local configuration folder. The search cache lives in memory. MAPP creates no automatic backups. Independent copies, original archives and exports remain in the folders you chose. The inventory never scans those folders. Read-only sessions can inspect storage and leave the policy unchanged.
 
 Enter a maximum of 1–100,000 rows for future desktop HAR imports or choose **Keep all** (zero), the default. **Preview change** uses the unfiltered rows of the current HAR source. It counts the rows that would be kept and evicted and lists up to twelve affected source ordinals. Editing the limit requires a fresh preview. Cancel leaves the policy alone.
 

@@ -224,7 +224,9 @@ bool Condition::matches(const Record& row, bool local) const {
     return exclude ? !inside : inside;
 }
 
-bool HistoryRules::matches(const Record& row, bool local) const {
+bool HistoryRules::matches(const Record& row, bool local, const QString& route) const {
+    if (!route.isEmpty() && !QString::fromStdString(row.route).contains(route, Qt::CaseInsensitive))
+        return false;
     bool active = false;
     for (const auto& group : groups) {
         bool used = false;
@@ -252,9 +254,7 @@ void Rows::arrange(const Order& order) {
         return;
     const bool local = source->policy == "desktop-pair-v1";
     auto rows = mapp::SavedView(source, revision()).select([&](const auto& r) {
-        return order.rules.matches(r, local) &&
-               (order.filter.isEmpty() ||
-                QString::fromStdString(r.route).contains(order.filter, Qt::CaseInsensitive));
+        return order.rules.matches(r, local, order.filter);
     });
     if (order.reverse)
         std::reverse(rows.ordinals.begin(), rows.ordinals.end());
