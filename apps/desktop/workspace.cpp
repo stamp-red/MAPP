@@ -5,6 +5,7 @@
 #include "preference_transfer_dialog.hpp"
 #include <QAction>
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -24,6 +25,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QShortcut>
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStatusBar>
@@ -751,14 +753,25 @@ void Workspace::settingsDialog() {
     dialog.setWindowTitle("Preferences");
     restoreFocusOnClose(&dialog);
     auto* form = new QFormLayout(&dialog);
-    auto* source = label(visible->text(), "effective");
-    form->addRow(source);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    auto* search = new QLineEdit;
+    search->setObjectName("settingsSearch");
+    search->setClearButtonEnabled(true);
+    search->setPlaceholderText("Search by label, alias or key");
+    form->addRow("&Find", search);
+    auto* find = new QShortcut(QKeySequence::Find, &dialog);
     auto* scope = new QComboBox;
     scope->setObjectName("settingsScope");
     scope->addItem("User");
     if (!id.empty())
         scope->addItem("Project");
     form->addRow("&Scope", scope);
+    auto* categories = new QComboBox;
+    categories->setObjectName("settingsCategory");
+    form->addRow("&Category", categories);
+    auto* modified = new QCheckBox("&Modified only");
+    modified->setObjectName("settingsModified");
+    form->addRow("", modified);
     auto* keys = new QComboBox;
     keys->setObjectName("settingsKey");
     form->addRow("Se&tting", keys);
@@ -788,6 +801,8 @@ void Workspace::settingsDialog() {
     auto* category = buttons->addButton("Reset category (preview)", QDialogButtonBox::ActionRole);
     category->setObjectName("settingsResetCategory");
     form->addRow(buttons);
+    for (auto* button : buttons->findChildren<QPushButton*>())
+        button->setAutoDefault(false);
 
     auto displayValue = [](const Value& v) -> QString {
         if (auto b = std::get_if<bool>(&v))
@@ -815,22 +830,26 @@ void Workspace::settingsDialog() {
         }
         return {};
     };
-    auto settingName = [](const mapp::SettingDefinition& def) -> QString {
+    struct SettingText {
+        QString name;
+        QStringList aliases;
+    };
+    auto settingText = [](const mapp::SettingDefinition& def) -> SettingText {
         if (def.key == visibleRows)
-            return "Visible rows";
+            return {"Visible rows", {"row density", "page size"}};
         if (def.key == historyLayout)
-            return "History column layout";
+            return {"History column layout", {"columns", "sorting", "pinning"}};
         if (def.key == "appearance.theme")
-            return "Theme";
+            return {"Theme", {"color scheme", "dark mode"}};
         if (def.key == "appearance.high_contrast")
-            return "High contrast";
+            return {"High contrast", {"accessibility", "black and white"}};
         if (def.key == "appearance.reduced_motion")
-            return "Reduced motion";
+            return {"Reduced motion", {"accessibility", "animations"}};
         if (def.key == "shortcuts.keymap")
-            return "Keymap";
+            return {"Keymap", {"keyboard shortcuts", "key bindings"}};
         if (def.key == "project.history_default_rows")
-            return "Default history rows";
-        return QString::fromStdString(def.key);
+            return {"Default history rows", {"initial rows"}};
+        return {QString::fromStdString(def.key), {}};
     };
 
     int currentScope = 0;
@@ -841,6 +860,12 @@ void Workspace::settingsDialog() {
     auto& registry = preferences.registry;
     auto permitted = [&](const mapp::SettingDefinition& def, Scope layer) {
         return !registry.validate(def.key, layer, def.default_value);
+    };
+    auto resultText = [&](const mapp::SettingDefinition& def) {
+        auto effective = preferences.resolve(draft, def.key, selected());
+        auto summary =
+            def.key == historyLayout ? sourceName(effective.source) : displayEffective(effective);
+        return categoryName(def.category) + ": " + settingText(def).name + " · " + summary;
     };
     auto refreshPreview = [&] {
         QStringList changes;
@@ -869,10 +894,16 @@ void Workspace::settingsDialog() {
                     displayEffective(preferences.resolve(draft, def.key, Scope::project, true)) +
                     " → " + displayEffective(preferences.resolve(draft, def.key, Scope::project)));
             }
-            changes.append(settingName(def) + ": " + details.join("; "));
+            changes.append(settingText(def).name + ": " + details.join("; "));
         }
         preview->setText(changes.isEmpty() ? "No pending changes." : changes.join("\n"));
         auto* def = registry.find(key());
+        if (def)
+            keys->setItemText(currentKey, resultText(*def));
+        search->setEnabled(!invalid);
+        find->setEnabled(!invalid);
+        categories->setEnabled(!invalid);
+        modified->setEnabled(!invalid);
         bool editable = preferences.warning().isEmpty() && def;
         value->setEnabled(editable);
         value->setReadOnly(def && def->key == historyLayout);
@@ -893,9 +924,16 @@ void Workspace::settingsDialog() {
     };
     auto loadValue = [&] {
         auto* def = registry.find(key());
-        if (!def)
-            return;
         QSignalBlocker block(value);
+        invalid = false;
+        if (!def) {
+            value->clear();
+            value->setPlaceholderText({});
+            help->setText("No matching settings. Clear the search or change the filters.");
+            category->setToolTip({});
+            refreshPreview();
+            return;
+        }
         value->setText(displayValue(preferences.resolve(draft, def->key, selected()).value));
         QString hint;
         if (auto bounds = std::get_if<mapp::IntegerRange>(&def->rule))
@@ -920,21 +958,43 @@ void Workspace::settingsDialog() {
         else if (def->key != historyLayout && def->category != mapp::SettingCategory::appearance)
             hint += " Stored preference; its runtime behavior is not implemented here.";
         help->setText(hint);
-        category->setText("Reset " + categoryName(def->category) + " (preview)");
-        invalid = false;
+        category->setToolTip("Reset all " + categoryName(def->category) +
+                             " settings in this scope, including hidden results.");
         refreshPreview();
+    };
+    auto loadCategories = [&] {
+        QSignalBlocker block(categories);
+        const auto previous = categories->currentText();
+        categories->clear();
+        categories->addItem("All categories");
+        for (const auto& def : registry.definitions()) {
+            const auto name = categoryName(def.category);
+            if (permitted(def, selected()) && categories->findText(name) < 0)
+                categories->addItem(name);
+        }
+        categories->setCurrentIndex(qMax(0, categories->findText(previous)));
     };
     auto loadKeys = [&](const std::string& preferred) {
         QSignalBlocker block(keys);
         keys->clear();
-        for (const auto& def : registry.definitions())
-            if (permitted(def, selected()))
-                keys->addItem(categoryName(def.category) + ": " + settingName(def),
-                              QString::fromStdString(def.key));
+        const auto query = search->text().trimmed();
+        for (const auto& def : registry.definitions()) {
+            if (!permitted(def, selected()) ||
+                (categories->currentIndex() > 0 &&
+                 categories->currentText() != categoryName(def.category)) ||
+                (modified->isChecked() && !preferences.stored(draft, def.key, selected())))
+                continue;
+            auto text = settingText(def);
+            const auto name = QString::fromStdString(def.key);
+            text.aliases << text.name << name << categoryName(def.category);
+            if (query.isEmpty() || !text.aliases.filter(query, Qt::CaseInsensitive).isEmpty())
+                keys->addItem(resultText(def), name);
+        }
         auto index = keys->findData(QString::fromStdString(preferred));
         if (index < 0)
             index = keys->findData(QString::fromLatin1(visibleRows));
-        currentKey = qMax(0, index);
+        keys->setEnabled(keys->count() > 0);
+        currentKey = keys->count() ? qMax(0, index) : -1;
         keys->setCurrentIndex(currentKey);
         loadValue();
     };
@@ -972,9 +1032,31 @@ void Workspace::settingsDialog() {
                          : preferences.stage(draft, def->key, selected(), {});
         message->setText(error);
         if (error.isEmpty())
-            loadValue();
+            loadKeys(def->key);
     };
+    loadCategories();
     loadKeys(visibleRows);
+    std::optional<std::string> beforeSearch;
+    connect(find, &QShortcut::activated, &dialog, [=] {
+        search->setFocus();
+        search->selectAll();
+    });
+    connect(search, &QLineEdit::returnPressed, keys, [=] {
+        if (keys->isEnabled())
+            keys->setFocus();
+    });
+    connect(search, &QLineEdit::textChanged, &dialog, [&] {
+        if (search->text().trimmed().isEmpty()) {
+            loadKeys(beforeSearch.value_or(key()));
+            beforeSearch.reset();
+        } else {
+            if (!beforeSearch)
+                beforeSearch = key();
+            loadKeys(key());
+        }
+    });
+    connect(categories, &QComboBox::currentIndexChanged, &dialog, [&] { loadKeys(key()); });
+    connect(modified, &QCheckBox::toggled, &dialog, [&] { loadKeys(key()); });
     connect(value, &QLineEdit::textChanged, &dialog, stageValue);
     connect(scope, &QComboBox::currentIndexChanged, &dialog, [&](int index) {
         if (invalid) {
@@ -985,6 +1067,7 @@ void Workspace::settingsDialog() {
         }
         auto previousKey = key();
         currentScope = index;
+        loadCategories();
         loadKeys(previousKey);
     });
     connect(keys, &QComboBox::currentIndexChanged, &dialog, [&](int index) {

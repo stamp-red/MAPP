@@ -230,6 +230,14 @@ The desktop stores only explicit values in a versioned, clear-text `preferences.
 
 Use an isolated XDG_CONFIG_HOME for Linux tests. The `desktop_preferences` case exercises two open orders, a renamed file, rejected edits, staged edits and resets, Cancel, Apply, isolated category resets, stale drafts, failed writes and restarts. It sizes the History tables directly to check both compact and tall layouts on the same display. To capture the two History regions, set MAPP_SHOTS to an existing temporary directory and run `build/ui/apps/desktop/test_preferences matrix`.
 
+### Search preferences
+
+Open History → Preferences with Ctrl+, and type in **Find**. The standard Find shortcut (Ctrl+F or ⌘F) selects the current query. Search ignores case and matches labels, categories, stable keys and aliases. Try “animations” for **Reduced motion**, “row density” for **Visible rows**, or “keyboard shortcuts” for **Keymap**. Press Return to move to the matching settings, use the arrow keys to select one and Tab to reach its value. Clearing the query restores the earlier selection when it still passes the filters.
+
+Choose **User** or the open **Project**, then a category. **Modified only** shows explicit values in that scope, including staged edits and overrides equal to a default. Inherited user values stay out of modified project results. Each result names the source of the effective value in the selected scope. Resetting a category includes settings hidden by the search. Check the preview before applying changes.
+
+Run `build/ui/apps/desktop/test_preferences search` to check keyboard navigation, selection restoration and filtering. Set `MAPP_SHOTS` to an existing temporary directory to capture the synthetic project view as `preferences.png`.
+
 ## Settings schema migration
 
 The first local preferences migration is v1 → v2: the project-only key `project.default_history_rows` becomes `project.history_default_rows`; its inherited default changes from 1000 to 1024 (four fetch batches of 256). All explicit values and their original logical scope are preserved, including an explicit old default of 1000. No inherited values are materialized, no project IDs are changed, and no other setting or project contents are modified. This value is still stored registry metadata, not a new runtime history retention feature.
