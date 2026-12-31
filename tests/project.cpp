@@ -7,6 +7,7 @@
 #include <sqlite3.h>
 #endif
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -28,6 +29,115 @@ template <class F> void rejected(F operation) {
         return;
     }
     check(false);
+}
+
+// Independent oracle: scan committed rows in source order and notes oldest first.
+std::vector<TextHit> scan_text(const Project& project, const std::vector<Revision>& revisions,
+                               std::string_view literal) {
+    std::vector<TextHit> matches;
+    auto contains = [&](const std::string& value) {
+        return !literal.empty() && value.find(literal) != value.npos;
+    };
+    auto notes = project.notes();
+    std::reverse(notes.begin(), notes.end());
+    for (const auto& source : revisions) {
+        for (const auto& note : notes)
+            if (note.source == source && (contains(note.name) || contains(note.author) ||
+                                          contains(note.tags) || contains(note.note)))
+                matches.push_back({source, 0, note.result});
+        const auto snapshot = project.load(source);
+        for (const auto& row : snapshot.rows) {
+            bool found = contains(row.method) || contains(row.route) ||
+                         (row.representation() != har::BodyRepresentation::unavailable &&
+                          contains(row.text)) ||
+                         (row.case_id && contains(row.case_id->value));
+            for (const auto& field : row.request_fields)
+                found |= contains(field.name) || contains(field.value);
+            for (const auto& field : row.response_fields)
+                found |= contains(field.name) || contains(field.value);
+            if (found)
+                matches.push_back({source, row.ordinal, 0});
+        }
+    }
+    return matches;
+}
+
+void text_index(const std::filesystem::path& path, const std::filesystem::path& other) {
+    const std::string cafe = "caf\xc3\xa9";
+    const std::string binary("\0end", 4);
+    const std::vector<std::string> terms{
+        "",         "a",           "ab",         "abc",         "GET",
+        "delivery", "GETdelivery", "X-Label",    "Header",      "Reply",
+        "Cookie",   "case-7",      cafe,         "\xc3\xa9",    "cafe",
+        "Caf",      binary,        "Title",      "Author",      "Tag",
+        "earlier",  "later",       "only-label", "never-index", "review-details-v1"};
+    std::vector<Revision> revisions;
+    std::vector<std::vector<TextHit>> expected;
+    {
+        Project project(path);
+        check(project.find_text(cafe).empty());
+        har::Snapshot input;
+        input.policy = "review-details-v1";
+        har::Record row{1,
+                        "GET",
+                        "delivery",
+                        200,
+                        1,
+                        har::MediaType::text_plain,
+                        har::BodyState::present,
+                        cafe + " abx bcx " + cafe + binary};
+        row.request_fields = {{1, "X-Label", har::FieldState::present, "Header"}};
+        row.response_fields = {{1, "X-Other", har::FieldState::present, "Reply"},
+                               {2, "Cookie", har::FieldState::removed, ""}};
+        row.evidence = har::PreservedBytes{"never-index"};
+        row.case_id = har::CaseId{"case-7", "entry._mappCaseId", input.policy};
+        input.rows = {row,
+                      row,
+                      {4, "GET", "only-label", 404, 0, har::MediaType::unavailable,
+                       har::BodyState::removed, ""},
+                      {5, "GET", "unavailable", 200, 1, har::MediaType::unsupported,
+                       har::BodyState::present, "never-index"}};
+        input.rows[1].ordinal = 3;
+        input.skipped = {{2, har::Reason::excluded}};
+        const auto first = project.save(input).value();
+        revisions.push_back(first);
+        check(project.find_text(cafe) == std::vector<TextHit>{{first, 1, 0}, {first, 3, 0}});
+        check(project.find_text("never-index").empty());
+
+        ComparisonNote note{first, 1, 3, {}, "Title", "Author", "Tag", cafe + " earlier"};
+        const auto original = project.save_note(note);
+        check(project.find_text("earlier") == std::vector<TextHit>{{first, 0, original}});
+
+        // A rolled-back save must leave no index entries, even if its ID is reused.
+        auto invalid = input;
+        invalid.rows.front().text = "never-index";
+        invalid.skipped = {{3, har::Reason::invalid}};
+        rejected([&] { (void)project.save(invalid); });
+        check(project.find_text("never-index").empty());
+        revisions.push_back(project.save(input).value());
+        check(project.find_text(cafe).size() == 5);
+
+        // Editing the annotation appends a result on the older observation revision.
+        note.note = cafe + " later";
+        const auto edited = project.save_note(note);
+        check(project.find_text("later") == std::vector<TextHit>{{first, 0, edited}});
+        check(project.find_text("earlier") == std::vector<TextHit>{{first, 0, original}});
+        for (const auto& term : terms) {
+            expected.push_back(scan_text(project, revisions, term));
+            check(project.find_text(term) == expected.back());
+        }
+        project.rebuild_text_index();
+        for (std::size_t i = 0; i < terms.size(); ++i)
+            check(project.find_text(terms[i]) == expected[i]);
+
+        Project second(other);
+        const auto separate = second.save(input).value();
+        check(second.find_text(cafe) == std::vector<TextHit>{{separate, 1, 0}, {separate, 3, 0}});
+        check(second.find_text("later").empty());
+    }
+    Project reopened(path, Project::Open::existing);
+    for (std::size_t i = 0; i < terms.size(); ++i)
+        check(reopened.find_text(terms[i]) == expected[i]);
 }
 
 void replay_profiles(const std::filesystem::path& path) {
@@ -92,6 +202,8 @@ int main() {
     const auto dir = fs::path(
         "storage-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     check(fs::create_directory(dir));
+    text_index(dir / "search.db", dir / "separate.db");
+    check(fs::remove(dir / "search.db") && fs::remove(dir / "separate.db"));
     replay_profiles(dir / "pins.db");
     check(fs::remove(dir / "pins.db"));
     const auto path = dir / "example.db";

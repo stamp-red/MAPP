@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace mapp {
@@ -42,6 +43,14 @@ struct ComparisonNote {
     bool bookmarked = false;
     std::int64_t result = 0; // Assigned on insert, scoped to this project.
     bool operator==(const ComparisonNote&) const = default;
+};
+
+// A match identifies either one saved observation or one notebook result.
+struct TextHit {
+    Revision source;
+    std::size_t ordinal; // One-based source position, zero for notes.
+    std::int64_t result; // Project-local note number, zero for observations.
+    bool operator==(const TextHit&) const = default;
 };
 
 struct ProjectError : std::runtime_error {
@@ -86,6 +95,11 @@ class Project {
     [[nodiscard]] std::int64_t save_note(const ComparisonNote& note);
     [[nodiscard]] std::vector<ComparisonNote> notes() const;
 
+    // Case-sensitive literal lookup over committed observations and notes.
+    // Refreshes this connection's in-memory index on demand. Empty input has no hits.
+    [[nodiscard]] std::vector<TextHit> find_text(std::string_view literal) const;
+    void rebuild_text_index() const;
+
     // One immutable offline transcript per successful import, separate from HTTP history.
     [[nodiscard]] std::variant<har::ArchiveError, EventRevision>
     import_events(std::istream& source, const events::Review& review = {}, har::Limits limits = {},
@@ -108,6 +122,7 @@ class Project {
     [[nodiscard]] LiveSnapshot load_live(const LiveRevision& revision) const;
 
   private:
+    void refresh_text_index() const;
     struct Storage;
     std::unique_ptr<Storage> storage;
 };
