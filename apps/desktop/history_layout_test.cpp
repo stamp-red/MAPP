@@ -6,6 +6,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
@@ -231,6 +232,7 @@ class HistoryLayoutTest : public QObject {
   private slots:
     void roundTrip();
     void pagingAndPins();
+    void localTextEvidence();
 };
 void HistoryLayoutTest::roundTrip() {
     const auto root = qEnvironmentVariable("MAPP_LAYOUT_TEST_DIR");
@@ -476,6 +478,51 @@ void HistoryLayoutTest::pagingAndPins() {
         model.fetchMore();
     for (int i = 0; i < model.rowCount(); ++i)
         QCOMPARE(model.at(i)->ordinal, order[size_t(i)]);
+    const auto savedId = model.at(table->currentIndex().row());
+    QVERIFY(savedId);
+    auto action = [&](const QString& name) -> QAction* {
+        for (auto* command : w.findChildren<QAction*>())
+            if (command->text() == name)
+                return command;
+        return nullptr;
+    };
+    auto* save = action("Save named view");
+    auto* recall = action("Recall named view");
+    QVERIFY(save && recall);
+    bool saved = false;
+    QTimer::singleShot(40, &w, [&] {
+        auto* d = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+        QVERIFY(d);
+        d->setTextValue("Sort checkpoint");
+        saved = true;
+        d->accept();
+    });
+    save->trigger();
+    QVERIFY(saved);
+    layout.sort = {{C::route, false}};
+    const auto newSetting = mapp::encode_history_layout(layout);
+    QVERIFY(prefs.edit(key, Scope::user, "", newSetting).isEmpty());
+    while (model.canFetchMore())
+        model.fetchMore();
+    QCOMPARE(model.at(0)->ordinal, size_t{1});
+    const auto bytes = contents(dir.filePath("prefs.json"));
+    bool recalled = false;
+    QTimer::singleShot(40, &w, [&] {
+        auto* d = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+        QVERIFY(d);
+        QCOMPARE(d->textValue(), QString("Sort checkpoint"));
+        recalled = true;
+        d->accept();
+    });
+    recall->trigger();
+    QVERIFY(recalled);
+    while (model.canFetchMore())
+        model.fetchMore();
+    for (int i = 0; i < model.rowCount(); ++i)
+        QCOMPARE(model.at(i)->ordinal, order[size_t(i)]);
+    QVERIFY(model.at(table->currentIndex().row()) == savedId);
+    QCOMPARE(contents(dir.filePath("prefs.json")), bytes);
+    QVERIFY(prefs.stored(key, Scope::user, "") == Value{newSetting});
     auto* filter = w.findChild<QLineEdit*>("filter");
     QVERIFY(filter);
     filter->setText("beta");
@@ -487,7 +534,41 @@ void HistoryLayoutTest::pagingAndPins() {
     QCOMPARE(model.rowCount(), 300);
     for (int i = 0; i < model.rowCount(); ++i)
         QCOMPARE(model.at(i)->ordinal, filtered[size_t(i)]);
+    auto* configured = action("Use configured sorting");
+    QVERIFY(configured);
+    configured->trigger();
+    while (model.canFetchMore())
+        model.fetchMore();
+    QCOMPARE(model.rowCount(), 300);
+    for (int i = 0; i < model.rowCount(); ++i)
+        QCOMPARE(model.at(i)->ordinal, size_t(i) * 4 + 3);
+    QCOMPARE(contents(dir.filePath("prefs.json")), bytes);
     QVERIFY(model.snapshot().rows == original);
 }
+
+void HistoryLayoutTest::localTextEvidence() {
+    using C = mapp::HistoryColumn;
+    Rows model;
+    model.setSort({{C::status, true}, {C::duration, false}});
+    auto local = texts("before", "after");
+    QVERIFY(local.policy == "desktop-pair-v1");
+    model.reset(local, {"local", 1});
+    for (int row = 0; row < 2; ++row) {
+        QCOMPARE(model.data(model.index(row, method)).toString(), QString("Missing"));
+        QCOMPARE(model.data(model.index(row, status)).toString(), QString("Missing"));
+        QCOMPARE(model.data(model.index(row, start)).toString(), QString("Missing"));
+        QCOMPARE(model.data(model.index(row, duration)).toString(), QString("Missing"));
+        QCOMPARE(model.at(row)->ordinal, size_t(row + 1));
+    }
+    auto approved = fixture();
+    approved.rows.front().duration_ms = 0;
+    model.setSort({});
+    model.reset(approved, {"http", 1});
+    QCOMPARE(model.data(model.index(0, method)).toString(), QString("GET"));
+    QCOMPARE(model.data(model.index(0, status)).toString(), QString("200"));
+    QCOMPARE(model.data(model.index(0, duration)).toString(), QString("0"));
+    QVERIFY(model.snapshot().rows == approved.rows);
+}
+
 QTEST_MAIN(HistoryLayoutTest)
 #include "history_layout_test.moc"

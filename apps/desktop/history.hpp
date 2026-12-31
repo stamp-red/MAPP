@@ -15,6 +15,7 @@ struct Identity {
 struct Order {
     QString filter;
     bool reverse = false;
+    std::optional<std::vector<mapp::HistorySort>> sort{};
 };
 
 class Rows final : public QAbstractTableModel {
@@ -51,7 +52,7 @@ class Rows final : public QAbstractTableModel {
     int visible = 0;
     bool inserting = false;
     std::vector<mapp::HistorySort> sortKeys;
-    void sortRows(mapp::SavedRows&) const;
+    void sortRows(mapp::SavedRows&, const std::vector<mapp::HistorySort>&) const;
 };
 Snapshot texts(const std::optional<std::string>& a, const std::optional<std::string>& b);
 std::optional<Snapshot> loadLarge(const QString& filename, std::stop_token stop = {});

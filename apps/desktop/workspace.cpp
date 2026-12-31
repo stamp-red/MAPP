@@ -194,6 +194,11 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
         history->setFocus();
     });
     layoutAction->setObjectName("historyLayoutAction");
+    add(view, "Use configured sorting", "", [this] {
+        recalledSort.reset();
+        reverse->setChecked(false);
+        reorder();
+    });
     add(view, "Focus history", "Ctrl+H", [this] { history->setFocus(); });
     add(view, "Filter history", "Ctrl+F", [this] {
         filter->setFocus();
@@ -332,6 +337,7 @@ void Workspace::showSource(Snapshot data, mapp::Revision revision, QString name)
     cancelLarge();
     draft = false;
     views.clear();
+    recalledSort.reset();
     chosen.reset();
     slotA.reset();
     slotB.reset();
@@ -369,15 +375,19 @@ void Workspace::refresh() {
     preview->setPlainText(r && r->body == mapp::har::BodyState::present
                               ? QString::fromStdString(r->text)
                               : QString());
-    statusBar()->showMessage(QString("%1 of %2 rows   /   %3   /   %4")
-                                 .arg(rows.rowCount())
-                                 .arg(rows.total())
-                                 .arg(historySortDescription(rows.sort(), reverse->isChecked()))
-                                 .arg(context()));
+    statusBar()->showMessage(
+        QString("%1 of %2 rows   /   %3   /   %4")
+            .arg(rows.rowCount())
+            .arg(rows.total())
+            .arg(historySortDescription(currentHistorySort(), reverse->isChecked()))
+            .arg(context()));
+}
+const std::vector<mapp::HistorySort>& Workspace::currentHistorySort() const {
+    return recalledSort ? *recalledSort : rows.sort();
 }
 void Workspace::reorder() {
     auto previous = chosen;
-    rows.arrange({filter->text(), reverse->isChecked()});
+    rows.arrange({filter->text(), reverse->isChecked(), recalledSort});
     if (previous) {
         int pos = rows.position(*previous);
         while (pos >= rows.rowCount() && rows.canFetchMore())
@@ -385,7 +395,7 @@ void Workspace::reorder() {
         history->setCurrentIndex(historyPane->indexForRow(pos));
         chosen = previous;
     }
-    historyPane->showSort(rows.sort(), reverse->isChecked());
+    historyPane->showSort(currentHistorySort(), reverse->isChecked());
     refresh();
 }
 void Workspace::assign(bool a) {
@@ -416,7 +426,7 @@ void Workspace::saveView() {
     activateWindow();
     if (name.isEmpty() || ticket != generation || !chosen)
         return;
-    views.insert(name, {{filter->text(), reverse->isChecked()}, *chosen});
+    views.insert(name, {{filter->text(), reverse->isChecked(), currentHistorySort()}, *chosen});
     statusBar()->showMessage("View saved until you replace the source or close this window.");
 }
 void Workspace::recall() {
@@ -435,6 +445,7 @@ void Workspace::recall() {
     QSignalBlocker guard(filter);
     filter->setText(saved.order.filter);
     reverse->setChecked(saved.order.reverse);
+    recalledSort = saved.order.sort;
     chosen = saved.choice;
     reorder();
     history->setFocus();
@@ -491,9 +502,11 @@ void Workspace::showPreferences() {
     const auto layoutValue = preferences.resolve(historyLayout, projectId());
     auto layout = mapp::parse_history_layout(std::get<std::string>(layoutValue.value)).value();
     historyPane->applyLayout(layout);
-    if (rows.setSort(layout.sort))
+    if (rows.setSort(layout.sort)) {
+        recalledSort.reset();
         reorder();
-    historyPane->showSort(rows.sort(), reverse->isChecked());
+    }
+    historyPane->showSort(currentHistorySort(), reverse->isChecked());
     historyPane->target(count);
 }
 

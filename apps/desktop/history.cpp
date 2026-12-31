@@ -26,6 +26,7 @@ QString availability(const Record& r) {
 
 Snapshot texts(const std::optional<std::string>& a, const std::optional<std::string>& b) {
     Snapshot result;
+    result.policy = "desktop-pair-v1";
     for (auto* input : {&a, &b}) {
         const auto ordinal = result.rows.size() + 1;
         result.rows.push_back(
@@ -119,17 +120,23 @@ int compare_optional(const std::optional<T>& a, const std::optional<T>& b, bool 
         return a ? -1 : b ? 1 : 0;
     return compare_value(*a, *b, descending);
 }
-std::optional<Instant> approved_start(const Record& r) {
-    if (r.timing && r.timing->start)
+std::optional<Instant> approved_start(const Record& r, bool local) {
+    if (!local && r.timing && r.timing->start)
         return r.timing->start->utc;
     return {};
 }
-std::optional<double> recorded_duration(const Record& r) {
-    if (std::isfinite(r.duration_ms) && r.duration_ms >= 0)
+std::optional<double> recorded_duration(const Record& r, bool local) {
+    if (!local && std::isfinite(r.duration_ms) && r.duration_ms >= 0)
         return r.duration_ms;
     return {};
 }
-int compare_column(const Record& a, const Record& b, const mapp::HistorySort& key) {
+std::optional<std::string_view> recorded_method(const Record& r, bool local) {
+    return local ? std::optional<std::string_view>{} : std::optional<std::string_view>{r.method};
+}
+std::optional<int> recorded_status(const Record& r, bool local) {
+    return local ? std::optional<int>{} : std::optional<int>{r.status};
+}
+int compare_column(const Record& a, const Record& b, const mapp::HistorySort& key, bool local) {
     using C = mapp::HistoryColumn;
     switch (key.column) {
     case C::ordinal:
@@ -139,13 +146,16 @@ int compare_column(const Record& a, const Record& b, const mapp::HistorySort& ke
     case C::text:
         return compare_value(availability(a), availability(b), key.descending);
     case C::method:
-        return compare_value(a.method, b.method, key.descending);
+        return compare_optional(recorded_method(a, local), recorded_method(b, local),
+                                key.descending);
     case C::status:
-        return compare_value(a.status, b.status, key.descending);
+        return compare_optional(recorded_status(a, local), recorded_status(b, local),
+                                key.descending);
     case C::start:
-        return compare_optional(approved_start(a), approved_start(b), key.descending);
+        return compare_optional(approved_start(a, local), approved_start(b, local), key.descending);
     case C::duration:
-        return compare_optional(recorded_duration(a), recorded_duration(b), key.descending);
+        return compare_optional(recorded_duration(a, local), recorded_duration(b, local),
+                                key.descending);
     }
     return 0;
 }
@@ -156,8 +166,8 @@ bool Rows::setSort(std::vector<mapp::HistorySort> keys) {
     sortKeys = std::move(keys);
     return true;
 }
-void Rows::sortRows(mapp::SavedRows& result) const {
-    if (sortKeys.empty() || !source)
+void Rows::sortRows(mapp::SavedRows& result, const std::vector<mapp::HistorySort>& keys) const {
+    if (keys.empty() || !source)
         return;
     // Bind immutable ordinals to records before sorting; never sort just a loaded page.
     std::vector<const Record*> records;
@@ -170,9 +180,10 @@ void Rows::sortRows(mapp::SavedRows& result) const {
             throw std::logic_error("Unknown source ordinal in history sort");
         records.push_back(&*record);
     }
+    const bool local = source->policy == "desktop-pair-v1";
     std::sort(records.begin(), records.end(), [&](const auto* a, const auto* b) {
-        for (const auto& key : sortKeys) {
-            int order = compare_column(*a, *b, key);
+        for (const auto& key : keys) {
+            int order = compare_column(*a, *b, key, local);
             if (order != 0)
                 return order < 0;
         }
@@ -186,7 +197,7 @@ void Rows::reset(Snapshot snapshot, mapp::Revision revision) {
     source = std::make_shared<const Snapshot>(std::move(snapshot));
     beginResetModel();
     selection = mapp::SavedView(source, std::move(revision)).select();
-    sortRows(selection);
+    sortRows(selection, sortKeys);
     visible = std::min(page, total());
     endResetModel();
 }
@@ -200,7 +211,7 @@ void Rows::arrange(const Order& order) {
     if (order.reverse)
         std::reverse(rows.ordinals.begin(), rows.ordinals.end());
     else
-        sortRows(rows);
+        sortRows(rows, order.sort ? *order.sort : sortKeys);
     beginResetModel();
     selection = std::move(rows);
     visible = std::min(page, total());
@@ -254,6 +265,7 @@ QVariant Rows::data(const QModelIndex& index, int role) const {
     auto* row = lookup(*id);
     if (!row)
         return {};
+    const bool local = source->policy == "desktop-pair-v1";
     switch (index.column()) {
     case 0:
         return QString::number(row->ordinal);
@@ -262,16 +274,16 @@ QVariant Rows::data(const QModelIndex& index, int role) const {
     case 2:
         return availability(*row);
     case 3:
-        return QString::fromStdString(row->method);
+        return local ? QString("Missing") : QString::fromStdString(row->method);
     case 4:
-        return QString::number(row->status);
+        return local ? QString("Missing") : QString::number(row->status);
     case 5:
-        return row->timing && row->timing->start
+        return !local && row->timing && row->timing->start
                    ? QString::fromStdString(row->timing->start->source)
                    : QString("Missing");
     case 6:
-        return recorded_duration(*row) ? QString::number(row->duration_ms, 'g', 15)
-                                       : QString("Missing");
+        return recorded_duration(*row, local) ? QString::number(row->duration_ms, 'g', 15)
+                                              : QString("Missing");
     default:
         return {};
     }

@@ -36,6 +36,8 @@ class Workspace final : public QMainWindow {
     };
     QMap<QString, Bookmark> views;
     Rows rows;
+    std::optional<std::vector<mapp::HistorySort>> recalledSort;
+    const std::vector<mapp::HistorySort>& currentHistorySort() const;
     Preferences& preferences;
     LargeLoader largeLoader;
     std::stop_source largeStop;
