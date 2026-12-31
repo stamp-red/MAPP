@@ -139,7 +139,7 @@ Use a documented subset of [HTTP Archive (HAR)](https://webperfwg.org/specs/HAR/
 - [x] [MAP-042] Offer preserved text, ordered lines, structured JSON and distinct-value views. Let people inspect the effect of one transformation at a time. [Desktop comparison profiles](docs/desktop.md#comparison-profiles)
 - [x] [MAP-043] Add project-local notes, bookmarks, tags and named snapshots. Keep user annotations separate from source observations. [Project notebook](docs/desktop.md#project-notebook)
 - [x] [MAP-044] Test project switching, incomplete imports, interrupted writes, stale background jobs and rebuildable indexes. [Recovery checks](docs/desktop.md#project-recovery)
-- [ ] [MAP-045] Support system appearance, high contrast, zoom, reduced motion and a single-column reading order.
+- [x] [MAP-045] Support system appearance, high contrast, zoom, reduced motion and a single-column reading order. [Appearance and reading](docs/desktop.md#appearance-and-reading)
 
 **Exit demonstration** — A user routes the fixture browser through Proxy, edits and forwards a request, edits a response and drops a queued message. They can then compare captured responses, explain an ambiguous match, save a note and reopen the project using only the keyboard. Switching projects removes the prior project’s visible state and connections.
 
@@ -638,7 +638,7 @@ Previous change    Next change    Show another alignment    Rules
 ```
 
 - [ ] [MAP-046] Give the change list, the before/after panes and the explanation pane distinct keyboard regions. Restore focus after a dialog closes.
-- [ ] [MAP-045] Keep line numbers stable when folding unchanged text. Provide a linear reading mode for narrow windows and screen readers.
+- [x] [MAP-045] Keep line numbers stable when folding unchanged text. Provide a linear reading mode for narrow windows and screen readers. [Reading view](docs/desktop.md#appearance-and-reading)
 - [ ] [MAP-047] Include a text label and shape for each state. Never require red/green discrimination or hovering to understand a change.
 - [x] [MAP-048] Let users pin A and B, swap sides, jump to a source occurrence and return to the same difference. [Follow a line](docs/desktop.md#follow-a-line-to-its-source)
 - [x] [MAP-043] Preserve alternate alignments when saving a note. Mark the note as referring to an older result if the profile changes. [Reopen a saved result](docs/desktop.md#project-notebook)

@@ -11,6 +11,7 @@ class DesktopTest : public QObject {
     Q_OBJECT
   private slots:
     void keyboard();
+    void readingView();
     void navigation();
     void savedFields();
     void timeline();
@@ -31,6 +32,7 @@ class DesktopTest : public QObject {
 QTEST_MAIN(DesktopTest)
 #include "test.moc"
 #include <QAbstractItemModelTester>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QInputDialog>
 #include <QLabel>
@@ -218,6 +220,102 @@ void DesktopTest::filteredTimeline() {
     QCOMPARE(groups->rowCount(), 2);
     QCOMPARE(groups->index(1, 2).data().toInt(), Rows::page + 1);
     QCOMPARE(w.findChild<QTableView*>("history")->model()->rowCount(), Rows::page);
+}
+
+void DesktopTest::readingView() {
+    applyTheme();
+    QTemporaryDir root;
+    Preferences prefs(root.filePath("appearance.json"));
+    Workspace w(prefs);
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    w.showSource(texts("first\nrepeat\nrepeat\nfine\n", "repeat\nrepeat\ndone\n"), {"synthetic", 4},
+                 "Repeated text");
+    const auto ctrl = Qt::ControlModifier;
+    key(Qt::Key_A, Qt::AltModifier);
+    key(Qt::Key_Down);
+    key(Qt::Key_B, Qt::AltModifier);
+    key(Qt::Key_Return, ctrl);
+    auto* original = w.findChild<QTableView*>("comparison");
+    original->setCurrentIndex(original->model()->index(2, 1));
+    QVERIFY(prefs.edit("appearance.theme", Scope::user, "", std::string("dark")).isEmpty());
+    QVERIFY(prefs.edit("appearance.high_contrast", Scope::user, "", true).isEmpty());
+    const auto start = original->fontMetrics().height();
+    for (int i = 0; i < 4; ++i)
+        key(Qt::Key_Equal, ctrl);
+    QVERIFY(original->fontMetrics().height() >= 1.8 * start);
+    auto gap = original->model()->index(0, 1);
+    QCOMPARE(gap.data(Qt::BackgroundRole).value<QBrush>(), original->palette().alternateBase());
+    const auto omitted = gap.data(Qt::FontRole).value<QFont>();
+    QVERIFY(omitted.strikeOut());
+    QCOMPARE(omitted.pointSizeF(), original->font().pointSizeF());
+    key(Qt::Key_L, ctrl | Qt::ShiftModifier);
+    auto* dialog = QApplication::activeModalWidget();
+    QVERIFY(dialog && dialog->objectName() == "readingView");
+    dialog->resize(360, 560);
+    auto* table = dialog->findChild<QTableView*>("readingRows");
+    auto* detail = dialog->findChild<QPlainTextEdit*>("readingDetail");
+    auto* fold = dialog->findChild<QCheckBox*>("foldLines");
+    QTRY_VERIFY(table->hasFocus());
+    QCOMPARE(dialog->width(), 360);
+    QCOMPARE(table->palette().base().color(), w.palette().base().color());
+    QVERIFY(table->fontMetrics().height() >= 1.8 * dialog->fontMetrics().height());
+    QCOMPARE(dialog->findChild<QComboBox*>("readingZoom")->currentText(), "200%");
+    QCOMPARE(table->model()->columnCount(), 1);
+    QCOMPARE(table->model()->rowCount(), 5);
+    QCOMPARE(table->currentIndex().row(), 2);
+    auto announced = [&] {
+        auto* api = QAccessible::queryAccessibleInterface(table);
+        auto* grid = api ? api->tableInterface() : nullptr;
+        auto* cell = grid ? grid->cellAt(table->currentIndex().row(), 0) : nullptr;
+        return cell ? cell->text(QAccessible::Name) : QString();
+    };
+    QCOMPARE(announced(), "A line 3. B line 2. ● Required");
+    fold->setFocus();
+    key(Qt::Key_Space);
+    QCOMPARE(table->model()->rowCount(), 4);
+    QCOMPARE(announced(), "A lines 2 to 3. B lines 1 to 2. Folded 2 unchanged lines");
+    capture(*dialog, "folded");
+    key(Qt::Key_Minus, ctrl);
+    QCOMPARE(dialog->findChild<QComboBox*>("readingZoom")->currentText(), "175%");
+    key(Qt::Key_Equal, ctrl);
+    QCOMPARE(dialog->findChild<QComboBox*>("readingZoom")->currentText(), "200%");
+    key(Qt::Key_Space);
+    QCOMPARE(announced(), "A line 3. B line 2. ● Required");
+    key(Qt::Key_Space);
+    table->setFocus();
+    key(Qt::Key_Down);
+    QVERIFY(announced().startsWith("A line 4. B gap."));
+    QVERIFY(detail->toPlainText().contains("A line 4\nfine"));
+    key(Qt::Key_Down);
+    QVERIFY(announced().startsWith("A gap. B line 3."));
+    QVERIFY(detail->toPlainText().contains("B line 3\ndone"));
+    key(Qt::Key_Escape);
+    QTRY_VERIFY(original->hasFocus());
+    QCOMPARE(original->currentIndex().row(), 2);
+    key(Qt::Key_0, ctrl);
+    QCOMPARE(original->fontMetrics().height(), start);
+    key(Qt::Key_X, ctrl | Qt::ShiftModifier);
+    key(Qt::Key_L, ctrl | Qt::ShiftModifier);
+    dialog = QApplication::activeModalWidget();
+    QVERIFY(dialog);
+    table = dialog->findChild<QTableView*>("readingRows");
+    QVERIFY(announced().startsWith("A line 2. B line 3."));
+    key(Qt::Key_Escape);
+    QTRY_VERIFY(original->hasFocus());
+    auto* tabs = w.findChild<QTabBar*>("profiles");
+    tabs->setCurrentIndex(1);
+    tabs->setFocus();
+    key(Qt::Key_L, ctrl | Qt::ShiftModifier);
+    dialog = QApplication::activeModalWidget();
+    QVERIFY(dialog);
+    detail = dialog->findChild<QPlainTextEdit*>("readingDetail");
+    QVERIFY(detail->toPlainText().startsWith("A · Before"));
+    QVERIFY(detail->toPlainText().contains("B · After"));
+    QVERIFY(!dialog->findChild<QCheckBox*>("foldLines")->isVisible());
+    w.showSource(texts("new", "source"), {"new", 1}, "Replacement");
+    QTRY_VERIFY(!QApplication::activeModalWidget());
 }
 
 void DesktopTest::keyboard() {

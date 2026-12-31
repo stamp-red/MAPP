@@ -53,42 +53,45 @@ void test_registry() {
     const auto registry = SettingsRegistry::builtins();
     require(SettingsRegistry::schema_version == 2, "schema version");
     const auto& entries = registry.definitions();
-    require(entries.size() == 6, "entry count");
+    require(entries.size() == 7, "entry count");
     const std::vector<std::string> expected_keys = {
-        "appearance.high_contrast", "appearance.theme",      "project.history_default_rows",
-        "shortcuts.keymap",         "tables.history_layout", "tables.visible_rows"};
+        "appearance.high_contrast",     "appearance.reduced_motion", "appearance.theme",
+        "project.history_default_rows", "shortcuts.keymap",          "tables.history_layout",
+        "tables.visible_rows"};
     for (std::size_t i = 0; i < expected_keys.size(); ++i) {
         require(entries[i].key == expected_keys[i], "stable key order");
     }
     require(entries[0].category == mapp::SettingCategory::appearance &&
                 entries[1].category == mapp::SettingCategory::appearance &&
-                entries[2].category == mapp::SettingCategory::project_defaults &&
-                entries[3].category == mapp::SettingCategory::shortcuts &&
-                entries[4].category == mapp::SettingCategory::tables &&
-                entries[5].category == mapp::SettingCategory::tables,
+                entries[2].category == mapp::SettingCategory::appearance &&
+                entries[3].category == mapp::SettingCategory::project_defaults &&
+                entries[4].category == mapp::SettingCategory::shortcuts &&
+                entries[5].category == mapp::SettingCategory::tables &&
+                entries[6].category == mapp::SettingCategory::tables,
             "four categories");
     using mapp::SettingScopes;
-    const std::vector<SettingScopes> scopes{SettingScopes::user,    SettingScopes::user,
-                                            SettingScopes::project, SettingScopes::user,
-                                            SettingScopes::both,    SettingScopes::both};
+    const std::vector<SettingScopes> scopes{
+        SettingScopes::user, SettingScopes::user, SettingScopes::user, SettingScopes::project,
+        SettingScopes::user, SettingScopes::both, SettingScopes::both};
     for (std::size_t i = 0; i < entries.size(); ++i)
         require(entries[i].scopes == scopes[i], "pinned scopes");
     require(entries[0].default_value == SettingValue{false}, "pinned contrast default");
-    require(entries[1].default_value == SettingValue{std::string("system")},
+    require(entries[1].default_value == SettingValue{false}, "pinned reduced motion default");
+    require(entries[2].default_value == SettingValue{std::string("system")},
             "pinned theme default");
-    require(std::get<mapp::TextChoices>(entries[1].rule).allowed ==
+    require(std::get<mapp::TextChoices>(entries[2].rule).allowed ==
                 std::vector<std::string>{"system", "light", "dark"},
             "pinned theme choices");
-    require(entries[2].default_value == SettingValue{std::int64_t{1024}}, "pinned history default");
-    require(entries[3].default_value == SettingValue{std::string("standard")},
+    require(entries[3].default_value == SettingValue{std::int64_t{1024}}, "pinned history default");
+    require(entries[4].default_value == SettingValue{std::string("standard")},
             "pinned keymap default");
-    require(std::get<mapp::TextChoices>(entries[3].rule).allowed ==
+    require(std::get<mapp::TextChoices>(entries[4].rule).allowed ==
                 std::vector<std::string>{"standard", "vim"},
             "pinned keymap choices");
-    require(entries[5].default_value == SettingValue{std::int64_t{50}}, "pinned rows default");
+    require(entries[6].default_value == SettingValue{std::int64_t{50}}, "pinned rows default");
     const auto defaults = mapp::default_history_layout();
     const auto encoded = mapp::encode_history_layout(defaults);
-    require(entries[4].default_value == SettingValue{encoded}, "pinned layout default");
+    require(entries[5].default_value == SettingValue{encoded}, "pinned layout default");
     require(mapp::parse_history_layout(encoded) == defaults, "layout round trip");
     auto layout = defaults;
     layout.columns[1].width = mapp::max_history_width;
@@ -136,6 +139,7 @@ void test_registry() {
             accepts(registry, entry.key, SettingScope::project, entry.default_value);
     }
 
+    accepts(registry, "appearance.reduced_motion", SettingScope::user, true);
     accepts(registry, "appearance.high_contrast", SettingScope::user, true);
     accepts(registry, "appearance.theme", SettingScope::user, std::string("dark"));
     accepts(registry, "shortcuts.keymap", SettingScope::user, std::string("vim"));
@@ -148,6 +152,8 @@ void test_registry() {
     rejects(registry, "project.default_history_rows", SettingScope::project, std::int64_t{1000},
             SettingErrorCode::unknown_key);
 
+    rejects(registry, "appearance.reduced_motion", SettingScope::project, true,
+            SettingErrorCode::invalid_scope);
     rejects(registry, "appearance.high_contrast", SettingScope::project, true,
             SettingErrorCode::invalid_scope);
     rejects(registry, "appearance.theme", SettingScope::project, std::string("dark"),
@@ -208,10 +214,10 @@ void test_registry() {
     auto wrong_type = entries[0];
     wrong_type.default_value = std::int64_t{1};
     construction_rejects({wrong_type}, "invalid_default_type: appearance.high_contrast");
-    auto wrong_default = entries[5];
+    auto wrong_default = entries[6];
     wrong_default.default_value = std::int64_t{9};
     construction_rejects({wrong_default}, "invalid_default_rule: tables.visible_rows");
-    auto malformed = entries[5];
+    auto malformed = entries[6];
     malformed.rule = mapp::IntegerRange{500, 10};
     construction_rejects({malformed}, "invalid_rule: tables.visible_rows");
     auto no_scope = entries[0];

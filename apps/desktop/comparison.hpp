@@ -20,6 +20,7 @@ class Comparison final : public QWidget {
     void compare(const Record& a, const Record& b);
     bool flip();
     bool swapSides();
+    void zoom(int percent);
     const mapp::Occurrence* currentLine(bool a) const;
     std::optional<mapp::ResultSelection> selection() const;
     bool preview(const Record& a, const Record& b, const mapp::ResultSelection& saved);
