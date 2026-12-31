@@ -19,18 +19,6 @@
 #include <map>
 
 namespace desktop {
-namespace {
-QString milliseconds(std::optional<double> value) {
-    return value ? QString::number(*value, 'g', QLocale::FloatingPointShortest) : "Missing";
-}
-
-QString phaseValue(std::optional<double> value) {
-    return value ? milliseconds(value) : "Unknown";
-}
-
-constexpr size_t ssl = size_t(mapp::har::Phase::ssl);
-constexpr int axisColumn = 8;
-
 double elapsedMs(mapp::har::Instant origin, mapp::har::Instant start) {
     // Subtract before converting to double. Borrow across a second boundary
     // so even two starts a nanosecond apart remain distinct.
@@ -42,6 +30,18 @@ double elapsedMs(mapp::har::Instant origin, mapp::har::Instant start) {
     }
     return double(seconds) * 1000 + double(nanos) / 1'000'000;
 }
+
+namespace {
+QString milliseconds(std::optional<double> value) {
+    return value ? QString::number(*value, 'g', QLocale::FloatingPointShortest) : "Missing";
+}
+
+QString phaseValue(std::optional<double> value) {
+    return value ? milliseconds(value) : "Unknown";
+}
+
+constexpr size_t ssl = size_t(mapp::har::Phase::ssl);
+constexpr int axisColumn = 8;
 
 QString phaseName(size_t i) {
     const auto name = mapp::har::phase_names.at(i);

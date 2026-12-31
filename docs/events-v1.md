@@ -27,8 +27,10 @@ claim of approval inside the file.
 For a local C++ import, open the file in binary mode and supply the review
 to `project.import_events(input, review)`. A successful call creates one
 immutable `EventRevision` under `review-events-v1`. Calling it again is a
-new import. Use `project.latest_events()` and `project.load_events(key)`
-after reopening. `events::import_transcript` also works in memory.
+new import. After reopening, use `project.event_revisions()` to list the saved
+transcripts in import order, `project.latest_events()` to find the newest one
+and `project.load_events(key)` to read it. The desktop [event viewer](desktop.md#event-conversations)
+can inspect any of those revisions. `events::import_transcript` also works in memory.
 `Transcript::records` holds each event or rejection in source order.
 `groups()` returns the admitted ordinals for each protocol and label in that
 same order. Neither a timestamp nor a direction can reorder a stream.

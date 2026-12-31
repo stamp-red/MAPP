@@ -107,6 +107,7 @@ class Workspace final : public QMainWindow {
     void compareFields();
     void pairCases();
     void showTimeline();
+    void showEvents();
     void saveNote();
     void notebook();
     void swapSides();

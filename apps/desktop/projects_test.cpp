@@ -155,6 +155,7 @@ class ProjectTest : public QObject {
     void pinnedProfiles();
     void searchNavigation();
     void sessionSearch();
+    void eventTimeline();
     void casePairing();
     void historyFilter();
     void textSearch();
@@ -1287,6 +1288,181 @@ void ProjectTest::notebook() {
     focus(w);
     key(Qt::Key_B, open);
     QVERIFY(w.statusBar()->currentMessage().contains("No snapshots"));
+}
+
+void ProjectTest::eventTimeline() {
+    using namespace mapp::events;
+    using mapp::har::Permission;
+    applyTheme();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto path = root.filePath("events.db");
+    const auto other = root.filePath("other.db");
+    {
+        mapp::Project file(QFile(path).filesystemFileName());
+        std::istringstream first("{}");
+        QVERIFY(std::holds_alternative<mapp::EventRevision>(file.import_events(first)));
+        // Same label under two protocols, out-of-order offsets, a tied start and a skipped line.
+        const Stream cart{Protocol::websocket, "checkout"};
+        const Stream shipping{Protocol::sse, "checkout"};
+        Review review;
+        std::stringstream source;
+        auto add = [&](Stream stream, const char* direction, const char* fields,
+                       Permission permission = Permission::approve, bool timing = true) {
+            const auto protocol = stream == cart ? "websocket" : "sse";
+            source << R"({"format":"events-v1","protocol":")" << protocol
+                   << R"(","stream":"checkout","direction":")" << direction << R"(",)" << fields
+                   << "}\n";
+            review.emplace(review.size() + 1, Approval{stream, permission, timing});
+        };
+        add(cart, "sent",
+            R"("at":"2026-01-02T10:00:00Z","end":"2026-01-02T10:00:00.06Z","data":"<b>request</b>")");
+        add(shipping, "received",
+            R"("at":"2026-01-02T11:00:00.100+01:00","data":"standard\nexpress")");
+        add(cart, "received", R"("at":"1998-01-02T00:00:00Z","data":"OMIT_CART")", Permission::omit,
+            false);
+        add(shipping, "received", R"("end":"2026-01-02T10:00:00.22Z")");
+        add(cart, "sent", R"("at":"2026-01-02T10:00:00.120Z","data":"")");
+        add(shipping, "received", R"("data":"OMIT_PARTIAL")", Permission::truncated);
+        add(cart, "received",
+            R"("at":"2026-01-02T11:00:00.075+01:00","encoding":"base64","data":"OMIT_BINARY")");
+        add(shipping, "sent", R"("data":"OMIT_INVALID")");
+        add(cart, "received",
+            R"("at":"2026-01-02T10:00:00.120Z","end":"2026-01-02T10:00:00.260Z","data":"Delivery options\n\n  standard    3–5 days\n  express     1–2 days")");
+        add(cart, "sent",
+            R"("at":"2026-01-02T10:00:00.280Z","end":"2026-01-02T10:00:00.390Z","data":"express")");
+        add(cart, "received", R"("at":"2026-01-02T10:00:00.450Z","data":"confirmed")");
+        add(cart, "received", R"("at":"2026-01-02T10:00:00.500Z","data":"complete")");
+        QVERIFY(std::holds_alternative<mapp::EventRevision>(file.import_events(source, review)));
+    }
+    Preferences prefs(root.filePath("preferences.json"));
+    QVERIFY(prefs.edit("appearance.theme", Scope::user, "", std::string("dark")).isEmpty());
+    Workspace w(prefs);
+    QVERIFY(w.openProject(path));
+    focus(w);
+    const auto before = state(w);
+    auto open = [&] {
+        QTest::keyClick(history(w), Qt::Key_E, Qt::ControlModifier | Qt::ShiftModifier);
+    };
+    open();
+    QPointer<QDialog> dialog = w.findChild<QDialog*>("eventTimeline");
+    QVERIFY(dialog);
+    auto* revision = dialog->findChild<QComboBox*>("eventRevision");
+    auto* streams = dialog->findChild<QComboBox*>("eventStream");
+    auto* filter = dialog->findChild<QComboBox*>("eventDirection");
+    auto* order = dialog->findChild<QComboBox*>("eventOrder");
+    auto* ordinal = dialog->findChild<QLineEdit*>("eventOrdinal");
+    auto* table = dialog->findChild<QTableView*>("eventRows");
+    auto* detail = dialog->findChild<QLabel*>("eventTimes");
+    auto* counts = dialog->findChild<QLabel*>("eventCounts");
+    auto* message = dialog->findChild<QLabel*>("eventMessage");
+    auto* text = dialog->findChild<QPlainTextEdit*>("eventPayload");
+    auto* stateLabel = dialog->findChild<QLabel*>("eventPayloadState");
+    QVERIFY(revision && streams && filter && order && ordinal && table && detail && counts &&
+            message && text && stateLabel);
+    QTRY_VERIFY(table->hasFocus());
+    auto* rows = table->model();
+    auto value = [&](int row, int column) { return rows->index(row, column).data().toString(); };
+    auto checkChart = [&](QStringList expected) {
+        QCOMPARE(rows->rowCount(), expected.size());
+        for (int i = 0; i < rows->rowCount(); ++i) {
+            QCOMPARE(value(i, 0), expected[i]);
+            const auto chart = rows->index(i, 4).data(Qt::AccessibleTextRole).toString();
+            QVERIFY(chart.startsWith("#" + expected[i] + "   " + value(i, 1) + "   Start " +
+                                     value(i, 2)));
+            QCOMPARE(value(i, 4) == "Missing start", value(i, 2) == "Missing");
+            QCOMPARE(rows->index(i, 4).data(Qt::UserRole).isValid(), value(i, 2) != "Missing");
+            QCOMPARE(rows->index(i, 4).data(Qt::UserRole + 2).toBool(), value(i, 1) == "Sent");
+        }
+    };
+    auto jump = [&](const char* number) {
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_G, Qt::ControlModifier);
+        QTRY_VERIFY(ordinal->hasFocus());
+        QTest::keyClicks(ordinal, number);
+        QTest::keyClick(ordinal, Qt::Key_Return);
+    };
+    QCOMPARE(revision->currentText(), "r2");
+    QCOMPARE(streams->count(), 2);
+    QVERIFY(streams->currentText().startsWith("WebSocket"));
+    checkChart({"1", "3", "5", "7", "9", "10", "11", "12"});
+    QVERIFY(counts->text().contains("3 sent"));
+    QVERIFY(counts->text().contains("5 received"));
+    QVERIFY(counts->text().contains("1 missing"));
+    QVERIFY(rows->headerData(4, Qt::Horizontal).toString().contains("500 ms"));
+    QCOMPARE(rows->headerData(4, Qt::Horizontal, Qt::UserRole).toDouble(), 500.0);
+    QCOMPARE(rows->index(0, 4).data(Qt::UserRole).toDouble(), 0.0);
+    QCOMPARE(rows->index(4, 4).data(Qt::UserRole).toDouble(), 0.24);
+    QCOMPARE(rows->index(4, 4).data(Qt::UserRole + 1).toDouble(), 0.52);
+    QCOMPARE(rows->index(7, 4).data(Qt::UserRole).toDouble(), 1.0);
+    QVERIFY(text->isReadOnly());
+    QCOMPARE(text->toPlainText(), "<b>request</b>");
+    QTest::keyClick(table, Qt::Key_Down);
+    QVERIFY(text->toPlainText().isEmpty());
+    QVERIFY(stateLabel->text().contains("Withheld"));
+    QVERIFY(!detail->text().contains("1998"));
+    QTest::keyClick(table, Qt::Key_Down);
+    QVERIFY(stateLabel->text().contains("Empty"));
+    QTest::keyClick(table, Qt::Key_Down);
+    QVERIFY(stateLabel->text().contains("Encoded"));
+    QVERIFY(text->toPlainText().isEmpty());
+    QTest::keyClick(streams, Qt::Key_End);
+    QVERIFY(streams->currentText().startsWith("SSE"));
+    checkChart({"2", "4", "6"});
+    QCOMPARE(text->toPlainText(), "standard\nexpress");
+    jump("4");
+    QVERIFY(detail->text().contains("2026-01-02T10:00:00.22Z"));
+    QVERIFY(stateLabel->text().contains("Unavailable"));
+    QVERIFY(text->toPlainText().isEmpty());
+    jump("6");
+    QVERIFY(stateLabel->text().contains("Truncated"));
+    QVERIFY(text->toPlainText().isEmpty());
+    jump("8");
+    QVERIFY(message->text().contains("entry.invalid"));
+    QCOMPARE(table->currentIndex().row(), 2);
+    jump("99");
+    QVERIFY(message->text().contains("Enter a source number"));
+    QCOMPARE(table->currentIndex().row(), 2);
+    QTest::keyClick(filter, Qt::Key_Down);
+    QCOMPARE(rows->rowCount(), 0);
+    QVERIFY(text->toPlainText().isEmpty());
+    QVERIFY(detail->text().isEmpty());
+    jump("9");
+    QTRY_VERIFY(table->hasFocus());
+    QCOMPARE(filter->currentIndex(), 0);
+    QCOMPARE(streams->currentIndex(), 0);
+    QCOMPARE(table->currentIndex().row(), 4);
+    QVERIFY(text->toPlainText().contains("Delivery options"));
+    QTest::keyClick(order, Qt::Key_End);
+    checkChart({"1", "7", "5", "9", "10", "11", "12", "3"});
+    QCOMPARE(table->currentIndex().row(), 3);
+    if (auto folder = qEnvironmentVariable("MAPP_SHOTS"); !folder.isEmpty())
+        QVERIFY(dialog->grab().save(folder + "/event-timeline.png"));
+    QTest::keyClick(filter, Qt::Key_End);
+    checkChart({"7", "9", "11", "12", "3"});
+    QVERIFY(counts->text().contains("0 sent"));
+    QVERIFY(counts->text().contains("5 received"));
+    QTest::keyClick(revision, Qt::Key_Home);
+    QCOMPARE(streams->count(), 0);
+    QCOMPARE(rows->rowCount(), 0);
+    QVERIFY(text->toPlainText().isEmpty());
+    QVERIFY(message->text().contains("No approved events"));
+    jump("1");
+    QVERIFY(message->text().contains("entry.invalid"));
+    QVERIFY(text->toPlainText().isEmpty());
+    QTest::keyClick(revision, Qt::Key_End);
+    QCOMPARE(rows->rowCount(), 8);
+    QTest::keyClick(table, Qt::Key_Escape);
+    QTRY_VERIFY(!dialog);
+    QTRY_VERIFY(history(w)->hasFocus());
+    QCOMPARE(state(w), before);
+    open();
+    dialog = w.findChild<QDialog*>("eventTimeline");
+    QVERIFY(dialog);
+    QVERIFY(w.createProject(other));
+    QTRY_VERIFY(!dialog);
+    focus(w);
+    open();
+    QVERIFY(w.statusBar()->currentMessage().contains("no saved event transcripts"));
 }
 
 void ProjectTest::pinnedProfiles() {

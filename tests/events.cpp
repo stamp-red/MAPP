@@ -115,6 +115,7 @@ void exercise(const std::string& bytes, const fs::path& path) {
     EventRevision first, partial;
     {
         Project project(path);
+        check(project.event_revisions().empty(), "new project has no event revisions");
         std::istringstream input(bytes);
         first = std::get<EventRevision>(project.import_events(input, review));
         check(first.number == 1 && project.latest_events() == first && !project.latest(),
@@ -152,6 +153,8 @@ void exercise(const std::string& bytes, const fs::path& path) {
         Project reopened(path, Project::Open::existing);
         verify(reopened.load_events(first));
         check(reopened.latest_events() == partial, "latest transcript");
+        check(reopened.event_revisions() == std::vector<EventRevision>{first, partial},
+              "only committed transcripts in source order");
         const auto saved = reopened.load_events(partial);
         check(saved.records.size() == 7 &&
                   std::get<Rejection>(saved.records.at(0)) == Rejection{1, Reason::excluded} &&
