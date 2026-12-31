@@ -61,6 +61,8 @@ class Workspace final : public QMainWindow {
     std::optional<Identity> chosen, slotA, slotB;
     std::unique_ptr<mapp::Project> project;
     std::filesystem::path projectPath;
+    void showStorage();
+    std::optional<int> importLimit() const;
     bool draft = false;
     void commitPair();
     void chooseProject(bool create);

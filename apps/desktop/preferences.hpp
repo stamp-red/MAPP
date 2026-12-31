@@ -55,6 +55,10 @@ class Preferences final : public QObject {
     QString shortcutPath() const {
         return path.isEmpty() ? QString{} : path + ".shortcuts.json";
     }
+    QString storagePath() const {
+        return path;
+    }
+    QString retentionPath(const std::string& project) const;
     QString warning() const {
         return problem;
     }
