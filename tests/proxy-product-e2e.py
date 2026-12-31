@@ -9,6 +9,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 
+import base64
 import gzip
 import http.client
 import json
@@ -30,6 +31,7 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "fixtures" / "proxy-v1"))
 import fixture  # noqa: E402
+import upstream  # noqa: E402
 
 
 MAPP = ""
@@ -99,7 +101,8 @@ class ProductProxy:
                  ca_store: Optional[Path] = None, public_ca: Optional[Path] = None,
                  origin_ca: Optional[Path] = None, scope_file: Optional[Path] = None,
                  intercept_queue_limit: Optional[int] = None,
-                 intercept_timeout_ms: Optional[int] = None):
+                 intercept_timeout_ms: Optional[int] = None,
+                 upstream_file: Optional[Path] = None):
         self.project = project
         self.public_ca = public_ca
         if (ca_store is None) != (public_ca is None) or (ca_store is None) != (origin_ca is None):
@@ -109,6 +112,8 @@ class ProductProxy:
                 "--http-origin", str(origin.port("http"))]
         if scope_file is not None:
             args += ["--scope-file", str(scope_file)]
+        if upstream_file is not None:
+            args += ["--upstream-file", str(upstream_file)]
         if intercept_queue_limit is not None:
             args += ["--intercept-queue-limit", str(intercept_queue_limit)]
         if intercept_timeout_ms is not None:
@@ -316,6 +321,93 @@ def private_scope_file(root: Path, rules: tuple[str, ...]) -> Path:
     path.write_text("\n".join(rules) + "\n", encoding="ascii")
     secure_token_file(path)
     return path
+
+
+def private_upstream_file(root: Path, name: str, rules: tuple[str, ...]) -> Path:
+    path = root / name
+    path.write_text("\n".join(rules) + "\n", encoding="ascii")
+    secure_token_file(path)
+    return path
+
+
+def credential_command(project: Path, action: str, reference: str,
+                       *source: str) -> dict:
+    command = [MAPP, "proxy", "credential", action, "--project", str(project),
+               "--ref", reference, *source]
+    result = subprocess.run(command, text=True, capture_output=True,
+                            timeout=fixture.SOCKET_TIMEOUT * 3)
+    if result.returncode != 0:
+        raise AssertionError(
+            f"synthetic credential {action} failed: {result.returncode}, {result.stderr}")
+    response = json.loads(result.stdout)
+    if response != {"event": "credential", "action": action,
+                    "stored": action.startswith("put-")}:
+        raise AssertionError(f"unexpected credential response: {response!r}")
+    return response
+
+
+@contextmanager
+def stored_upstream_credential(root: Path, project: Path, reference: str,
+                               username: str, password: str):
+    source = root / f"{reference}-source.txt"
+    source.write_bytes((username + "\r\n" + password + "\r\n").encode("ascii"))
+    secure_token_file(source)
+    try:
+        credential_command(project, "put-upstream", reference,
+                           "--source-file", str(source))
+    finally:
+        source.unlink(missing_ok=True)
+    stored = True
+
+    def erase() -> None:
+        nonlocal stored
+        if stored:
+            credential_command(project, "erase-upstream", reference)
+            stored = False
+
+    try:
+        yield erase
+    finally:
+        erase()
+
+
+@contextmanager
+def stored_origin_identity(root: Path, project: Path, reference: str,
+                           key_name: str = "mtls-client-test.key"):
+    certificate = root / f"{reference}.crt"
+    key = root / f"{reference}.key"
+    certificate.write_bytes((fixture.FIXTURE_ROOT / "mtls-client-test.crt").read_bytes())
+    key.write_bytes((fixture.FIXTURE_ROOT / key_name).read_bytes())
+    secure_token_file(certificate)
+    secure_token_file(key)
+    try:
+        credential_command(project, "put-identity", reference,
+                           "--certificate-file", str(certificate),
+                           "--key-file", str(key))
+    finally:
+        certificate.unlink(missing_ok=True)
+        key.unlink(missing_ok=True)
+    try:
+        yield
+    finally:
+        credential_command(project, "erase-identity", reference)
+
+
+def authorized_named_http_request(proxy_port: int, name: str, port: int,
+                                  path: str) -> tuple[int, bytes]:
+    authority = f"{name}:{port}"
+    with socket.create_connection((fixture.HOST, proxy_port),
+                                  timeout=fixture.SOCKET_TIMEOUT) as client:
+        client.settimeout(fixture.SOCKET_TIMEOUT)
+        client.sendall(
+            (f"GET http://{authority}{path} HTTP/1.1\r\n"
+             f"Host: {authority}\r\nProxy-Authorization: Bearer {TOKEN}\r\n"
+             "Connection: close\r\n\r\n").encode("ascii"))
+        response = http.client.HTTPResponse(client)
+        response.begin()
+        result = response.status, response.read()
+        response.close()
+        return result
 
 
 def wait_for_tls_diagnostic(product: ProductProxy, expected: str) -> dict:
@@ -1810,8 +1902,8 @@ class ProductInterceptionTests(unittest.TestCase):
                     self.assertEqual(queued["queue_limit"], 2)
                     with raw_authorized_http_request(origin, product.port, "/cookie") as overflow:
                         # The third send returns before the worker accepts and
-                        # durably records the saturated-queue decision. Fence
-                        # on that observable outcome before testing the close.
+                        # finishes the saturated-queue decision. History may
+                        # expose its initial in_flight row first.
                         deadline = time.monotonic() + fixture.SOCKET_TIMEOUT * 2
                         while time.monotonic() < deadline:
                             live = product.command("HISTORY", "history")
@@ -1820,11 +1912,20 @@ class ProductInterceptionTests(unittest.TestCase):
                                              == "/cookie"]
                             if overflow_rows:
                                 self.assertEqual(len(overflow_rows), 1)
-                                self.assertEqual(overflow_rows[0]["outcome"], "dropped")
-                                break
+                                outcome = overflow_rows[0]["outcome"]
+                                if outcome == "dropped":
+                                    break
+                                self.assertEqual(outcome, "in_flight")
                             time.sleep(0.02)
                         else:
                             self.fail("queue overflow did not record a dropped request")
+                        # This worker-serialized read follows the terminal
+                        # history row and fences the client close operation.
+                        remaining = product.command("INTERCEPT LIST", "intercept")
+                        self.assertTrue(remaining["available"])
+                        self.assertEqual(len(remaining["queued"]), 2)
+                        self.assertEqual({item["id"] for item in remaining["queued"]},
+                                         {item["id"] for item in queued["queued"]})
                         overflow.settimeout(fixture.SOCKET_TIMEOUT)
                         try:
                             failed_closed = overflow.recv(1)
@@ -1833,9 +1934,6 @@ class ProductInterceptionTests(unittest.TestCase):
                         except OSError:
                             failed_closed = b""
                         self.assertEqual(failed_closed, b"")
-                    remaining = wait_for_intercepts(product, 2)["queued"]
-                    self.assertEqual({item["id"] for item in remaining},
-                                     {item["id"] for item in queued["queued"]})
                     self.assertEqual(product.command("STATUS", "status")["active"], 2)
                     self.assertEqual(origin.accepted_connections("http"), 0)
                     off = product.command("INTERCEPT OFF", "intercept-action")
@@ -1986,6 +2084,531 @@ class ProductInterceptionTests(unittest.TestCase):
                                   live[0]["received_response"]["status"],
                                   live[0]["delivered_response"]["status"]),
                                  ("https", "complete", 200, 200))
+
+
+class ProductUpstreamTests(unittest.TestCase):
+    """Real authorized client -> MAPP -> owned upstream -> owned origin."""
+
+    def test_direct_route_and_explicit_http_host_pin(self):
+        with product_directory() as root, fixture.OriginFixture("upstream-direct-A") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            port = origin.port("http")
+            with upstream.UpstreamFixture(
+                    "http-connect", {(fixture.HOST, port): (fixture.HOST, port)}) as relay:
+                policy = private_upstream_file(root, "upstream-direct.txt", (
+                    f"http-host Direct.Example.Test {port} 127.0.0.1",
+                    f"http-host Owned.Example.Test {port} 127.0.0.1",
+                    f"route 127.0.0.1 {port} Direct.Example.Test direct * * * *",
+                    f"route 127.0.0.1 {port} Owned.Example.Test http-connect "
+                    f"127.0.0.1 {relay.port} * *",
+                ))
+                with ProductProxy(root / "project.db", token_file, origin,
+                                  upstream_file=policy) as product:
+                    self.assertTrue(product.command("STATUS", "status")["upstream_configured"])
+                    self.assertEqual(authorized_named_http_request(
+                        product.port, "direct.example.test", port, "/binary"),
+                        (200, b"\x00\xffOK"))
+                    self.assertEqual(relay.accepted_connections(), 0)
+                    self.assertEqual(authorized_named_http_request(
+                        product.port, "owned.example.test", port,
+                        "/ok?key=" + QUERY_SECRET), (200, b"OK"))
+                    wait_for_idle(product)
+                    # A default-direct fallback would leave this at zero:
+                    # the mixed-case logical host must select the proxy route.
+                    self.assertEqual(relay.accepted_connections(), 1)
+                    self.assertEqual(relay.dial_attempts(), 1)
+                    self.assertEqual(origin.accepted_connections("http"), 2)
+                    request = origin.transcript.snapshot()[1]
+                    self.assertEqual(request.request_line, b"GET /ok?key=" +
+                                     QUERY_SECRET.encode("ascii") + b" HTTP/1.1\r\n")
+                    self.assertIn(("Host", f"owned.example.test:{port}"), request.headers)
+                    live = product.command("HISTORY", "history")
+                    self.assertEqual(len(live["rows"]), 2)
+                    for row in live["rows"]:
+                        self.assertEqual((row["destination"], row["outcome"],
+                                          row["received_response"]["status"],
+                                          row["delivered_response"]["status"]),
+                                         (f"127.0.0.1:{port}", "complete", 200, 200))
+                    self.assertNotIn(QUERY_SECRET, json.dumps(live))
+                    self.assertEqual(authorized_named_http_request(
+                        product.port, "unlisted.example.test", port, "/ok")[0], 403)
+                    wait_for_idle(product)
+                    self.assertEqual(origin.accepted_connections("http"), 2)
+                    self.assertEqual(relay.accepted_connections(), 1)
+                    self.assertEqual(product.command("HISTORY", "history")["admitted"], 2)
+                    stopped = product.command("STOP", "stopped")
+                    self.assertEqual((stopped["state"], stopped["active"]), ("stopped", 0))
+                    fixture.assert_ports_released((product.port,))
+
+    def test_http_connect_and_socks5_relay_without_upstream_credential(self):
+        for mode in ("http-connect", "socks5"):
+            with self.subTest(mode=mode), product_directory() as root, \
+                    fixture.OriginFixture(f"upstream-open-{mode}-A") as origin:
+                token_file = root / "bearer-token.txt"
+                token_file.write_text(TOKEN, encoding="ascii")
+                secure_token_file(token_file)
+                port = origin.port("http")
+                with upstream.UpstreamFixture(
+                        mode, {(fixture.HOST, port): (fixture.HOST, port)}) as relay:
+                    policy = private_upstream_file(root, "upstream-open.txt", (
+                        f"route 127.0.0.1 {port} * {mode} 127.0.0.1 {relay.port} * *",
+                        "timeout 3000 3000",
+                    ))
+                    with ProductProxy(root / "project.db", token_file, origin,
+                                      upstream_file=policy) as product:
+                        self.assertEqual(authorized_http_request(
+                            origin, product.port, "/binary")[::2],
+                            (200, b"\x00\xffOK"))
+                        wait_for_idle(product)
+                        self.assertEqual(relay.accepted_connections(), 1)
+                        self.assertEqual(relay.dial_attempts(), 1)
+                        self.assertEqual(origin.accepted_connections("http"), 1)
+                        self.assertEqual(relay.transcript.snapshot(), (
+                            upstream.UpstreamAttempt(mode, fixture.HOST, port, True, True,
+                                                     None, (fixture.HOST, port)),))
+                        rows = product.command("HISTORY", "history")["rows"]
+                        self.assertEqual(len(rows), 1)
+                        self.assertEqual((rows[0]["outcome"],
+                                          rows[0]["received_response"]["status"],
+                                          rows[0]["delivered_response"]["status"]),
+                                         ("complete", 200, 200))
+
+    @unittest.skipIf(sys.platform == "darwin",
+                     "macOS credential adapter pending PingPlus")
+    def test_authenticated_http_connect_and_socks5_relay_and_denial(self):
+        for mode in ("http-connect", "socks5"):
+            with self.subTest(mode=mode), product_directory() as root, \
+                    fixture.OriginFixture(f"upstream-{mode}-A") as origin:
+                token_file = root / "bearer-token.txt"
+                token_file.write_text(TOKEN, encoding="ascii")
+                secure_token_file(token_file)
+                project = root / "project.db"
+                # Provision against a real project ID before the route loads.
+                with ProductProxy(project, token_file, origin):
+                    pass
+                port = origin.port("http")
+                username, password = "fixture-user", "fixture-upstream-secret"
+                encoded_secret = base64.b64encode(
+                    f"{username}:{password}".encode("ascii")).decode("ascii")
+                with upstream.UpstreamFixture(
+                        mode, {(fixture.HOST, port): (fixture.HOST, port)},
+                        username=username, password=password) as relay:
+                    policy = private_upstream_file(root, "upstream-routed.txt", (
+                        f"route 127.0.0.1 {port} * {mode} 127.0.0.1 {relay.port} upstream-auth *",
+                        "timeout 3000 3000",
+                    ))
+                    scope_file = private_scope_file(root, (
+                        f"deny-cookie route request exclude 127.0.0.1 {port} /cookie GET * *",
+                    ))
+                    with stored_upstream_credential(
+                            root, project, "upstream-auth", username, password) as erase_upstream:
+                        with ProductProxy(project, token_file, origin, scope_file=scope_file,
+                                          upstream_file=policy) as product:
+                            self.assertTrue(product.command("STATUS", "status")[
+                                "upstream_configured"])
+                            self.assertEqual(fixture.request_via_proxy_once(
+                                origin, "http", product.port, "GET", "/ok")[0], 407)
+                            self.assertEqual(relay.accepted_connections(), 0)
+                            self.assertEqual(origin.accepted_connections("http"), 0)
+                            self.assertEqual(authorized_http_request(
+                                origin, product.port, "/cookie")[0], 403)
+                            self.assertEqual(relay.accepted_connections(), 0)
+                            self.assertEqual(origin.accepted_connections("http"), 0)
+                            self.assertEqual(authorized_http_request(
+                                origin, product.port, "/binary")[::2],
+                                (200, b"\x00\xffOK"))
+                            self.assertEqual(authorized_http_request(
+                                origin, product.port, "/ok")[::2], (200, b"OK"))
+                            wait_for_idle(product)
+                            self.assertEqual(relay.accepted_connections(), 2)
+                            self.assertEqual(relay.dial_attempts(), 2)
+                            self.assertEqual(origin.accepted_connections("http"), 2)
+                            self.assertEqual([attempt.target_port for attempt in
+                                              relay.transcript.snapshot()], [port, port])
+                            self.assertTrue(all(attempt.auth_ok and attempt.connected and
+                                                attempt.denial is None for attempt in
+                                                relay.transcript.snapshot()))
+                            live = product.command("HISTORY", "history")
+                            self.assertEqual([row["received_response"]["status"]
+                                              for row in live["rows"]], [200, 200])
+                            self.assertTrue(all(row["outcome"] == "complete" and
+                                                row["delivered_response"]["status"] == 200
+                                                for row in live["rows"]))
+                            private = "\n".join(product.output)
+                            self.assertNotIn(password, private)
+                            self.assertNotIn(encoded_secret, private)
+                            self.assertNotIn("Proxy-Authorization", private)
+                            self.assertNotIn(password.encode("ascii"), project.read_bytes())
+                            self.assertNotIn(encoded_secret.encode("ascii"), project.read_bytes())
+                            product.command("STOP", "stopped")
+                            restarted = product.command("START", "ready")
+                            self.assertEqual(restarted["state"], "running")
+                            self.assertEqual(authorized_http_request(
+                                origin, product.port, "/missing")[::2],
+                                (404, b"NOT FOUND"))
+                            wait_for_idle(product)
+                            self.assertEqual(relay.dial_attempts(), 3)
+                        self.assertNotIn(password, "\n".join(product.output) +
+                                         product.stderr)
+                        self.assertNotIn(encoded_secret, "\n".join(product.output) +
+                                         product.stderr)
+                        # The same opaque reference in another project must
+                        # not read project A's OS credential.
+                        other_project = root / "other-project.db"
+                        with ProductProxy(other_project, token_file, origin):
+                            pass
+                        prior_origin = origin.accepted_connections("http")
+                        prior_relay = relay.accepted_connections()
+                        with ProductProxy(other_project, token_file, origin,
+                                          upstream_file=policy) as other:
+                            self.assertEqual(authorized_http_request(
+                                origin, other.port, "/ok")[0], 502)
+                            wait_for_idle(other)
+                            self.assertEqual(other.command("STATUS", "status")[
+                                "last_upstream_error"], "credential_unavailable")
+                            self.assertEqual(relay.accepted_connections(), prior_relay)
+                            self.assertEqual(relay.dial_attempts(), 3)
+                            self.assertEqual(origin.accepted_connections("http"), prior_origin)
+                            rows = other.command("HISTORY", "history")["rows"]
+                            self.assertEqual(len(rows), 1)
+                            self.assertIsNone(rows[0]["received_response"])
+                            self.assertEqual(rows[0]["delivered_response"]["status"], 502)
+                            self.assertNotIn(password.encode("ascii"),
+                                             other_project.read_bytes())
+                            self.assertNotIn(encoded_secret.encode("ascii"),
+                                             other_project.read_bytes())
+                        self.assertNotIn(password, "\n".join(other.output) + other.stderr)
+                        self.assertNotIn(encoded_secret, "\n".join(other.output) +
+                                         other.stderr)
+                        # Revoke while the project A listener is still active.
+                        # The next request must consult the platform store
+                        # again and fail without opening an upstream socket.
+                        prior_origin = origin.accepted_connections("http")
+                        prior_relay = relay.accepted_connections()
+                        with ProductProxy(project, token_file, origin,
+                                          upstream_file=policy) as live_revocation:
+                            erase_upstream()
+                            self.assertEqual(authorized_http_request(
+                                origin, live_revocation.port, "/ok")[0], 502)
+                            wait_for_idle(live_revocation)
+                            self.assertEqual(live_revocation.command("STATUS", "status")[
+                                "last_upstream_error"], "credential_unavailable")
+                            self.assertEqual(relay.accepted_connections(), prior_relay)
+                            self.assertEqual(relay.dial_attempts(), 3)
+                            self.assertEqual(origin.accepted_connections("http"), prior_origin)
+                            generation = live_revocation.command(
+                                "STATUS", "status")["generation"]
+                            current_rows = [row for row in live_revocation.command(
+                                "HISTORY", "history")["rows"]
+                                if row["generation"] == generation]
+                            self.assertEqual(len(current_rows), 1)
+                            self.assertIsNone(current_rows[0]["received_response"])
+                            self.assertEqual(current_rows[0]["delivered_response"]["status"], 502)
+                            self.assertNotIn(password.encode("ascii"), project.read_bytes())
+                            self.assertNotIn(encoded_secret.encode("ascii"), project.read_bytes())
+                        self.assertNotIn(password, "\n".join(live_revocation.output) +
+                                         live_revocation.stderr)
+                        self.assertNotIn(encoded_secret,
+                                         "\n".join(live_revocation.output) +
+                                         live_revocation.stderr)
+                    # Erasing the project A key must fail closed before an
+                    # upstream TCP connection, even though the route remains.
+                    prior_origin = origin.accepted_connections("http")
+                    prior_relay = relay.accepted_connections()
+                    with ProductProxy(project, token_file, origin,
+                                      upstream_file=policy) as revoked:
+                        self.assertEqual(authorized_http_request(
+                            origin, revoked.port, "/ok")[0], 502)
+                        wait_for_idle(revoked)
+                        self.assertEqual(revoked.command("STATUS", "status")[
+                            "last_upstream_error"], "credential_unavailable")
+                        self.assertEqual(relay.accepted_connections(), prior_relay)
+                        self.assertEqual(relay.dial_attempts(), 3)
+                        self.assertEqual(origin.accepted_connections("http"), prior_origin)
+                        generation = revoked.command("STATUS", "status")["generation"]
+                        current_rows = [row for row in revoked.command(
+                            "HISTORY", "history")["rows"] if row["generation"] == generation]
+                        self.assertEqual(len(current_rows), 1)
+                        self.assertIsNone(current_rows[0]["received_response"])
+                        self.assertEqual(current_rows[0]["delivered_response"]["status"], 502)
+                        self.assertNotIn(password.encode("ascii"), project.read_bytes())
+                        self.assertNotIn(encoded_secret.encode("ascii"), project.read_bytes())
+                    self.assertNotIn(password, "\n".join(revoked.output) +
+                                     revoked.stderr)
+                    self.assertNotIn(encoded_secret, "\n".join(revoked.output) +
+                                     revoked.stderr)
+                    # Wrong stored upstream credentials must fail the actual
+                    # product request without delivering application bytes.
+                    with stored_upstream_credential(
+                            root, project, "upstream-auth", username, "wrong-secret"):
+                        wrong_encoded = base64.b64encode(
+                            f"{username}:wrong-secret".encode("ascii")).decode("ascii")
+                        prior_origin = origin.accepted_connections("http")
+                        prior_relay = relay.accepted_connections()
+                        with ProductProxy(project, token_file, origin,
+                                          upstream_file=policy) as product:
+                            self.assertEqual(authorized_http_request(
+                                origin, product.port, "/ok")[0], 502)
+                            wait_for_idle(product)
+                            self.assertEqual(product.command("STATUS", "status")[
+                                "last_upstream_error"], "authentication_failed")
+                            self.assertEqual(relay.accepted_connections(), prior_relay + 1)
+                            self.assertEqual(relay.dial_attempts(), 3)
+                            self.assertEqual(origin.accepted_connections("http"), prior_origin)
+                            rejected = relay.transcript.snapshot()[-1]
+                            # SOCKS5 checks credentials before it receives a
+                            # destination request; HTTP CONNECT sends both.
+                            denied_target = ((fixture.HOST, port) if mode == "http-connect"
+                                             else (None, None))
+                            self.assertEqual((rejected.target_host, rejected.target_port,
+                                              rejected.auth_ok, rejected.connected,
+                                              rejected.denial),
+                                             (*denied_target, False, False, "authentication"))
+                            history = product.command("HISTORY", "history")
+                            generation = product.command("STATUS", "status")["generation"]
+                            current_rows = [row for row in history["rows"]
+                                            if row["generation"] == generation]
+                            self.assertEqual(len(current_rows), 1)
+                            self.assertIsNone(current_rows[0]["received_response"])
+                            self.assertEqual(current_rows[0]["delivered_response"]["status"], 502)
+                            self.assertNotIn(b"wrong-secret", project.read_bytes())
+                            self.assertNotIn(wrong_encoded.encode("ascii"),
+                                             project.read_bytes())
+                        self.assertNotIn("wrong-secret", "\n".join(product.output) +
+                                         product.stderr)
+                        self.assertNotIn(wrong_encoded, "\n".join(product.output) +
+                                         product.stderr)
+
+    def test_upstream_loop_configuration_rejected_before_origin_dial(self):
+        with product_directory() as root, fixture.OriginFixture("upstream-loop-A") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            port = origin.port("http")
+            policy = private_upstream_file(root, "upstream-loop.txt", (
+                f"route 127.0.0.1 {port} * http-connect 127.0.0.1 {port} * *",
+            ))
+            result = subprocess.run(
+                [MAPP, "proxy", "serve", "--project", str(root / "project.db"),
+                 "--bearer-file", str(token_file), "--http-origin", str(port),
+                 "--upstream-file", str(policy)],
+                input="", text=True, capture_output=True,
+                timeout=fixture.SOCKET_TIMEOUT * 3)
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("Proxy upstream loop is denied.", result.stderr)
+            self.assertEqual(origin.accepted_connections("http"), 0)
+
+    def test_http_host_alias_cannot_expand_authorized_origin_ports(self):
+        with product_directory() as root, fixture.OriginFixture(
+                "upstream-alias-deny-A") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            allowed_port = origin.port("http")
+            other_owned_port = origin.port("https")
+            policy = private_upstream_file(root, "upstream-alias-deny.txt", (
+                f"route 127.0.0.1 {allowed_port} * direct * * * *",
+                f"http-host Extra.Example.Test {other_owned_port} 127.0.0.1",
+            ))
+            result = subprocess.run(
+                [MAPP, "proxy", "serve", "--project", str(root / "project.db"),
+                 "--bearer-file", str(token_file), "--http-origin", str(allowed_port),
+                 "--upstream-file", str(policy)],
+                input="", text=True, capture_output=True,
+                timeout=fixture.SOCKET_TIMEOUT * 3)
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(origin.accepted_connections("http"), 0)
+            self.assertEqual(origin.accepted_connections("https"), 0)
+
+    def test_stop_cancels_pending_upstream_handshake_without_origin_bytes(self):
+        for mode in ("http-connect", "socks5"):
+            with self.subTest(mode=mode), product_directory() as root, \
+                    fixture.OriginFixture(f"upstream-cancel-{mode}-A") as origin:
+                token_file = root / "bearer-token.txt"
+                token_file.write_text(TOKEN, encoding="ascii")
+                secure_token_file(token_file)
+                port = origin.port("http")
+                with upstream.UpstreamFixture(
+                        mode, {(fixture.HOST, port): (fixture.HOST, port)},
+                        stall_handshake=True) as relay:
+                    policy = private_upstream_file(root, "upstream-cancel.txt", (
+                        f"route 127.0.0.1 {port} * {mode} 127.0.0.1 {relay.port} * *",
+                        "timeout 3000 10000",
+                    ))
+                    with ProductProxy(root / "project.db", token_file, origin,
+                                      upstream_file=policy) as product:
+                        listener_port = product.port
+                        with ThreadPoolExecutor(max_workers=1) as clients:
+                            waiting = clients.submit(
+                                authorized_http_request, origin, listener_port, "/ok")
+                            self.assertTrue(
+                                relay.handshake_reached.wait(fixture.SOCKET_TIMEOUT * 2),
+                                "owned upstream handshake was never reached")
+                            self.assertEqual(relay.dial_attempts(), 0)
+                            self.assertEqual(origin.accepted_connections("http"), 0)
+                            self.assertEqual(origin.transcript.snapshot(), ())
+                            stopped = product.command("STOP", "stopped")
+                            self.assertEqual((stopped["state"], stopped["active"]),
+                                             ("stopped", 0))
+                            self.assertTrue(
+                                relay.handshake_cancelled.wait(fixture.SOCKET_TIMEOUT),
+                                "STOP did not close the pending upstream socket")
+                            try:
+                                answer = waiting.result(timeout=fixture.SOCKET_TIMEOUT * 2)
+                            except socket.timeout as error:
+                                self.fail(f"stopped client waited until timeout: {error}")
+                            except (OSError, http.client.HTTPException):
+                                pass
+                            else:
+                                self.fail(f"stopped client received a response: {answer!r}")
+                        fixture.assert_ports_released((listener_port,))
+                        self.assertEqual(relay.dial_attempts(), 0)
+                        self.assertEqual(relay.premature_application_bytes(), 0)
+                        self.assertEqual(origin.accepted_connections("http"), 0)
+                        self.assertEqual(origin.transcript.snapshot(), ())
+                        attempts = relay.transcript.snapshot()
+                        self.assertEqual(len(attempts), 1)
+                        self.assertEqual((attempts[0].target_host,
+                                          attempts[0].target_port, attempts[0].auth_ok,
+                                          attempts[0].connected, attempts[0].denial),
+                                         (fixture.HOST, port, True, False,
+                                          "cancelled-handshake"))
+                        rows = product.command("HISTORY", "history")["rows"]
+                        self.assertEqual(len(rows), 1)
+                        self.assertEqual(rows[0]["outcome"], "incomplete")
+                        self.assertIsNone(rows[0]["received_response"])
+                        self.assertIsNone(rows[0]["delivered_response"])
+
+    def test_upstream_handshake_timeout_outlives_listener_idle_limit(self):
+        with product_directory() as root, fixture.OriginFixture(
+                "upstream-timeout-A") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            port = origin.port("http")
+            with upstream.UpstreamFixture(
+                    "http-connect", {(fixture.HOST, port): (fixture.HOST, port)},
+                    stall_handshake=True) as relay:
+                policy = private_upstream_file(root, "upstream-timeout.txt", (
+                    f"route 127.0.0.1 {port} * http-connect "
+                    f"127.0.0.1 {relay.port} * *",
+                    "timeout 3000 6500",
+                ))
+                with ProductProxy(root / "project.db", token_file, origin,
+                                  upstream_file=policy) as product:
+                    started = time.monotonic()
+                    with raw_authorized_http_request(
+                            origin, product.port, "/ok") as client:
+                        client.settimeout(fixture.SOCKET_TIMEOUT * 3)
+                        self.assertTrue(
+                            relay.handshake_reached.wait(fixture.SOCKET_TIMEOUT * 2),
+                            "owned upstream handshake was never reached")
+                        response = http.client.HTTPResponse(client)
+                        response.begin()
+                        self.assertEqual((response.status, response.read()),
+                                         (504, b"MAPP proxy request rejected\n"))
+                        response.close()
+                    elapsed = time.monotonic() - started
+                    # A premature five-second listener idle expiry would close
+                    # the socket without the configured 6.5-second 504.
+                    self.assertGreaterEqual(elapsed, 5.25)
+                    self.assertLess(elapsed, 12.0)
+                    self.assertTrue(
+                        relay.handshake_cancelled.wait(fixture.SOCKET_TIMEOUT),
+                        "timed-out handshake socket stayed open")
+                    wait_for_idle(product)
+                    self.assertEqual(product.command("STATUS", "status")[
+                        "last_upstream_error"], "timeout")
+                    self.assertEqual(relay.dial_attempts(), 0)
+                    self.assertEqual(relay.premature_application_bytes(), 0)
+                    self.assertEqual(origin.accepted_connections("http"), 0)
+                    self.assertEqual(origin.transcript.snapshot(), ())
+                    rows = product.command("HISTORY", "history")["rows"]
+                    self.assertEqual(len(rows), 1)
+                    self.assertEqual(rows[0]["outcome"], "incomplete")
+                    self.assertIsNone(rows[0]["received_response"])
+                    self.assertEqual(rows[0]["delivered_response"]["status"], 504)
+
+    @unittest.skipIf(sys.platform == "darwin",
+                     "macOS credential adapter pending PingPlus")
+    def test_origin_client_identity_selection_with_verified_https(self):
+        with product_directory() as root, fixture.OriginFixture(
+                "upstream-mtls-A", "inspection_origin_valid",
+                require_client_certificate=True) as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            project = root / "project.db"
+            with ProductProxy(project, token_file, origin):
+                pass
+            port = origin.port("https")
+            public_ca = root / "public-local-ca.crt"
+            origin_ca = fixture.inspection_origin_roles()[
+                "inspection_origin_valid"]["trust_certificate"]
+            with upstream.UpstreamFixture(
+                    "http-connect", {(fixture.HOST, port): (fixture.HOST, port)}) as relay:
+                def policy(reference: str) -> Path:
+                    return private_upstream_file(root, f"upstream-mtls-{reference}.txt", (
+                        f"route 127.0.0.1 {port} localhost http-connect "
+                        f"127.0.0.1 {relay.port} * {reference}",
+                    ))
+
+                missing = policy("missing-identity")
+                with ProductProxy(project, token_file, origin, root / "installation-ca",
+                                  public_ca, origin_ca, upstream_file=missing) as product:
+                    connection, status = inspection_connect(product.port, port)
+                    with connection:
+                        self.assertEqual(status, 502)
+                    wait_for_idle(product)
+                    self.assertEqual(product.command("STATUS", "status")[
+                        "last_upstream_error"], "identity_unavailable")
+                    self.assertEqual(origin.accepted_client_certificates(), 0)
+                    self.assertEqual(origin.transcript.snapshot(), ())
+
+                incorrect = policy("wrong-identity")
+                with stored_origin_identity(
+                        root, project, "wrong-identity",
+                        key_name="origin-inspection-valid-test.key"):
+                    with ProductProxy(project, token_file, origin, root / "installation-ca",
+                                      public_ca, origin_ca, upstream_file=incorrect) as product:
+                        connection, status = inspection_connect(product.port, port)
+                        with connection:
+                            self.assertEqual(status, 502)
+                        wait_for_idle(product)
+                        self.assertEqual(product.command("STATUS", "status")[
+                            "last_upstream_error"], "identity_invalid")
+                        self.assertEqual(origin.accepted_client_certificates(), 0)
+                        self.assertEqual(origin.transcript.snapshot(), ())
+
+                valid = policy("client-identity")
+                with stored_origin_identity(root, project, "client-identity"):
+                    with ProductProxy(project, token_file, origin, root / "installation-ca",
+                                      public_ca, origin_ca, upstream_file=valid) as product:
+                        self.assertEqual(inspected_request(
+                            product.port, port, public_ca, "GET", "/ok"), (200, b"OK"))
+                        wait_for_idle(product)
+                        self.assertEqual(origin.accepted_client_certificates(), 1)
+                        self.assertEqual(len(origin.transcript.snapshot()), 1)
+                        self.assertEqual(origin.server_names()[-1], "localhost")
+                        rows = product.command("HISTORY", "history")["rows"]
+                        self.assertEqual(len(rows), 1)
+                        self.assertEqual((rows[0]["scheme"], rows[0]["outcome"],
+                                          rows[0]["received_response"]["status"],
+                                          rows[0]["delivered_response"]["status"]),
+                                         ("https", "complete", 200, 200))
+                        private = "\n".join(product.output)
+                        self.assertNotIn("PRIVATE KEY", private)
+                        self.assertNotIn(b"PRIVATE KEY", project.read_bytes())
+                    self.assertNotIn("PRIVATE KEY", "\n".join(product.output) +
+                                     product.stderr)
+                self.assertEqual(relay.accepted_connections(), 3)
+                self.assertEqual(relay.dial_attempts(), 3)
+                self.assertTrue(all(row.connected and row.auth_ok and
+                                    row.target_port == port for row in relay.transcript.snapshot()))
 
 
 if __name__ == "__main__":

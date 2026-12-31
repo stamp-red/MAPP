@@ -1,4 +1,5 @@
 #include "mapp/proxy/listener.hpp"
+#include "upstream_internal.hpp"
 
 #include <boost/asio.hpp>
 #include <boost/asio/ssl.hpp>
@@ -423,6 +424,8 @@ struct Session : std::enable_shared_from_this<Session> {
     http::fields outbound_response_trailers;
     std::unique_ptr<http::response<http::string_body>> error_response;
     std::unique_ptr<tcp::socket> upstream;
+    std::shared_ptr<UpstreamOperation> upstream_operation;
+    std::optional<UpstreamRoute> selected_upstream_route;
     std::unique_ptr<ssl::context> client_tls_context;
     std::unique_ptr<TlsStream> client_tls;
     std::unique_ptr<TlsStream> upstream_tls;
@@ -475,6 +478,7 @@ struct Session : std::enable_shared_from_this<Session> {
                      std::chrono::milliseconds timeout);
     void resolve_pause(InterceptDecision decision, mapp::LiveOutcome outcome);
     void connect_origin();
+    void connect_authorized_origin(void (Session::*on_ready)());
     void connect_tunnel();
     void prepare_inspection();
     void connect_inspected_origin();
@@ -553,6 +557,9 @@ struct Run : std::enable_shared_from_this<Run> {
     const std::uint64_t generation;
     std::shared_ptr<const AccessGate> access;
     std::shared_ptr<const ScopePolicy> scope;
+    std::optional<UpstreamConfig> upstream_config;
+    std::shared_ptr<CredentialProvider> credential_provider;
+    AllowedOrigin listener_endpoint;
     std::shared_ptr<mapp::LiveCapture> capture;
     std::string capture_source_label;
     std::shared_ptr<LocalCa> inspection_ca;
@@ -574,6 +581,7 @@ struct Run : std::enable_shared_from_this<Run> {
     std::atomic<std::size_t> response_capture_excluded{0};
     std::atomic<std::size_t> opaque_passthrough{0};
     std::atomic<TlsDiagnostic> last_tls_diagnostic{TlsDiagnostic::none};
+    std::atomic<UpstreamError> last_upstream_error{UpstreamError::none};
     std::atomic<bool> worker_failed{false};
     std::atomic<bool> worker_finished{false};
     std::mutex active_mutex;
@@ -585,7 +593,8 @@ struct Run : std::enable_shared_from_this<Run> {
         : intercept_queue_limit(config.intercept_queue_limit),
           intercept_timeout(config.intercept_timeout),
           project_id(config.project_id), generation(config.generation), access(std::move(gate)),
-          scope(std::move(policy)),
+          scope(std::move(policy)), upstream_config(config.upstream),
+          credential_provider(config.credential_provider),
           capture(config.capture), capture_source_label(config.capture_source_label),
           connection_limit(config.connection_limit), idle_timeout(config.idle_timeout) {
         if (config.forwarding_access && !config.forwarding_access->tls_inspection.empty()) {
@@ -841,7 +850,9 @@ Session::Session(std::shared_ptr<Run> run, std::size_t session_id, tcp::socket a
 bool Session::apply_request_scope(const Authorization& authorized, std::string_view method,
                                   std::string_view target, bool inspected) {
     capture_allowed = true;
-    scoped_host = inspected ? authorized.tls_hostname : authorized.origin.address;
+    scoped_host = !authorized.logical_host.empty()
+                      ? authorized.logical_host
+                      : (inspected ? authorized.tls_hostname : authorized.origin.address);
     // AccessGate requires each TLS grant's requested and pinned ports to match.
     scoped_port = authorized.origin.port;
     scoped_method = method;
@@ -1331,25 +1342,72 @@ void Session::finish_request() {
 }
 
 void Session::connect_origin() {
-    ErrorCode error;
-    const auto address = asio::ip::make_address(authorized_request->origin.address, error);
-    if (error || !address.is_loopback()) {
+    connect_authorized_origin(&Session::write_origin_request);
+}
+
+void Session::connect_authorized_origin(void (Session::*on_ready)()) {
+    auto run = owner.lock();
+    if (!run || !authorized_request) {
+        send_error(http::status::bad_gateway);
+        return;
+    }
+    const auto& origin = authorized_request->origin;
+    ErrorCode address_error;
+    const auto address = asio::ip::make_address(origin.address, address_error);
+    if (address_error || !address.is_loopback() || origin.port == 0) {
         send_error(http::status::forbidden);
         return;
     }
+    selected_upstream_route = select_upstream_route(
+        run->upstream_config ? &*run->upstream_config : nullptr, origin,
+        authorized_request->logical_host);
+    const auto& route = *selected_upstream_route;
+    if (!route.client_identity_id.empty() &&
+        on_ready != &Session::handshake_inspected_origin) {
+        run->last_upstream_error.store(UpstreamError::identity_invalid,
+                                       std::memory_order_release);
+        send_error(http::status::bad_gateway);
+        return;
+    }
+    if (same_numeric_endpoint(origin, run->listener_endpoint) ||
+        (route.mode != UpstreamMode::direct &&
+         (same_numeric_endpoint(route.proxy, run->listener_endpoint) ||
+          same_numeric_endpoint(route.proxy, origin)))) {
+        run->last_upstream_error.store(UpstreamError::loop_detected,
+                                       std::memory_order_release);
+        send_error(static_cast<http::status>(508));
+        return;
+    }
     upstream = std::make_unique<tcp::socket>(socket.get_executor());
-    refresh_idle_timer();
-    auto self = shared_from_this();
-    upstream->async_connect(tcp::endpoint(address, authorized_request->origin.port),
-                            [self](const ErrorCode& connected) {
-                                if (self->closed)
-                                    return;
-                                if (connected) {
-                                    self->send_error(http::status::bad_gateway);
-                                    return;
-                                }
-                                self->write_origin_request();
-                            });
+    std::weak_ptr<Session> weak = shared_from_this();
+    try {
+        // The connector owns separate bounded connect and handshake timers.
+        // The ordinary transfer-idle deadline must not preempt either one.
+        timer.cancel();
+        upstream_operation = async_connect_upstream(
+            *upstream, run->upstream_config ? &*run->upstream_config : nullptr, route,
+            origin, run->credential_provider,
+            [weak, on_ready](UpstreamError result) {
+                const auto self = weak.lock();
+                if (!self || self->closed)
+                    return;
+                self->upstream_operation.reset();
+                if (result != UpstreamError::none) {
+                    if (const auto owned = self->owner.lock())
+                        owned->last_upstream_error.store(result, std::memory_order_release);
+                    self->send_error(result == UpstreamError::timeout
+                                         ? http::status::gateway_timeout
+                                         : http::status::bad_gateway);
+                    return;
+                }
+                self->refresh_idle_timer();
+                (self.get()->*on_ready)();
+            });
+    } catch (...) {
+        run->last_upstream_error.store(UpstreamError::connect_failed,
+                                       std::memory_order_release);
+        send_error(http::status::bad_gateway);
+    }
 }
 
 bool Session::inspection_ca_unchanged() {
@@ -1392,26 +1450,8 @@ void Session::prepare_inspection() {
 }
 
 void Session::connect_inspected_origin() {
-    ErrorCode error;
-    const auto address = asio::ip::make_address(authorized_request->origin.address, error);
-    if (error || !address.is_loopback()) {
-        send_error(http::status::forbidden);
-        return;
-    }
-    upstream = std::make_unique<tcp::socket>(socket.get_executor());
     origin_tls_ready = false;
-    refresh_idle_timer();
-    auto self = shared_from_this();
-    upstream->async_connect(tcp::endpoint(address, authorized_request->origin.port),
-                            [self](const ErrorCode& connected) {
-                                if (self->closed)
-                                    return;
-                                if (connected) {
-                                    self->send_error(http::status::bad_gateway);
-                                    return;
-                                }
-                                self->handshake_inspected_origin();
-                            });
+    connect_authorized_origin(&Session::handshake_inspected_origin);
 }
 
 void Session::record_origin_tls_failure() {
@@ -1450,6 +1490,28 @@ void Session::handshake_inspected_origin() {
                                  SSL_set_tlsext_host_name(native, inspection_host.c_str()) == 1;
         if (!name_ready)
             throw std::runtime_error("Could not set origin TLS identity");
+        if (selected_upstream_route && !selected_upstream_route->client_identity_id.empty()) {
+            std::optional<OriginClientIdentity> identity;
+            try {
+                if (run->credential_provider)
+                    identity = run->credential_provider->origin_client_identity(
+                        project_id, selected_upstream_route->client_identity_id);
+            } catch (...) {
+                // A credential-store failure never downgrades to anonymous TLS.
+            }
+            if (!identity) {
+                run->last_upstream_error.store(UpstreamError::identity_unavailable,
+                                               std::memory_order_release);
+                send_error(http::status::bad_gateway);
+                return;
+            }
+            if (!install_origin_client_identity(native, *identity)) {
+                run->last_upstream_error.store(UpstreamError::identity_invalid,
+                                               std::memory_order_release);
+                send_error(http::status::bad_gateway);
+                return;
+            }
+        }
     } catch (...) {
         record_origin_tls_failure();
         send_error(http::status::bad_gateway);
@@ -1691,25 +1753,7 @@ void Session::finish_inspected_request() {
 }
 
 void Session::connect_tunnel() {
-    ErrorCode error;
-    const auto address = asio::ip::make_address(authorized_request->origin.address, error);
-    if (error || !address.is_loopback()) {
-        send_error(http::status::forbidden);
-        return;
-    }
-    upstream = std::make_unique<tcp::socket>(socket.get_executor());
-    refresh_idle_timer();
-    auto self = shared_from_this();
-    upstream->async_connect(tcp::endpoint(address, authorized_request->origin.port),
-                            [self](const ErrorCode& connected) {
-                                if (self->closed)
-                                    return;
-                                if (connected) {
-                                    self->send_error(http::status::bad_gateway);
-                                    return;
-                                }
-                                self->send_tunnel_established();
-                            });
+    connect_authorized_origin(&Session::send_tunnel_established);
 }
 
 void Session::send_tunnel_established() {
@@ -2213,6 +2257,7 @@ void Session::response_sent(bool interim) {
     upstream->shutdown(tcp::socket::shutdown_both, ignored);
     upstream->close(ignored);
     upstream.reset();
+    selected_upstream_route.reset();
     origin_tls_ready = false;
     // Read-ahead from this origin must not be interpreted as the next
     // authorized request's response, which uses a fresh origin connection.
@@ -2267,6 +2312,11 @@ void Session::close() {
     if (closed)
         return;
     closed = true;
+    if (upstream_operation) {
+        upstream_operation->cancel();
+        upstream_operation.reset();
+    }
+    selected_upstream_route.reset();
     const bool was_paused = intercept_id.has_value();
     if (intercept_id) {
         if (auto run = owner.lock())
@@ -2363,6 +2413,8 @@ StartResult Listener::start(const ListenerConfig& config) {
                 impl_->run->response_capture_excluded.load(std::memory_order_acquire);
             current.opaque_passthrough =
                 impl_->run->opaque_passthrough.load(std::memory_order_acquire);
+            current.last_upstream_error =
+                impl_->run->last_upstream_error.load(std::memory_order_acquire);
             if (impl_->run->worker_failed.load(std::memory_order_acquire) ||
                 impl_->run->worker_finished.load(std::memory_order_acquire)) {
                 current.state = ListenerState::faulted;
@@ -2415,6 +2467,22 @@ StartResult Listener::start(const ListenerConfig& config) {
          !config.inspection_ca->valid_at(std::chrono::system_clock::now()) ||
          !config.inspection_origin_ca_pem.is_absolute()))
         return failed(StartError::invalid_access);
+    if (config.upstream) {
+        if (!access || config.upstream->project_id != config.project_id ||
+            config.upstream->generation != config.generation)
+            return failed(StartError::invalid_upstream);
+        try {
+            const auto validation = validate_upstream_config(
+                *config.upstream, config.credential_provider,
+                AllowedOrigin{config.bind_address, config.port});
+            if (validation == UpstreamConfigError::invalid)
+                return failed(StartError::invalid_upstream);
+            if (validation == UpstreamConfigError::loop_detected)
+                return failed(StartError::upstream_loop);
+        } catch (...) {
+            return failed(StartError::resource_failure);
+        }
+    }
 
     ErrorCode error;
     const auto address = asio::ip::make_address(config.bind_address, error);
@@ -2477,6 +2545,19 @@ StartResult Listener::start(const ListenerConfig& config) {
     const auto actual = run->acceptor.local_endpoint(error);
     if (error)
         return failed(StartError::bind_failed);
+    run->listener_endpoint = {actual.address().to_string(), actual.port()};
+    if (config.upstream) {
+        try {
+            const auto validation = validate_upstream_config(
+                *config.upstream, config.credential_provider, run->listener_endpoint);
+            if (validation == UpstreamConfigError::loop_detected)
+                return failed(StartError::upstream_loop);
+            if (validation != UpstreamConfigError::none)
+                return failed(StartError::invalid_upstream);
+        } catch (...) {
+            return failed(StartError::resource_failure);
+        }
+    }
     try {
         ListenerStatus started;
         started.state = ListenerState::running;
@@ -2553,6 +2634,8 @@ ListenerStatus Listener::status() const {
         result.active_inspections = impl_->run->active_inspections.load(std::memory_order_acquire);
         result.last_tls_diagnostic =
             impl_->run->last_tls_diagnostic.load(std::memory_order_acquire);
+        result.last_upstream_error =
+            impl_->run->last_upstream_error.load(std::memory_order_acquire);
         result.origin_tls_verification_failures =
             impl_->run->origin_tls_verification_failures.load(std::memory_order_acquire);
         result.origin_tls_handshake_failures =
@@ -2718,6 +2801,8 @@ StopOutcome Listener::stop(std::chrono::milliseconds grace) {
             run->client_tls_handshake_failures.load(std::memory_order_acquire);
         impl_->snapshot.last_tls_diagnostic =
             run->last_tls_diagnostic.load(std::memory_order_acquire);
+        impl_->snapshot.last_upstream_error =
+            run->last_upstream_error.load(std::memory_order_acquire);
         impl_->snapshot.capture_failures = run->capture_failures.load(std::memory_order_acquire);
         impl_->snapshot.capture_admission_failures =
             run->capture_admission_failures.load(std::memory_order_acquire);

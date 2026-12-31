@@ -246,7 +246,7 @@ The self-hosted Linux service has a separate deployment gate. The 24 tasks do no
 - [ ] [MAP-188] **M3** · Provide an Open browser workflow using a dedicated supported browser profile, plus external browser and client setup. Document per-browser trust differences and profile cleanup.
 - [ ] [MAP-189] **M3** · Integrate a maintained HTTP/2 library and ordinary ALPN negotiation. Preserve stream identity in history and make editing and cancellation work per stream.
 - [ ] [MAP-190] **M3** · Add ws and wss relay, live conversation history and message interception. Retain direction, connection, message order, original and transmitted content, and transport limitations.
-- [ ] [MAP-191] **M3** · Add per-project upstream routing, DNS overrides, timeouts, upstream authentication and client certificate selection using established libraries and platform credential storage.
+- [x] [MAP-191] **M3** · Add per-project upstream routing, DNS overrides, timeouts, upstream authentication and client certificate selection using established libraries and platform credential storage. [Upstream contract](docs/proxy-upstream.md)
 - [ ] [MAP-192] **M3** · Provide project-local match-and-replace rules for requests, responses and WebSocket messages with explicit scope, validation, preview and undoable configuration.
 - [ ] [MAP-193] **M3** · Connect Proxy history to a manual request editor with send, cancel, protocol selection and response comparison. Preserve the selected cookies and headers and make repeat submissions deliberate.
 - [ ] [MAP-194] **M3** · Integrate proxy controls with the settings registry. Show stopped, forwarding and intercepting states, define startup defaults and preserve an actionable recovery path for invalid settings.

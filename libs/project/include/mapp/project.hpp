@@ -41,6 +41,8 @@ class Project {
     explicit Project(const std::filesystem::path& file, Open mode = Open::initialize,
                      std::span<const std::string> active = {});
     ~Project();
+    // Read an existing project's identity without acquiring a writer or migrating it.
+    [[nodiscard]] static std::string read_existing_id(const std::filesystem::path& file);
     [[nodiscard]] const std::string& id() const noexcept;
     [[nodiscard]] std::optional<Revision> latest() const;
     // Accept only approved, frozen inputs. Cancellation rolls back and returns nullopt.
