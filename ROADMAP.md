@@ -342,7 +342,7 @@ Record the reference version, test data, platforms, expected result and observed
 - [x] [MAP-101] **M2** · Create two saved delivery snapshots with seven named cases, a versioned field selection and [independently reviewed expected answers](fixtures/delivery-v1/README.md).
 - [x] [MAP-102] **M2** · Exercise importer compatibility with optional page references, vendor fields and reordered JSON members in [saved files](docs/har-v1.md#exporter-layouts).
 - [x] [MAP-103] **M2** · Separate whole-file rejection from recoverable entry exclusions and offer a [corrected-file retry](docs/project.md#importing-a-corrected-file) as a new revision.
-- [ ] [MAP-104] **M2** · Keep the selected example ID separate from the source ordinal and record its originating field and import policy version.
+- [x] [MAP-104] **M2** · Keep the [selected example ID](docs/har-v1.md#approved-case-ids) separate from the source ordinal and record its originating field and import policy version.
 - [x] [MAP-105] **M2** · Preserve per-side field names, value occurrences, source positions and absence reasons for [permitted request and response data](docs/har-v1.md#selected-saved-fields).
 - [x] [MAP-106] **M2** · Record whether [approved content](docs/har-v1.md#body-representation) came from preserved bytes, exported text or a derived display transformation.
 - [x] [MAP-107] **M2** · Store original timing precision, offset and phase availability alongside a [normalized local timeline](docs/har-v1.md#approved-timing) for saved entries.

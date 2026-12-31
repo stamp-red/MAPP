@@ -52,10 +52,18 @@ struct DetailApproval {
     FieldChoices request{}, response{};
     BodyEvidence evidence{};
     bool timing = false;
+    bool case_id = false;
 };
 using DetailReview = std::map<std::size_t, DetailApproval>;
 
 [[nodiscard]] bool may_save_field_value(std::string_view name);
+
+// Correspondence evidence only. Revision and ordinal still identify the occurrence.
+struct CaseId {
+    std::string value, field, policy;
+    [[nodiscard]] bool valid() const noexcept;
+    bool operator==(const CaseId&) const = default;
+};
 
 enum class BodyState { unavailable, removed, unsupported, truncated, present };
 enum class MediaType { unavailable, unsupported, text_plain, application_json };
@@ -70,6 +78,7 @@ struct Record {
     std::vector<Field> request_fields{}, response_fields{};
     BodyEvidence evidence{};
     std::optional<Timing> timing{};
+    std::optional<CaseId> case_id{};
     [[nodiscard]] BodyRepresentation representation() const noexcept;
     [[nodiscard]] std::optional<std::string_view> original_bytes() const noexcept;
     bool operator==(const Record&) const = default;

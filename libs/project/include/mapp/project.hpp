@@ -36,7 +36,7 @@ struct LiveAdmission {
 class Project {
   public:
     enum class Open { initialize, existing };
-    static constexpr int schema_version = 6;
+    static constexpr int schema_version = 7;
     // Refuse an active ID before committing any migration, including copies of an open file.
     explicit Project(const std::filesystem::path& file, Open mode = Open::initialize,
                      std::span<const std::string> active = {});

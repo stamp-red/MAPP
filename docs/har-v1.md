@@ -36,6 +36,14 @@ Key the selection by one-based entry ordinal. For each request or response heade
 
 The importer always removes values for `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` and `X-API-Key`, regardless of case. It also removes values for non-token names. A malformed selected name or a non-string value selected for retention rejects the row.
 
+## Approved case IDs
+
+To retain a case ID, set `details[ordinal].case_id = true` in the C++ `DetailReview` for the reviewed input and approve the row as usual. The default importer and CLI omit IDs. Approval of the body, timing or headers alone does not select an ID.
+
+Only the direct `entry._mappCaseId` extension is eligible. A selected value must be a string of 1–128 ASCII letters, digits, dots, underscores or hyphens. Keep its exact spelling and case. A malformed selected value rejects the row. A missing member leaves the row without an ID. Never derive one from a URL, route, timestamp or ordinal.
+
+After reopening, `row.case_id` contains the value, source field and `review-details-v1` policy when present. Two records may have the same ID. Each keeps its own revision and one-based source ordinal. Run `ctest --preset core-debug -R '^saved_case_ids$' -V` to verify the pinned [delivery examples](../fixtures/delivery-v1/README.md), sorted views and omitted values on disk.
+
 ## Approved timing
 
 The default importer omits absolute times and individual phases. For a separately approved saved entry, set `details[ordinal].timing = true` alongside ordinary row approval. This selects only `startedDateTime` and the seven standard phases. Each may be absent.
@@ -68,6 +76,7 @@ Phase values are in milliseconds. An omitted phase or `-1` means unknown. Zero r
 | `entry.request.queryString`, `entry.request.postData` | Omit | Drop names, values, text, file names, formats and parameter metadata. |
 | `entry.request.headersSize`, `entry.request.bodySize`, `entry.response.headersSize`, `entry.response.bodySize` | Omit | No request or response byte totals. |
 | `entry.comment` and every nested `comment` | Omit | Free text may identify the source. |
+| `entry._mappCaseId` | Conditional | Omit unless the exact entry has [case ID approval](#approved-case-ids). |
 | `entry._note` and all unrecognized extensions | Unsupported | Drop the entire subtree. Never treat vendor fields as approval. |
 
 ## Body decisions in order

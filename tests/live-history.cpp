@@ -543,22 +543,24 @@ void migrate_v5_without_losing_saved_history() {
     sqlite3* db = nullptr;
     check(sqlite3_open(temporary.file.string().c_str(), &db) == SQLITE_OK,
           "open migration fixture");
-    const auto rc = sqlite3_exec(db, "DROP TABLE live_revision_entry;"
-                                    "DROP TABLE live_revision;"
-                                    "DROP TABLE live_journal;"
-                                    "DROP TABLE live_meta;"
-                                    "PRAGMA user_version=5;", nullptr, nullptr, nullptr);
+    const auto rc = sqlite3_exec(db,
+                                 "DROP TABLE live_revision_entry;"
+                                 "DROP TABLE live_revision;"
+                                 "DROP TABLE live_journal;"
+                                 "DROP TABLE live_meta;"
+                                 "DROP TABLE saved_case_id;"
+                                 "PRAGMA user_version=5;",
+                                 nullptr, nullptr, nullptr);
     check(sqlite3_close(db) == SQLITE_OK && rc == SQLITE_OK,
           "restore a valid v5 fixture");
     Project upgraded(temporary.file, Project::Open::existing);
     const auto saved = upgraded.load(old).rows.front();
-    check(upgraded.latest() == old && saved.text == "old" &&
-          saved.request_fields.size() == 2 &&
-          saved.request_fields[0].value == "first" &&
-          saved.request_fields[1].value == "second" &&
-          saved.original_bytes() == std::optional<std::string_view>{"old"} &&
-          saved.timing == expected_timing &&
-          upgraded.live_journal().rows.empty() && !upgraded.latest_live(),
+    check(upgraded.latest() == old && saved.text == "old" && saved.request_fields.size() == 2 &&
+              saved.request_fields[0].value == "first" &&
+              saved.request_fields[1].value == "second" &&
+              saved.original_bytes() == std::optional<std::string_view>{"old"} &&
+              saved.timing == expected_timing && !saved.case_id &&
+              upgraded.live_journal().rows.empty() && !upgraded.latest_live(),
           "v5 project gains live tables without altering saved fields, body or timing");
 }
 } // namespace

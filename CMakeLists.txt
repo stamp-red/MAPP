@@ -174,6 +174,13 @@ if(BUILD_TESTING)
     find_package(Python3 3.9 COMPONENTS Interpreter REQUIRED)
     add_test(NAME delivery_contract COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/delivery-contract.py")
+    set_tests_properties(delivery_contract PROPERTIES FIXTURES_SETUP delivery_inputs)
+
+    add_executable(test_saved_case_ids tests/saved-case-ids.cpp)
+    target_link_libraries(test_saved_case_ids PRIVATE mapp_history)
+    add_test(NAME saved_case_ids COMMAND test_saved_case_ids
+        "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/delivery-v1")
+    set_tests_properties(saved_case_ids PROPERTIES FIXTURES_REQUIRED delivery_inputs)
 
     add_executable(proxy_e2e_host tests/proxy-e2e-host.cpp)
     target_link_libraries(proxy_e2e_host PRIVATE mapp_proxy)
