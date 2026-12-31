@@ -1,3 +1,4 @@
+#include "project_tabs.hpp"
 #include "workspace.hpp"
 #include <QCheckBox>
 #include <QDialog>
@@ -259,18 +260,32 @@ void Workspace::notebook() {
     }
     panel->addWidget(result, 1);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+    auto* open = buttons->addButton("&Open in comparison tab", QDialogButtonBox::ActionRole);
+    open->setObjectName("openSnapshotTab");
+    open->setEnabled(false);
+    const auto entries = std::make_shared<const std::vector<ComparisonNote>>(std::move(notes));
+    connect(open, &QPushButton::clicked, dialog, [=, this] {
+        const auto row = list->currentRow();
+        if (row < 0 || !dialog->isVisible())
+            return;
+        const auto& note = entries->at(size_t(row));
+        dialog->accept();
+        if (projectId() == note.source.project)
+            projectTabs->add(&note);
+    });
     layout->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
     connect(list, &QListWidget::currentRowChanged, dialog,
-            [=, this, entries = std::move(notes)](int row) {
+            [=, this](int row) {
                 details->clear();
+                open->setEnabled(false);
                 result->clear();
                 result->hide();
                 if (row < 0) {
                     title->setText("No matches. Clear the filter or show all snapshots.");
                     return;
                 }
-                const auto& note = entries.at(size_t(row));
+                const auto& note = entries->at(size_t(row));
                 if (!project || project->id() != note.source.project) {
                     dialog->reject();
                     return;
@@ -307,6 +322,7 @@ void Workspace::notebook() {
                     if (a != source.rows.end() && b != source.rows.end() &&
                         result->preview(*a, *b, note.selection)) {
                         result->show();
+                        open->setEnabled(true);
                         return;
                     }
                 } catch (const mapp::ProjectError&) {

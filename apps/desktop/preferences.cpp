@@ -133,6 +133,11 @@ Preferences::Preferences(QString filename) : path(std::move(filename)) {
         }
     }
 }
+QString Preferences::workspacePath(const std::string& project) const {
+    if (path.isEmpty() || !projectId(project))
+        return {};
+    return path + ".workspaces/" + QString::fromStdString(project) + ".json";
+}
 bool Preferences::isStoragePath(const QString& candidate) const {
     const auto normalized = resolvedPath(candidate);
     const auto store = resolvedPath(path);

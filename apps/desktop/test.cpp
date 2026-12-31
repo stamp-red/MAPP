@@ -173,7 +173,8 @@ void DesktopTest::savedTimeline() {
         mapp::Project file(QFile(path).filesystemFileName());
         QVERIFY(file.save(std::get<Snapshot>(data)));
     }
-    Workspace w;
+    Preferences prefs(root.filePath("preferences.json"));
+    Workspace w(prefs);
     QVERIFY(w.openProject(path));
     w.show();
     w.activateWindow();
@@ -1157,7 +1158,8 @@ void DesktopTest::savedFields() {
         revision = std::get<mapp::ImportedRevision>(report).revision;
     }
     applyTheme();
-    Workspace w;
+    Preferences prefs(dir.filePath("preferences.json"));
+    Workspace w(prefs);
     w.show();
     w.activateWindow();
     QVERIFY(QTest::qWaitForWindowActive(&w));
@@ -1575,7 +1577,8 @@ void DesktopTest::hexNavigation() {
         QVERIFY(std::holds_alternative<mapp::ImportedRevision>(result));
     }
     applyTheme();
-    Workspace w;
+    Preferences prefs(dir.filePath("preferences.json"));
+    Workspace w(prefs);
     w.show();
     w.activateWindow();
     QVERIFY(QTest::qWaitForWindowActive(&w));

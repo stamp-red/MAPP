@@ -3,6 +3,7 @@
 #include "mapp/accounting.hpp"
 #include "mapp/import_revision.hpp"
 #include "preference_transfer_dialog.hpp"
+#include "project_tabs.hpp"
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
@@ -74,7 +75,14 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     setWindowTitle("MAPP   /   Comparison workspace");
     resize(1080, 660);
     auto* center = new QWidget;
-    setCentralWidget(center);
+    // A monitor change can leave less room than the combined pane minimums.
+    // Let the content scroll without forcing the window beyond the work area.
+    auto* viewport = new QScrollArea;
+    viewport->setWidgetResizable(true);
+    viewport->setFrameShape(QFrame::NoFrame);
+    viewport->setFocusPolicy(Qt::NoFocus);
+    viewport->setWidget(center);
+    setCentralWidget(viewport);
     auto* stack = new QVBoxLayout(center);
     stack->setContentsMargins(16, 10, 16, 8);
     stack->setSpacing(12);
@@ -141,6 +149,8 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     auto* panel = new QVBoxLayout(right);
     panel->setContentsMargins(12, 0, 0, 0);
     slotInfo = label("A   Unassigned     /     B   Unassigned", "slots");
+    projectTabs = new ProjectTabs(*this);
+    panel->addWidget(projectTabs);
     panel->addWidget(slotInfo);
     diff = new Comparison;
     connect(diff, &Comparison::reviewTextRequested, this, &Workspace::reviewUnavailableText);
@@ -195,6 +205,10 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     add(projects, "Close project", "Ctrl+W", [this] { closeProject(); });
     add(projects, "Save comparison snapshot…", "Ctrl+Alt+N", [this] { saveNote(); });
     add(projects, "Open notebook", "Ctrl+Shift+B", [this] { notebook(); });
+    add(projects, "New comparison tab", "Ctrl+Alt+T", [this] { projectTabs->add(); });
+    add(projects, "Next comparison tab", "Ctrl+Tab", [this] { projectTabs->next(); });
+    add(projects, "Close comparison tab", "Ctrl+Alt+W", [this] { projectTabs->closeCurrent(); });
+    add(projects, "Reset project workspace", "Ctrl+Shift+0", [this] { projectTabs->reset(); });
     add(view, "Preferences", "Ctrl+,", [this] { settingsDialog(); });
     add(view, "Export selected preferences…", "", [this] {
         const auto id = projectId();
@@ -317,6 +331,8 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
 }
 Workspace::~Workspace() {
     cancelLarge();
+    if (project)
+        projectTabs->save();
 }
 void Workspace::resizeEvent(QResizeEvent* event) {
     QMainWindow::resizeEvent(event);
@@ -400,6 +416,8 @@ void Workspace::openLarge(QString path) {
     }
 }
 void Workspace::showSource(Snapshot data, mapp::Revision revision, QString name) {
+    if (!project || revision.project != project->id())
+        projectTabs->suspend();
     emit sourceChanging();
     cancelLarge();
     draft = false;
@@ -551,6 +569,7 @@ void Workspace::assign(bool a) {
     diff->clear(!slotA   ? "Select a history row and press Alt+A to assign A."
                 : !slotB ? "Select a history row and press Alt+B to assign B."
                          : "Press Ctrl+Enter to compare the assigned texts.");
+    projectTabs->remember();
     refresh();
 }
 void Workspace::compare() {
@@ -575,6 +594,7 @@ void Workspace::swapSides() {
     refreshPins();
     if (!diff->swapSides())
         compare();
+    projectTabs->remember();
 }
 
 void Workspace::restoreFocusOnClose(QDialog* dialog) {

@@ -8,12 +8,16 @@
 #include <QFile>
 #include <QFutureWatcher>
 #include <QInputDialog>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScreen>
+#include <QSplitter>
 #include <QStatusBar>
 #include <QTabBar>
 #include <QTabWidget>
@@ -21,6 +25,7 @@
 #include <QThreadPool>
 #include <QtTest>
 #include <atomic>
+#include <cmath>
 #include <latch>
 #include <mutex>
 #include <stop_token>
@@ -101,7 +106,7 @@ void commit(Workspace& w, QMessageBox::StandardButton answer) {
     QTest::keyClick(history(w), Qt::Key_S, Qt::ControlModifier | Qt::AltModifier);
     QVERIFY(prompted);
 }
-void verifyRecovered(Workspace& a, Workspace& b) {
+void verifyRecovered(Workspace& a, Workspace& b, bool restored = false) {
     QCOMPARE(model(a).revision().number, 2);
     QCOMPARE(model(b).revision().number, 1);
     QVERIFY(model(a).revision().project != model(b).revision().project);
@@ -113,8 +118,12 @@ void verifyRecovered(Workspace& a, Workspace& b) {
     QCOMPARE(model(b).at(0)->ordinal, 1u);
     QVERIFY(model(a).lookup(*model(a).at(0))->text == bytes(Id::approved_a).toStdString());
     QVERIFY(model(b).lookup(*model(b).at(0))->text == bytes(Id::approved_b).toStdString());
-    QCOMPARE(previewId(a), "approved-a");
-    QCOMPARE(previewId(b), "approved-b");
+    QCOMPARE(previewId(a), restored ? "ice" : "approved-a");
+    QCOMPARE(previewId(b), restored ? "snow" : "approved-b");
+    if (restored) {
+        QVERIFY(state(a).contains("A   #3"));
+        QVERIFY(state(b).contains("B   #1"));
+    }
     QVERIFY(state(a).contains("Unassigned"));
     QVERIFY(state(b).contains("Unassigned"));
 }
@@ -124,6 +133,8 @@ class ProjectTest : public QObject {
     Q_OBJECT
   private slots:
     void recovery();
+    void comparisonTabs();
+    void workspaceReset();
     void errors();
     void migration();
     void notebook();
@@ -726,18 +737,195 @@ void ProjectTest::staleLargeImportDoesNotCrossProjects() {
     QVERIFY(!expectedState.contains("stale"));
 }
 
+void ProjectTest::comparisonTabs() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto childRoot = qEnvironmentVariable("MAPP_TABS_REOPEN");
+    const auto root = childRoot.isEmpty() ? dir.path() : childRoot;
+    const auto path = root + "/project.db", old = root + "/without-note.db";
+    Preferences prefs(root + "/preferences.json");
+    Workspace w(prefs);
+    auto* tabs = w.findChild<QTabBar*>("comparisonTabs");
+    auto* table = w.findChild<QTableView*>("comparison");
+    auto* profiles = w.findChild<QTabBar*>("profiles");
+    auto* panes = w.findChild<QSplitter*>();
+    auto* filter = w.findChild<QLineEdit*>("filter");
+    QVERIFY(tabs && table && profiles && panes && filter);
+    auto checkSnapshot = [&] {
+        QCOMPARE(tabs->count(), 2);
+        QCOMPARE(tabs->currentIndex(), 1);
+        QVERIFY(tabs->tabText(1).contains("Snapshot #1"));
+        QCOMPARE(history(w)->currentIndex().row(), 1);
+        QCOMPARE(table->currentIndex().row(), 1);
+        QCOMPARE(table->model()->index(1, 0).data().toInt(), 2);
+        QCOMPARE(table->model()->index(1, 3).data().toInt(), 1);
+        QCOMPARE(w.findChild<QComboBox*>("pairing")->currentIndex(), 1);
+        QVERIFY(profiles->isEnabled());
+        QVERIFY(filter->text().isEmpty());
+    };
+    if (!childRoot.isEmpty()) {
+        QVERIFY(w.openProject(path));
+        focus(w);
+        checkSnapshot();
+        QCoreApplication::processEvents();
+        const auto screen = QGuiApplication::primaryScreen()->availableGeometry();
+        QVERIFY(screen.contains(w.frameGeometry()));
+        const auto sizes = panes->sizes();
+        const double ratio = sizes[0] / double(sizes[0] + sizes[1]);
+        QVERIFY(std::abs(ratio - qEnvironmentVariable("MAPP_TABS_RATIO").toDouble()) < 0.02);
+        QTest::keyClick(&w, Qt::Key_Tab, Qt::ControlModifier);
+        QCOMPARE(tabs->currentIndex(), 0);
+        QCOMPARE(history(w)->currentIndex().row(), 1);
+        QCOMPARE(profiles->currentIndex(), 1);
+        QVERIFY(state(w).contains("A   #3"));
+        QVERIFY(state(w).contains("B   #1"));
+        tabs->setCurrentIndex(1);
+        checkSnapshot();
+        return;
+    }
+    {
+        mapp::Project file(QFile(path).filesystemFileName());
+        auto source = texts("repeat\nrepeat\nprivate-text\n", "repeat\nprivate-text\n");
+        source.rows.back().ordinal = 3;
+        source.skipped = {{2, mapp::har::Reason::excluded}};
+        QVERIFY(file.save(source));
+    }
+    QVERIFY(QFile::copy(path, old));
+    {
+        mapp::Project file(QFile(path).filesystemFileName(), mapp::Project::Open::existing);
+        mapp::ComparisonNote note;
+        note.source = *file.latest();
+        note.a = 1;
+        note.b = 3;
+        note.selection = {mapp::SavedProfile::lines_v1, true, false, 2, 1};
+        note.name = "private-name";
+        note.author = "private-author";
+        QCOMPARE(file.save_note(note), 1);
+    }
+    focus(w);
+    QVERIFY(w.openProject(path));
+    const auto store = prefs.workspacePath(model(w).revision().project);
+    const auto area = QGuiApplication::primaryScreen()->availableGeometry();
+    w.resize(QSize(1100, 700).boundedTo(area.size() - QSize(70, 70)));
+    QTest::keyClick(&w, Qt::Key_B, Qt::AltModifier);
+    QTest::keyClick(history(w), Qt::Key_Down);
+    QTest::keyClick(&w, Qt::Key_A, Qt::AltModifier);
+    QTest::keyClick(&w, Qt::Key_Return, Qt::ControlModifier);
+    profiles->setCurrentIndex(1);
+    QTest::keyClick(&w, Qt::Key_B, Qt::ControlModifier | Qt::ShiftModifier);
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    auto* open = QApplication::activeModalWidget()->findChild<QPushButton*>("openSnapshotTab");
+    QVERIFY(open && open->isEnabled());
+    open->click();
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    history(w)->setCurrentIndex(model(w).index(1, 0));
+    checkSnapshot();
+    panes->setSizes({450, 550});
+    QCoreApplication::processEvents();
+    const auto sizes = panes->sizes();
+    const auto ratio = sizes[0] / double(sizes[0] + sizes[1]);
+    filter->setText("private-filter");
+    w.close();
+    const auto bytes = contents(store);
+    QVERIFY(!bytes.isEmpty());
+    QVERIFY(!bytes.contains("private-"));
+    QVERIFY(!bytes.contains(path.toUtf8()));
+    auto layout = QJsonDocument::fromJson(bytes).object();
+    layout["x"] = 900000;
+    layout["y"] = -400000;
+    writeFile(store, QJsonDocument(layout).toJson());
+    QProcess child;
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert("MAPP_TABS_REOPEN", root);
+    env.insert("MAPP_TABS_RATIO", QString::number(ratio));
+    child.setProcessEnvironment(env);
+    child.start(QCoreApplication::applicationFilePath(), {"comparisonTabs"});
+    QVERIFY(child.waitForFinished());
+    QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+    QVERIFY2(child.exitCode() == 0, child.readAllStandardOutput().constData());
+
+    focus(w);
+    QVERIFY(w.openProject(old));
+    QCOMPARE(tabs->count(), 2);
+    QVERIFY(tabs->tabText(1).contains("Unavailable"));
+    QCOMPARE(table->model()->rowCount(), 0);
+    QCOMPARE(model(w).rowCount(), 0);
+    QVERIFY(w.statusBar()->currentMessage().contains("unavailable"));
+    tabs->setCurrentIndex(0);
+    QCOMPARE(profiles->currentIndex(), 1);
+    QCOMPARE(history(w)->currentIndex().row(), 1);
+    tabs->setCurrentIndex(1);
+    w.closeProject();
+    QVERIFY(w.openProject(path));
+    checkSnapshot();
+}
+
+void ProjectTest::workspaceReset() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    Preferences prefs(root.filePath("preferences.json"));
+    const auto path = root.filePath("project.db");
+    {
+        mapp::Project file(QFile(path).filesystemFileName());
+        QVERIFY(file.save(texts("first", "second")));
+    }
+    Workspace w(prefs);
+    focus(w);
+    QVERIFY(w.openProject(path));
+    const auto store = prefs.workspacePath(model(w).revision().project);
+    auto* tabs = w.findChild<QTabBar*>("comparisonTabs");
+    const auto ctrlAlt = Qt::ControlModifier | Qt::AltModifier;
+    const auto reset = [&] {
+        QTest::keyClick(&w, Qt::Key_0, Qt::ControlModifier | Qt::ShiftModifier);
+    };
+    QTest::keyClick(&w, Qt::Key_T, ctrlAlt);
+    QCOMPARE(tabs->count(), 2);
+    QTest::keyClick(&w, Qt::Key_W, ctrlAlt);
+    QCOMPARE(tabs->count(), 1);
+    QTest::keyClick(&w, Qt::Key_T, ctrlAlt);
+    QTest::keyClick(history(w), Qt::Key_Down);
+    QTest::keyClick(&w, Qt::Key_A, Qt::AltModifier);
+    QTest::keyClick(&w, Qt::Key_D, Qt::ControlModifier);
+    QVERIFY(tabs->isHidden());
+    QVERIFY(w.createProject(root.filePath("other.db")));
+    QCOMPARE(tabs->count(), 1);
+    QVERIFY(w.openProject(path));
+    QCOMPARE(tabs->count(), 2);
+    QCOMPARE(history(w)->currentIndex().row(), 1);
+    QVERIFY(state(w).contains("A   #2"));
+    reset();
+    QCOMPARE(tabs->count(), 1);
+    QCOMPARE(history(w)->currentIndex().row(), 0);
+    QVERIFY(state(w).contains("A   Unassigned"));
+    w.closeProject();
+    QVERIFY(w.openProject(path));
+    QCOMPARE(tabs->count(), 1);
+    w.closeProject();
+    const auto future = QByteArray(R"({"version":999})");
+    writeFile(store, future);
+    QVERIFY(w.openProject(path));
+    QCOMPARE(tabs->count(), 1);
+    w.closeProject();
+    QCOMPARE(contents(store), future);
+    QVERIFY(w.openProject(path));
+    reset();
+    QVERIFY(contents(store) != future);
+    QCOMPARE(model(w).snapshot().rows.back().text, "second");
+}
+
 void ProjectTest::recovery() {
-    Workspace a, b;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
     auto root = qEnvironmentVariable("MAPP_TEST_REOPEN");
+    Preferences prefs((root.isEmpty() ? dir.path() : root) + "/preferences.json");
+    Workspace a(prefs), b(prefs);
     if (!root.isEmpty()) {
         QVERIFY(b.openProject(root + "/b"));
         QVERIFY(a.openProject(root + "/a"));
-        verifyRecovered(a, b);
+        verifyRecovered(a, b, true);
         qInfo().noquote() << "Restart" << state(a) << state(b);
         return;
     }
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
     const auto pathA = dir.filePath("a"), pathB = dir.filePath("b");
     const auto text = dir.filePath(QString::fromLatin1(bytes(Id::source_a)));
     const auto after = dir.filePath("second");
@@ -804,7 +992,7 @@ void ProjectTest::recovery() {
     QCOMPARE(state(a), recovered);
     QCOMPARE(model(b).rowCount(), 0);
     QVERIFY(b.openProject(pathB));
-    verifyRecovered(a, b);
+    verifyRecovered(a, b, true);
     QCOMPARE(state(a), recovered);
     qInfo().noquote() << "Recovered B" << state(a) << state(b);
     a.closeProject();
@@ -832,7 +1020,8 @@ void ProjectTest::recovery() {
 void ProjectTest::errors() {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
-    Workspace a, b;
+    Preferences prefs(dir.filePath("preferences.json"));
+    Workspace a(prefs), b(prefs);
     auto path = dir.filePath("project");
     auto copy = dir.filePath("copy");
     auto missing = dir.filePath("private-name");
@@ -882,7 +1071,8 @@ void ProjectTest::migration() {
     QVERIFY(dir.isValid());
     const auto path = dir.filePath("legacy");
     const auto copy = dir.filePath("copy");
-    Workspace a, b;
+    Preferences prefs(dir.filePath("preferences.json"));
+    Workspace a(prefs), b(prefs);
     auto change = [&](const char* sql) {
         sqlite3* db = nullptr;
         QCOMPARE(sqlite3_open(path.toUtf8().constData(), &db), SQLITE_OK);

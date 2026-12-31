@@ -13,6 +13,7 @@ class QPlainTextEdit;
 class QPushButton;
 namespace desktop {
 class HistoryPane;
+class ProjectTabs;
 using LargeLoader = std::function<std::optional<Snapshot>(const QString&, std::stop_token)>;
 class Workspace final : public QMainWindow {
     Q_OBJECT
@@ -68,6 +69,8 @@ class Workspace final : public QMainWindow {
     QTableView* history;
     HistoryPane* historyPane;
     QSplitter* split;
+    friend class ProjectTabs;
+    ProjectTabs* projectTabs;
     QLabel *title, *slotInfo, *details;
     QPlainTextEdit* preview;
     QLineEdit* filter;
