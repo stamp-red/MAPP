@@ -227,6 +227,18 @@ bool migrate(sqlite3* db, Project::Open mode) {
             PRAGMA user_version=7;
         )sql");
     }
+    if (version < 8) {
+        execute(db, R"sql(
+            CREATE TABLE event_revision(id INTEGER PRIMARY KEY, policy TEXT NOT NULL);
+            CREATE TABLE event_record(
+                rev INTEGER NOT NULL REFERENCES event_revision, ordinal INTEGER NOT NULL,
+                reason INTEGER NOT NULL, protocol INTEGER, stream TEXT, direction INTEGER,
+                observed TEXT, ended TEXT, body INTEGER, content TEXT,
+                PRIMARY KEY(rev,ordinal)
+            );
+            PRAGMA user_version=8;
+        )sql");
+    }
     return version > 0 && version < Project::schema_version;
 }
 
@@ -321,6 +333,10 @@ void load_timings(sqlite3* db, std::int64_t revision, har::Snapshot& snapshot) {
 
 constexpr auto case_select =
     "SELECT ordinal,value,field FROM saved_case_id WHERE rev=? ORDER BY ordinal";
+
+constexpr auto event_select =
+    "SELECT ordinal,reason,protocol,stream,direction,observed,ended,body,content "
+    "FROM event_record WHERE rev=? ORDER BY ordinal";
 
 void load_case_ids(sqlite3* db, std::int64_t revision, har::Snapshot& snapshot) {
     Statement query(db, case_select);
@@ -443,6 +459,8 @@ Project::Project(const std::filesystem::path& file, Open mode, std::span<const s
         Statement revisions(db, "SELECT id,policy,evicted FROM revision LIMIT 0");
         Statement times(db, timing_select);
         Statement cases(db, case_select);
+        Statement event_revisions(db, "SELECT id,policy FROM event_revision LIMIT 0");
+        Statement events(db, event_select);
         Statement fields(
             db, "SELECT rev,ordinal,side,position,name,state,value FROM saved_field LIMIT 0");
         Statement live_metadata(db, "SELECT id,evicted,generation FROM live_meta");
@@ -483,6 +501,99 @@ std::string Project::read_existing_id(const std::filesystem::path& file) {
 
 const std::string& Project::id() const noexcept {
     return storage->id;
+}
+
+std::variant<har::ArchiveError, EventRevision> Project::import_events(std::istream& source,
+                                                                      const events::Review& review,
+                                                                      har::Limits limits,
+                                                                      std::stop_token stop) {
+    auto parsed = events::import_transcript(source, review, limits, stop);
+    if (const auto* error = std::get_if<har::ArchiveError>(&parsed))
+        return *error;
+
+    auto db = storage->db;
+    Transaction tx(db);
+    execute(db, "INSERT INTO event_revision(policy) VALUES('review-events-v1')");
+    EventRevision key{id(), sqlite3_last_insert_rowid(db)};
+    Statement insert(db, "INSERT INTO event_record(rev,ordinal,reason,protocol,stream,direction,"
+                         "observed,ended,body,content) VALUES(?,?,?,?,?,?,?,?,?,?)");
+    for (const auto& record : std::get<events::Transcript>(parsed).records) {
+        if (stop.stop_requested())
+            return har::ArchiveError::cancelled;
+        insert.number(1, key.number);
+        if (const auto* skip = std::get_if<har::Rejection>(&record)) {
+            insert.number(2, static_cast<std::int64_t>(skip->ordinal));
+            insert.number(3, static_cast<int>(skip->reason));
+        } else {
+            const auto& event = std::get<events::Event>(record);
+            insert.number(2, static_cast<std::int64_t>(event.ordinal));
+            insert.number(3, -1);
+            insert.number(4, static_cast<int>(event.stream.protocol));
+            insert.text(5, event.stream.label);
+            insert.number(6, static_cast<int>(event.direction));
+            if (event.at)
+                insert.text(7, event.at->source);
+            if (event.end)
+                insert.text(8, event.end->source);
+            insert.number(9, static_cast<int>(event.data));
+            if (event.data == har::BodyState::present)
+                insert.text(10, event.text);
+        }
+        insert.write();
+    }
+    if (stop.stop_requested())
+        return har::ArchiveError::cancelled;
+    tx.commit();
+    return key;
+}
+
+std::optional<EventRevision> Project::latest_events() const {
+    Statement query(storage->db, "SELECT id FROM event_revision ORDER BY id DESC LIMIT 1");
+    if (!query.next())
+        return {};
+    return EventRevision{id(), query.integer(0)};
+}
+
+events::Transcript Project::load_events(const EventRevision& revision) const {
+    require(revision.project == id());
+    auto db = storage->db;
+    Statement policy(db, "SELECT policy FROM event_revision WHERE id=?");
+    policy.number(1, revision.number);
+    require(policy.next() && policy.string(0) == "review-events-v1");
+
+    events::Transcript result;
+    Statement rows(db, event_select);
+    rows.number(1, revision.number);
+    auto time = [&](int column) -> std::optional<har::StartTime> {
+        if (rows.is_null(column))
+            return {};
+        auto parsed = har::parse_start_time(rows.string(column));
+        require(parsed.has_value());
+        return parsed;
+    };
+    while (rows.next()) {
+        const auto ordinal = result.records.size() + 1;
+        require(std::cmp_equal(rows.integer(0), ordinal));
+        if (rows.integer(1) != -1) {
+            for (int col = 2; col <= 8; ++col)
+                require(rows.is_null(col));
+            result.records.emplace_back(
+                har::Rejection{ordinal, tag(rows.integer(1), har::Reason::excluded)});
+            continue;
+        }
+        events::Stream stream{tag(rows.integer(2), events::Protocol::sse), rows.string(3)};
+        const auto direction = tag(rows.integer(4), events::Direction::received);
+        const auto state = tag(rows.integer(7), har::BodyState::present);
+        require(har::valid_label(stream.label) && (stream.protocol != events::Protocol::sse ||
+                                                   direction == events::Direction::received));
+        require(rows.is_null(8) == (state != har::BodyState::present));
+        events::Event event{ordinal, std::move(stream), direction, time(5), time(6), state, {}};
+        require(!event.at || !event.end || event.at->utc <= event.end->utc);
+        if (state == har::BodyState::present)
+            event.text = rows.string(8);
+        result.records.emplace_back(std::move(event));
+    }
+    return result;
 }
 
 std::optional<Revision> Project::latest() const {

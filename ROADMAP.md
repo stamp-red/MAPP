@@ -349,7 +349,7 @@ Record the reference version, test data, platforms, expected result and observed
 - [x] [MAP-108] **M2** · Implement a [versioned comparison](docs/http-fields-v1.md) for selected saved fields with explicit name matching, value ordering and missing-value rules.
 - [x] [MAP-109] **M2** · Compare [approved byte sequences](docs/preserved-bytes-v1.md) by offset and expose changed spans, length differences and unavailable ranges without inferring original wire data.
 - [x] [MAP-110] **M2** · Build a [deterministic one-to-one pairing table](docs/project.md#pairing-saved-cases) for named cases with separate missing, duplicate and unexpected groups.
-- [ ] [MAP-167] **M2** · Define an offline transcript format for saved WebSocket and server-sent event observations from the sample application. Apply the same approved field policy as the archive importer.
+- [x] [MAP-167] **M2** · Define an [offline transcript format](docs/events-v1.md) for saved WebSocket and server-sent event observations from the sample application. Apply the same approved field policy as the archive importer.
 
 ### Inspection and comparison
 

@@ -57,6 +57,7 @@ struct DetailApproval {
 using DetailReview = std::map<std::size_t, DetailApproval>;
 
 [[nodiscard]] bool may_save_field_value(std::string_view name);
+[[nodiscard]] bool valid_label(std::string_view value) noexcept;
 
 // Correspondence evidence only. Revision and ordinal still identify the occurrence.
 struct CaseId {

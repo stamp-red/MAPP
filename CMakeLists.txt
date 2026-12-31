@@ -31,7 +31,8 @@ target_link_libraries(mapp_compare PUBLIC mapp_model)
 target_include_directories(mapp_compare PUBLIC libs/compare/include)
 target_compile_features(mapp_compare PUBLIC cxx_std_20)
 
-add_library(mapp_import STATIC libs/import/src/har.cpp libs/import/src/timing.cpp)
+add_library(mapp_import STATIC libs/import/src/har.cpp libs/import/src/timing.cpp
+    libs/import/src/events.cpp)
 target_include_directories(mapp_import PUBLIC libs/import/include)
 target_link_libraries(mapp_import PUBLIC mapp_model)
 
@@ -173,6 +174,15 @@ if(BUILD_TESTING)
     add_test(NAME proxy_listener COMMAND test_proxy_listener)
 
     find_package(Python3 3.9 COMPONENTS Interpreter REQUIRED)
+    add_test(NAME event_fixture COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/events-v1/checkout.py" --check)
+    set_tests_properties(event_fixture PROPERTIES FIXTURES_SETUP event_input)
+    add_executable(test_events tests/events.cpp)
+    target_link_libraries(test_events PRIVATE mapp_project)
+    add_test(NAME saved_events COMMAND test_events
+        "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/events-v1/checkout.jsonl")
+    set_tests_properties(saved_events PROPERTIES FIXTURES_REQUIRED event_input)
+
     add_test(NAME delivery_contract COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/delivery-contract.py")
     set_tests_properties(delivery_contract PROPERTIES FIXTURES_SETUP delivery_inputs)

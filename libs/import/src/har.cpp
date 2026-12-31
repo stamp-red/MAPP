@@ -1,4 +1,5 @@
 #include "mapp/har.hpp"
+#include "body_policy.hpp"
 #include "json.hpp"
 
 #include <algorithm>
@@ -229,30 +230,21 @@ void admit(Snapshot& snapshot, Entry& entry, std::size_t ordinal, const Review& 
                entry.media ? media_type(*entry.media) : MediaType::unavailable,
                BodyState::unavailable,
                {}};
-    if (approved->body == Permission::redacted) {
-        row.body = BodyState::removed;
-    } else if (entry.text) {
-        if (approved->body == Permission::omit) {
-            row.body = BodyState::removed;
-        } else if (entry.encoded || row.media_type == MediaType::unavailable ||
-                   row.media_type == MediaType::unsupported) {
-            row.body = BodyState::unsupported;
-        } else if (approved->body == Permission::truncated) {
-            row.body = BodyState::truncated;
-        } else if (approved->body == Permission::approve) {
-            if (const auto* bytes = std::get_if<PreservedBytes>(&evidence)) {
-                if (bytes->octets.size() > remaining.entry_bytes) {
-                    snapshot.skipped.push_back({ordinal, Reason::oversize});
-                    return;
-                }
-                if (bytes->octets.size() > remaining.archive_bytes)
-                    throw ArchiveError::limit;
-                remaining.archive_bytes -= bytes->octets.size();
+    const bool supported = !entry.encoded && row.media_type != MediaType::unavailable &&
+                           row.media_type != MediaType::unsupported;
+    row.body = detail::reviewed_body(approved->body, entry.text.has_value(), supported);
+    if (row.body == BodyState::present) {
+        if (const auto* bytes = std::get_if<PreservedBytes>(&evidence)) {
+            if (bytes->octets.size() > remaining.entry_bytes) {
+                snapshot.skipped.push_back({ordinal, Reason::oversize});
+                return;
             }
-            row.body = BodyState::present;
-            row.text = std::move(*entry.text);
-            row.evidence = evidence;
+            if (bytes->octets.size() > remaining.archive_bytes)
+                throw ArchiveError::limit;
+            remaining.archive_bytes -= bytes->octets.size();
         }
+        row.text = std::move(*entry.text);
+        row.evidence = evidence;
     }
     row.request_fields = std::move(entry.request_fields);
     row.response_fields = std::move(entry.response_fields);
@@ -287,10 +279,14 @@ void entries(Json& reader, Snapshot& snapshot, const Review& review, Limits limi
 }
 } // namespace
 
-bool CaseId::valid_value(std::string_view value) noexcept {
+bool valid_label(std::string_view value) noexcept {
     constexpr std::string_view allowed =
         "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-";
     return !value.empty() && value.size() <= 128 && value.find_first_not_of(allowed) == value.npos;
+}
+
+bool CaseId::valid_value(std::string_view value) noexcept {
+    return valid_label(value);
 }
 
 bool CaseId::valid() const noexcept {

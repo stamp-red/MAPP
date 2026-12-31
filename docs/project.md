@@ -1,6 +1,6 @@
 # Project storage
 
-Open one trusted local SQLite file per project with `mapp::Project`. The library initializes an empty database with application ID MAPP and schema version 7 inside a transaction. Unknown versions are refused. The random 128-bit project ID lives in the database, so moving a file preserves its identity. A copy is a copy of the same project. Use a new file to start an independent project.
+Open one trusted local SQLite file per project with `mapp::Project`. The library initializes an empty database with application ID MAPP and schema version 8 inside a transaction. Unknown versions are refused. The random 128-bit project ID lives in the database, so moving a file preserves its identity. A copy is a copy of the same project. Use a new file to start an independent project.
 
 - Version 2 adds the eviction count with a default of zero.
 - Version 3 adds ordered per-side fields. Older revisions have empty field selections.
@@ -8,6 +8,7 @@ Open one trusted local SQLite file per project with `mapp::Project`. The library
 - Version 5 stores [approved timing](har-v1.md#approved-timing) by revision and source ordinal. Older revisions have no timing details. Loading verifies that the original timestamp and the UTC instant agree.
 - Version 6 adds a separate bounded live proxy journal and frozen live revisions. Upgrading from version 5 preserves saved fields, approved body provenance and timing. A claimed-current database missing live tables or its single nonnegative metadata row is rejected on reopen.
 - Version 7 stores each [approved case ID](har-v1.md#approved-case-ids) and its source field under the original revision and ordinal. The revision supplies the policy version. Existing observations gain no IDs during migration.
+- Version 8 adds [offline event transcripts](events-v1.md) with their own revisions and source ordinals. Existing projects start with no event transcripts. Importing events leaves the latest HAR and live revisions unchanged.
 
 Pass an approved, frozen `har::Snapshot` to `save`. Supply a policy identifier without private details. The writer stores the policy, approved fields and skipped ordinals with reason codes in one transaction. Each successful save returns a fresh project-qualified revision, including when a policy changes. Cancellation before commit returns no revision. Failures throw `ProjectError` without paths or source text. Both leave the last committed revision intact.
 
