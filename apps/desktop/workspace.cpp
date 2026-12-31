@@ -222,6 +222,7 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     });
     add(view, "Focus history", "Ctrl+H", [this] { history->setFocus(); });
     add(view, "Inspect saved fields", "Ctrl+I", [this] { inspectFields(); });
+    add(view, "Duration timeline", "Ctrl+T", [this] { showTimeline(); });
     add(view, "Filter history", "Ctrl+F", [this] {
         filter->setFocus();
         filter->selectAll();

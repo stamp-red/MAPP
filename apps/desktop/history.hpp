@@ -36,6 +36,7 @@ class Rows final : public QAbstractTableModel {
     std::optional<Identity> at(int row) const;
     const Record* lookup(const Identity&) const;
     int position(const Identity&) const;
+    std::vector<size_t> timeline() const;
     const Snapshot& snapshot() const {
         return *source;
     }
@@ -57,6 +58,7 @@ class Rows final : public QAbstractTableModel {
 Snapshot texts(const std::optional<std::string>& a, const std::optional<std::string>& b);
 std::optional<Snapshot> loadLarge(const QString& filename, std::stop_token stop = {});
 QString availability(const Record&);
+std::optional<double> recordedDuration(const Record&, bool local);
 QString historyColumnName(mapp::HistoryColumn);
 QString historySortDescription(const std::vector<mapp::HistorySort>&, bool reverse);
 } // namespace desktop

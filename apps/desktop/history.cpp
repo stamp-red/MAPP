@@ -105,6 +105,11 @@ QString historySortDescription(const std::vector<mapp::HistorySort>& keys, bool 
                      (key.descending ? " descending" : " ascending"));
     return parts.join(" · then ") + " · missing last; ties by source number";
 }
+std::optional<double> recordedDuration(const Record& r, bool local) {
+    if (!local && std::isfinite(r.duration_ms) && r.duration_ms >= 0)
+        return r.duration_ms;
+    return {};
+}
 namespace {
 template <class T> int compare_value(const T& a, const T& b, bool descending) {
     if (a < b)
@@ -123,11 +128,6 @@ int compare_optional(const std::optional<T>& a, const std::optional<T>& b, bool 
 std::optional<Instant> approved_start(const Record& r, bool local) {
     if (!local && r.timing && r.timing->start)
         return r.timing->start->utc;
-    return {};
-}
-std::optional<double> recorded_duration(const Record& r, bool local) {
-    if (!local && std::isfinite(r.duration_ms) && r.duration_ms >= 0)
-        return r.duration_ms;
     return {};
 }
 std::optional<std::string_view> recorded_method(const Record& r, bool local) {
@@ -154,7 +154,7 @@ int compare_column(const Record& a, const Record& b, const mapp::HistorySort& ke
     case C::start:
         return compare_optional(approved_start(a, local), approved_start(b, local), key.descending);
     case C::duration:
-        return compare_optional(recorded_duration(a, local), recorded_duration(b, local),
+        return compare_optional(recordedDuration(a, local), recordedDuration(b, local),
                                 key.descending);
     }
     return 0;
@@ -191,6 +191,12 @@ void Rows::sortRows(mapp::SavedRows& result, const std::vector<mapp::HistorySort
     });
     for (size_t i = 0; i < records.size(); ++i)
         result.ordinals[i] = records[i]->ordinal;
+}
+
+std::vector<size_t> Rows::timeline() const {
+    auto result = selection;
+    sortRows(result, {{mapp::HistoryColumn::start, false}});
+    return std::move(result.ordinals);
 }
 
 void Rows::reset(Snapshot snapshot, mapp::Revision revision) {
@@ -282,8 +288,8 @@ QVariant Rows::data(const QModelIndex& index, int role) const {
                    ? QString::fromStdString(row->timing->start->source)
                    : QString("Missing");
     case 6:
-        return recorded_duration(*row, local) ? QString::number(row->duration_ms, 'g', 15)
-                                              : QString("Missing");
+        return recordedDuration(*row, local) ? QString::number(row->duration_ms, 'g', 15)
+                                             : QString("Missing");
     default:
         return {};
     }

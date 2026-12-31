@@ -4,6 +4,7 @@
 #include <QAccessible>
 #include <QTableWidget>
 #include <QtTest>
+#include <limits>
 #include <sstream>
 #include <utility>
 class DesktopTest : public QObject {
@@ -12,6 +13,9 @@ class DesktopTest : public QObject {
     void keyboard();
     void navigation();
     void savedFields();
+    void timeline();
+    void savedTimeline();
+    void filteredTimeline();
     void hexNavigation();
     void hexBoundaries();
     void fieldRepresentations();
@@ -83,6 +87,139 @@ Snapshot synthetic(int count) {
     return s;
 }
 } // namespace
+void DesktopTest::timeline() {
+    applyTheme();
+    Workspace w;
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    auto sample = synthetic(2);
+    // The History projection treats a non-finite value as unavailable.
+    sample.rows[0].duration_ms = std::numeric_limits<double>::quiet_NaN();
+    sample.rows[1].duration_ms = 0;
+    w.showSource(std::move(sample), {"timing", 7}, "Two observations");
+    key(Qt::Key_T, Qt::ControlModifier);
+    auto* dialog = w.findChild<QDialog*>("durationTimeline");
+    QVERIFY(dialog && dialog->isVisible());
+    auto* chart = dialog->findChild<QTableView*>("durationRows");
+    auto* groups = dialog->findChild<QTableView*>("durationGroups")->model();
+    QTRY_VERIFY(chart->hasFocus());
+    QCOMPARE(chart->model()->rowCount(), 2);
+    QCOMPARE(chart->model()->index(0, 3).data().toString(), "Missing");
+    QCOMPARE(chart->model()->index(1, 3).data(Qt::AccessibleTextRole).toString(), "0");
+    QCOMPARE(groups->rowCount(), 1);
+    QCOMPARE(groups->index(0, 0).data().toString(), "same");
+    QCOMPARE(groups->index(0, 1).data().toInt(), 2);
+    QCOMPARE(groups->index(0, 2).data().toInt(), 1);
+    QCOMPARE(groups->index(0, 3).data().toInt(), 1);
+    QCOMPARE(groups->index(0, 4).data().toString(), "0");
+    QCOMPARE(groups->index(0, 5).data().toString(), "0");
+    key(Qt::Key_Down);
+    QCOMPARE(chart->currentIndex().row(), 1);
+    key(Qt::Key_Tab);
+    QTRY_VERIFY(w.findChild<QTableView*>("durationGroups")->hasFocus());
+    key(Qt::Key_Escape);
+    QTRY_VERIFY(w.findChild<QTableView*>("history")->hasFocus());
+    key(Qt::Key_D, Qt::ControlModifier);
+    key(Qt::Key_T, Qt::ControlModifier);
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    groups = QApplication::activeModalWidget()->findChild<QTableView*>("durationGroups")->model();
+    QCOMPARE(groups->index(0, 0).data().toString(), "(Unlabelled)");
+    QCOMPARE(groups->index(0, 2).data().toInt(), 0);
+    QCOMPARE(groups->index(0, 3).data().toInt(), 2);
+    QCOMPARE(groups->index(0, 4).data().toString(), "Missing");
+    w.showSource(synthetic(1), {"replacement", 1}, "Replacement");
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+}
+
+void DesktopTest::savedTimeline() {
+    applyTheme();
+    QTemporaryDir root;
+    const auto path = root.filePath("timing.db");
+    {
+        std::istringstream input(R"({"log":{"version":"1.2","entries":[
+          {"request":{"method":"GET"},"response":{"status":200},"time":12.5,
+           "startedDateTime":"2024-03-01T01:00:00.123000001+01:00","timings":{"dns":-1}},
+          {"request":{"method":"GET"},"response":{"status":200},"time":0,
+           "startedDateTime":"2024-03-01T00:00:00.123Z","timings":{"dns":0}},
+          {"request":{"method":"GET"},"response":{"status":200},"time":6.25},
+          {"request":{"method":"GET"},"response":{"status":200},"time":4,
+           "startedDateTime":"2024-02-29T19:00:00.123-05:00"}
+        ]}})");
+        mapp::har::DetailReview details;
+        for (size_t i = 1; i <= 4; ++i)
+            details[i].timing = true;
+        const auto approve = [](size_t i) {
+            return mapp::har::Approval{"GET", i <= 2 ? "basket" : "delivery"};
+        };
+        auto data = mapp::har::import_archive(input, approve, {}, details);
+        mapp::Project file(QFile(path).filesystemFileName());
+        QVERIFY(file.save(std::get<Snapshot>(data)));
+    }
+    Workspace w;
+    QVERIFY(w.openProject(path));
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    key(Qt::Key_T, Qt::ControlModifier);
+    auto* dialog = w.findChild<QDialog*>("durationTimeline");
+    QVERIFY(dialog);
+    auto* points = dialog->findChild<QTableView*>("durationRows")->model();
+    auto* groups = dialog->findChild<QTableView*>("durationGroups")->model();
+    QCOMPARE(points->rowCount(), 4);
+    const int expected[] = {2, 4, 1, 3};
+    for (int i = 0; i < 4; ++i)
+        QCOMPARE(points->index(i, 0).data().toInt(), expected[i]);
+    QCOMPARE(points->index(2, 2).data().toString(), "2024-03-01T01:00:00.123000001+01:00");
+    QCOMPARE(points->index(3, 2).data().toString(), "Missing");
+    QCOMPARE(points->index(3, 4).data(Qt::UserRole).toDouble(), 0.5);
+    QCOMPARE(groups->rowCount(), 2);
+    QCOMPARE(groups->index(0, 2).data().toInt(), 2);
+    QCOMPARE(groups->index(0, 5).data().toString(), "12.5");
+    QCOMPARE(groups->index(1, 0).data().toString(), "delivery");
+    QCOMPARE(groups->index(1, 4).data().toString(), "4");
+    capture(*dialog, "timeline");
+    auto* metric = dialog->findChild<QComboBox*>("durationMetric");
+    metric->setCurrentText("Phase · dns");
+    QCOMPARE(points->rowCount(), 4);
+    QCOMPARE(points->index(0, 3).data().toString(), "0");
+    QCOMPARE(points->index(2, 3).data().toString(), "Missing");
+    QCOMPARE(groups->index(0, 2).data().toInt(), 1);
+    QCOMPARE(groups->index(0, 3).data().toInt(), 1);
+    QCOMPARE(groups->index(1, 2).data().toInt(), 0);
+    QVERIFY(label(w, "durationCounts").endsWith("Missing  3"));
+    w.closeProject();
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+}
+
+void DesktopTest::filteredTimeline() {
+    Workspace w;
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    auto sample = synthetic(Rows::page + 3);
+    sample.rows.front().route = "different";
+    sample.rows.back().route = "same/unapproved";
+    w.showSource(std::move(sample), {"large", 1}, "Filtered");
+    auto* filter = w.findChild<QLineEdit*>("filter");
+    filter->setText("absent");
+    key(Qt::Key_T, Qt::ControlModifier);
+    QVERIFY(w.statusBar()->currentMessage().contains("Clear"));
+    filter->setText("same");
+    key(Qt::Key_R, Qt::ControlModifier);
+    key(Qt::Key_T, Qt::ControlModifier);
+    auto* dialog = w.findChild<QDialog*>("durationTimeline");
+    QVERIFY(dialog);
+    auto* chart = dialog->findChild<QTableView*>("durationRows")->model();
+    auto* groups = dialog->findChild<QTableView*>("durationGroups")->model();
+    QCOMPARE(chart->rowCount(), Rows::page + 2);
+    QCOMPARE(chart->index(0, 0).data().toInt(), 2);
+    QCOMPARE(chart->index(Rows::page + 1, 1).data().toString(), "(Unlabelled)");
+    QCOMPARE(groups->rowCount(), 2);
+    QCOMPARE(groups->index(1, 2).data().toInt(), Rows::page + 1);
+    QCOMPARE(w.findChild<QTableView*>("history")->model()->rowCount(), Rows::page);
+}
+
 void DesktopTest::keyboard() {
     applyTheme();
     Workspace w;
@@ -1254,6 +1391,18 @@ void DesktopTest::large() {
     QCoreApplication::processEvents();
     auto first = timer.elapsed();
     QCOMPARE(model->index(0, 2).data().toString(), "Missing");
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    key(Qt::Key_T, Qt::ControlModifier);
+    auto* timeline = w.findChild<QDialog*>("durationTimeline");
+    QVERIFY(timeline);
+    QCOMPARE(timeline->findChild<QTableView*>("durationRows")->model()->rowCount(), 100000);
+    auto* summary = timeline->findChild<QTableView*>("durationGroups")->model();
+    QCOMPARE(summary->rowCount(), 1);
+    QCOMPARE(summary->index(0, 2).data().toInt(), 100000);
+    key(Qt::Key_Escape);
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    QCOMPARE(model->rowCount(), Rows::page);
     int calls = 0;
     while (model->canFetchMore({})) {
         int old = model->rowCount();
