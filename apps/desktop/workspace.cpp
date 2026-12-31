@@ -189,6 +189,8 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     add(projects, "Commit text pair", "Ctrl+Alt+S", [this] { commitPair(); });
     add(projects, "Recover last commit", "Ctrl+Shift+R", [this] { recoverProject(); });
     add(projects, "Close project", "Ctrl+W", [this] { closeProject(); });
+    add(projects, "Save comparison snapshot…", "Ctrl+Alt+N", [this] { saveNote(); });
+    add(projects, "Open notebook", "Ctrl+Shift+B", [this] { notebook(); });
     add(view, "Preferences", "Ctrl+,", [this] { settingsDialog(); });
     add(view, "Export selected preferences…", "", [this] {
         const auto id = projectId();

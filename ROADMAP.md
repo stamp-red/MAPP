@@ -137,7 +137,7 @@ Use a documented subset of [HTTP Archive (HAR)](https://webperfwg.org/specs/HAR/
 - [x] [MAP-018] Prototype a Qt Widgets history table backed by a paged C++ model, a details pane, two comparison slots, saved views and a keyboard command palette. [Keyboard walkthrough](docs/desktop.md)
 - [x] [MAP-041] Add a timeline for recorded durations and group results by approved application labels. Explain time units, missing timings and sample counts. [Duration timeline](docs/desktop.md#duration-timeline)
 - [x] [MAP-042] Offer preserved text, ordered lines, structured JSON and distinct-value views. Let people inspect the effect of one transformation at a time. [Desktop comparison profiles](docs/desktop.md#comparison-profiles)
-- [ ] [MAP-043] Add project-local notes, bookmarks, tags and named snapshots. Keep user annotations separate from source observations.
+- [x] [MAP-043] Add project-local notes, bookmarks, tags and named snapshots. Keep user annotations separate from source observations. [Project notebook](docs/desktop.md#project-notebook)
 - [ ] [MAP-044] Test project switching, incomplete imports, interrupted writes, stale background jobs and rebuildable indexes.
 - [ ] [MAP-045] Support system appearance, high contrast, zoom, reduced motion and a single-column reading order.
 
@@ -641,7 +641,7 @@ Previous change    Next change    Show another alignment    Rules
 - [ ] [MAP-045] Keep line numbers stable when folding unchanged text. Provide a linear reading mode for narrow windows and screen readers.
 - [ ] [MAP-047] Include a text label and shape for each state. Never require red/green discrimination or hovering to understand a change.
 - [x] [MAP-048] Let users pin A and B, swap sides, jump to a source occurrence and return to the same difference. [Follow a line](docs/desktop.md#follow-a-line-to-its-source)
-- [ ] [MAP-043] Preserve alternate alignments when saving a note. Mark the note as referring to an older result if the profile changes.
+- [x] [MAP-043] Preserve alternate alignments when saving a note. Mark the note as referring to an older result if the profile changes. [Reopen a saved result](docs/desktop.md#project-notebook)
 - [ ] [MAP-049] Explain empty views with specific recovery actions such as clearing a filter, selecting a different profile or reviewing import exclusions.
 
 Use [WCAG 2.2](https://www.w3.org/TR/WCAG22/) Level AA as a design target for HTML exports. Check the native controls with keyboard navigation and screen readers in the shipped desktop packages. Keep the eclipse and moth artwork for onboarding and empty states, with the existing still image for reduced motion.

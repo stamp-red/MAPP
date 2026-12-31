@@ -55,11 +55,39 @@ int main() {
     input.skipped = {{1, har::Reason::excluded}, {4, har::Reason::invalid}};
     input.route_ordinals["stale"] = {99};
     Revision first, second;
+    ComparisonNote note;
     {
         Project project(path);
         check(Project::read_existing_id(path) == project.id());
         check(!project.latest());
         first = project.save(input).value();
+        note = {first,
+                2,
+                3,
+                {SavedProfile::lines_v1, false, false, 1, 0},
+                "Gap",
+                "Local reviewer",
+                "review, first",
+                "Check this row.\nSecond line",
+                true};
+        check(project.notes().empty());
+        note.result = project.save_note(note);
+        check(note.result > 0);
+        rejected([&] { (void)project.save_note(note); });
+        for (auto invalid : {0, 1, 4, 99}) {
+            auto bad = note;
+            bad.result = 0;
+            bad.a = static_cast<std::size_t>(invalid);
+            rejected([&] { (void)project.save_note(bad); });
+        }
+        auto bad = note;
+        bad.result = 0;
+        bad.selection.profile = SavedProfile::json_v1;
+        rejected([&] { (void)project.save_note(bad); });
+        bad.selection = {};
+        bad.note.assign(8193, 'a');
+        rejected([&] { (void)project.save_note(bad); });
+        check(project.notes() == std::vector{note});
         std::stop_source interrupt;
         interrupt.request_stop();
         check(!project.save(input, interrupt.get_token()));
@@ -72,6 +100,24 @@ int main() {
         check(project.latest() == first);
     }
     const auto metadata = dir / "metadata.db";
+    // A current file must have the notebook table. A v8 file gains it without changing r1.
+    check(fs::copy_file(path, metadata));
+    {
+        sqlite3* raw = nullptr;
+        const auto filename = metadata.u8string();
+        check(sqlite3_open_v2(reinterpret_cast<const char*>(filename.c_str()), &raw,
+                              SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+        std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+        check(sqlite3_exec(db.get(), "DROP TABLE comparison_note", nullptr, nullptr, nullptr) ==
+              SQLITE_OK);
+        rejected([&] { Project invalid(metadata, Project::Open::existing); });
+        check(sqlite3_exec(db.get(), "PRAGMA user_version=8", nullptr, nullptr, nullptr) ==
+              SQLITE_OK);
+        Project upgraded(metadata, Project::Open::existing);
+        check(upgraded.notes().empty() && upgraded.latest() == first &&
+              upgraded.load(first).rows == input.rows);
+    }
+    check(fs::remove(metadata));
     check(fs::copy_file(path, metadata));
     {
         sqlite3* raw_metadata = nullptr;
@@ -113,6 +159,9 @@ int main() {
         check(sqlite3_exec(writer.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) ==
               SQLITE_OK);
         check(Project::read_existing_id(path) == reopened.id());
+        auto next = note;
+        next.result = 0;
+        rejected([&] { (void)reopened.save_note(next); });
         check(sqlite3_exec(writer.get(), "ROLLBACK", nullptr, nullptr, nullptr) == SQLITE_OK);
         check(reopened.latest() == first && reopened.id() == first.project);
         auto prior = reopened.load(first);
@@ -125,12 +174,21 @@ int main() {
         rejected([&] { (void)reopened.save(prior); });
         prior.rows[0].text.clear();
         second = reopened.save(prior).value();
+        next.source = second;
+        rejected([&] { (void)reopened.save_note(next); });
+        next.source = first;
+        check(reopened.notes() == std::vector{note});
         check(second.project == first.project && second.number == first.number + 1);
         check(reopened.load(second).policy == "review-v2" &&
               reopened.load(second).rows == prior.rows);
         Project other(dir / "other.db");
         check(other.id() != reopened.id() && !other.latest());
         (void)other.save(input);
+        rejected([&] { (void)other.save_note(next); });
+        check(other.notes().empty());
+        next.selection = {SavedProfile::preserved_v1, false, true};
+        next.result = reopened.save_note(next);
+        check(next.result != note.result && reopened.notes() == std::vector{next, note});
         rejected([&] { (void)other.load(first); });
         rejected([&] { (void)reopened.load({first.project, 99}); });
     }
@@ -138,6 +196,7 @@ int main() {
         Project reopened(path, Project::Open::existing);
         check(reopened.latest() == second && reopened.load(first).rows == input.rows);
         check(reopened.load(second).rows[0].body == har::BodyState::removed);
+        check(reopened.notes().size() == 2 && reopened.notes().back() == note);
     }
     fs::remove(path);
     fs::remove(dir / "other.db");

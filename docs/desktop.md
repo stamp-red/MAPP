@@ -32,6 +32,17 @@ Alt+A and Alt+B pin the selected History occurrence in each slot until you repla
 
 Try the delivery pair. Use Ctrl+J to show the alternative match and select the second standard. Ctrl+1 points to line 2 at bytes `[9, 17)`. After returning, swap twice. Switch back to the first alignment and select the first standard. Ctrl+1 now points to line 1 at `[0, 8)`. Both match B line 1. The revision stays the same.
 
+## Project notebook
+
+The notebook stores named snapshots of completed comparisons in the open project. It needs a committed source revision. Opening a session example alone leaves it unsaved.
+
+1. Create a project with Ctrl+Shift+N. Open the fictional delivery example with Ctrl+D and commit both texts with Ctrl+Alt+S. Confirm Save after reviewing the texts.
+2. Press Alt+A, Down, Alt+B, Ctrl+Enter and Ctrl+J. Switching alignments moves the cursor to the ambiguous match. The second alignment pairs A line 2 with B line 1. Arrow keys can target another row, including a gap.
+3. Use Project → Save comparison snapshot (Ctrl+Alt+N). Check the revision, records and line numbers. Give the snapshot a name and a local author label. Add optional comma-separated tags, a note and a bookmark. Tab moves between fields, Space toggles the bookmark and Save adds a new numbered result. The project stores these fields in clear text. Saving never edits the observed texts.
+4. Choose Preserved text and press Ctrl+Shift+B to open the notebook. Use Up and Down to browse results, search by name, tag or author, or select Bookmarks only. **Earlier result** distinguishes a snapshot from the current comparison. Its read-only preview still shows Lines v1, alignment 2 and the original pair. Escape returns to the active comparison without changing its profile.
+
+Closing and reopening the project keeps the snapshots. A later source commit leaves the old revision available to the preview. If the saved selection cannot be reproduced, the notebook displays the note and a warning and withholds the comparison. Value profiles attach to both source records without claiming line matches. Snapshots are append-only and project-local. Named History views (Ctrl+S) remain session-only.
+
 ## Duration timeline
 
 Press Ctrl+T or choose History → Duration timeline. The dialog uses every row matching the current History filter, including later pages. It keeps the original source numbers. Approved starts appear in UTC order at full precision, with the original offset and spelling shown. Ties follow source order. Rows without a start appear last and can still have a duration. Escape returns to History with its previous order, filter and selection.

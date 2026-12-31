@@ -1,22 +1,28 @@
 #include "mapp/project.hpp"
 #include "privacy-markers.hpp"
 #include "workspace.hpp"
-#include <atomic>
-#include <latch>
-#include <mutex>
-#include <stop_token>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
 #include <QFutureWatcher>
 #include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QStatusBar>
+#include <QTabBar>
 #include <QTableView>
 #include <QThreadPool>
 #include <QtTest>
+#include <atomic>
+#include <latch>
+#include <mutex>
+#include <stop_token>
 #ifdef _MSC_VER
 #include <winsqlite/winsqlite3.h>
 #else
@@ -119,8 +125,174 @@ class ProjectTest : public QObject {
     void recovery();
     void errors();
     void migration();
+    void notebook();
     void staleLargeImportDoesNotCrossProjects();
 };
+
+void ProjectTest::notebook() {
+    applyTheme();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto path = root.filePath("delivery.db");
+    Workspace w;
+    QVERIFY(w.createProject(path));
+    focus(w);
+    auto key = [](Qt::Key code, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+        QVERIFY(QApplication::focusWidget());
+        QTest::keyClick(QApplication::focusWidget(), code, mods);
+        QCoreApplication::processEvents();
+    };
+    const auto ctrl = Qt::ControlModifier;
+    const auto save = ctrl | Qt::AltModifier;
+    const auto open = ctrl | Qt::ShiftModifier;
+    key(Qt::Key_D, ctrl);
+    key(Qt::Key_N, save);
+    QVERIFY(w.statusBar()->currentMessage().contains("commit"));
+    QVERIFY(!QApplication::activeModalWidget());
+    commit(w, QMessageBox::Save);
+    focus(w);
+    const auto original = model(w).revision();
+    QCOMPARE(original.number, 1);
+    key(Qt::Key_A, Qt::AltModifier);
+    key(Qt::Key_Down);
+    key(Qt::Key_B, Qt::AltModifier);
+    key(Qt::Key_Return, ctrl);
+    key(Qt::Key_J, ctrl);
+    auto* active = w.findChild<QTableView*>("comparison");
+    auto* tabs = w.findChild<QTabBar*>("profiles");
+    QCOMPARE(active->currentIndex().row(), 1);
+    auto write = [&](QString name, bool mark) {
+        key(Qt::Key_N, save);
+        auto* dialog = QApplication::activeModalWidget();
+        QVERIFY(dialog && dialog->objectName() == "saveNote");
+        auto* submit = dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save);
+        QVERIFY(!submit->isEnabled());
+        QTRY_VERIFY(dialog->findChild<QLineEdit*>("snapshotName")->hasFocus());
+        QTest::keyClicks(QApplication::focusWidget(), name);
+        key(Qt::Key_Tab);
+        QTest::keyClicks(QApplication::focusWidget(), "Reviewer");
+        key(Qt::Key_Tab);
+        QTest::keyClicks(QApplication::focusWidget(), mark ? "repeat, review, repeat" : "other");
+        key(Qt::Key_Tab);
+        auto* body = dialog->findChild<QPlainTextEdit*>("noteBody");
+        QVERIFY(body->hasFocus());
+        if (mark) {
+            body->setPlainText(QString(8193, 'a'));
+            submit->click();
+            QVERIFY(dialog->findChild<QLabel*>("noteStatus")->text().contains("8192"));
+        }
+        body->setPlainText("The selected copy · 調査\n<plain text>");
+        key(Qt::Key_Tab);
+        if (mark)
+            key(Qt::Key_Space);
+        QVERIFY(submit->isEnabled());
+        submit->setFocus();
+        key(Qt::Key_Space);
+        QTRY_VERIFY(!QApplication::activeModalWidget());
+        QTRY_VERIFY(w.isActiveWindow());
+    };
+    write("Second standard", true);
+    QCOMPARE(model(w).revision(), original);
+    tabs->setCurrentIndex(1);
+    write("Exact text", false);
+    auto openBook = [&] {
+        key(Qt::Key_B, open);
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        QCOMPARE(QApplication::activeModalWidget()->objectName(), "notebook");
+    };
+    openBook();
+    auto* dialog = QApplication::activeModalWidget();
+    QVERIFY(dialog);
+    auto* list = dialog->findChild<QListWidget*>("snapshots");
+    auto* title = dialog->findChild<QLabel*>("snapshotReference");
+    auto* query = dialog->findChild<QLineEdit*>("noteFilter");
+    auto* details = dialog->findChild<QPlainTextEdit*>("savedNote");
+    QCOMPARE(list->count(), 2);
+    QVERIFY(title->text().contains("Current selection"));
+    QCOMPARE(dialog->findChild<QTabBar*>("profiles")->currentIndex(), 1);
+    QTRY_VERIFY(list->hasFocus());
+    key(Qt::Key_Down);
+    QVERIFY(title->text().contains("Earlier result"));
+    QVERIFY(title->text().contains("Active profile Preserved text v1"));
+    auto verify = [](QWidget* book) {
+        auto text = book->findChild<QLabel*>("snapshotReference")->text();
+        QVERIFY(text.contains("Result #1"));
+        QVERIFY(text.contains("Source r1"));
+        QVERIFY(text.contains("A #1 / B #2"));
+        QVERIFY(text.contains("Alignment 2"));
+        QVERIFY(text.contains("A 2 / B 1"));
+        auto* pairing = book->findChild<QComboBox*>("pairing");
+        QCOMPARE(pairing->currentIndex(), 1);
+        QVERIFY(!pairing->isEnabled());
+        auto* table = book->findChild<QTableView*>("comparison");
+        QCOMPARE(table->currentIndex().row(), 1);
+        QCOMPARE(table->model()->index(1, 0).data().toInt(), 2);
+        QCOMPARE(table->model()->index(1, 3).data().toInt(), 1);
+        QCOMPARE(table->model()->index(1, 1).data().toString(), "standard");
+    };
+    verify(dialog);
+    QVERIFY(details->toPlainText().contains("repeat, review\n"));
+    QVERIFY(details->toPlainText().contains("調査\n<plain text>"));
+    if (auto folder = qEnvironmentVariable("MAPP_SHOTS"); !folder.isEmpty()) {
+        QTest::qWait(60);
+        QVERIFY(dialog->grab().save(folder + "/notebook.png"));
+    }
+    query->setText("absent");
+    QCOMPARE(list->currentRow(), -1);
+    QVERIFY(details->toPlainText().isEmpty());
+    query->setText("REPEAT");
+    QCOMPARE(list->currentRow(), 1);
+    query->clear();
+    dialog->findChild<QCheckBox*>("onlyBookmarks")->click();
+    QVERIFY(list->item(0)->isHidden());
+    verify(dialog);
+    key(Qt::Key_Escape);
+    QTRY_VERIFY(w.isActiveWindow());
+    QCOMPARE(tabs->currentIndex(), 1);
+    tabs->setCurrentIndex(0);
+    active->setCurrentIndex(active->model()->index(1, 1));
+    key(Qt::Key_X, open);
+    write("Transposed", false);
+    openBook();
+    dialog = QApplication::activeModalWidget();
+    QVERIFY(dialog);
+    auto* preview = dialog->findChild<QTableView*>("comparison");
+    QCOMPARE(preview->currentIndex().row(), 1);
+    QCOMPARE(preview->model()->index(1, 0).data().toInt(), 1);
+    QCOMPARE(preview->model()->index(1, 3).data().toInt(), 2);
+    key(Qt::Key_Escape);
+    QTRY_VERIFY(w.isActiveWindow());
+    key(Qt::Key_N, save);
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    w.closeProject();
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    {
+        mapp::Project file(QFile(path).filesystemFileName(), mapp::Project::Open::existing);
+        QCOMPARE(file.latest().value(), original);
+        QCOMPARE(file.notes().size(), 3u);
+        QCOMPARE(file.load(original).rows[0].text, "standard\nstandard\nexpress\n");
+        auto wrong = file.notes().back().selection;
+        wrong.line_a = 1;
+        const auto source = file.load(original);
+        Comparison check;
+        QVERIFY(!check.preview(source.rows[0], source.rows[1], wrong));
+        QVERIFY(file.save(texts("new", "revision")));
+    }
+    QVERIFY(w.openProject(path));
+    focus(w);
+    openBook();
+    dialog = QApplication::activeModalWidget();
+    QVERIFY(dialog);
+    dialog->findChild<QCheckBox*>("onlyBookmarks")->click();
+    verify(dialog);
+    QVERIFY(dialog->findChild<QLabel*>("snapshotReference")->text().contains("Earlier result"));
+    QCOMPARE(model(w).revision().number, 2);
+    QVERIFY(w.createProject(root.filePath("other.db")));
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    focus(w);
+    key(Qt::Key_B, open);
+    QVERIFY(w.statusBar()->currentMessage().contains("No snapshots"));
+}
 
 void ProjectTest::staleLargeImportDoesNotCrossProjects() {
     QTemporaryDir dir;

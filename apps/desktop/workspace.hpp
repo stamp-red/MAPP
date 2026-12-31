@@ -70,6 +70,8 @@ class Workspace final : public QMainWindow {
     void refreshPins();
     void inspectFields();
     void showTimeline();
+    void saveNote();
+    void notebook();
     void swapSides();
     void jump(bool a);
     void reorder();
