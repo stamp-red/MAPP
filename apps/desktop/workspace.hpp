@@ -10,6 +10,7 @@
 class QLineEdit;
 class QSplitter;
 class QPlainTextEdit;
+class QPushButton;
 namespace desktop {
 class HistoryPane;
 using LargeLoader = std::function<std::optional<Snapshot>(const QString&, std::stop_token)>;
@@ -69,6 +70,10 @@ class Workspace final : public QMainWindow {
     QLabel *title, *slotInfo, *details;
     QPlainTextEdit* preview;
     QLineEdit* filter;
+    QLabel* emptyHistory;
+    QPushButton* recoverHistory;
+    void reviewExclusions();
+    void reviewUnavailableText();
     Comparison* diff;
     QAction* reverse;
     QList<QAction*> commands;

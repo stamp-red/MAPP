@@ -13,6 +13,7 @@ class DesktopTest : public QObject {
     void keyboard();
     void regions();
     void linkStates();
+    void emptyViews();
     void readingView();
     void navigation();
     void savedFields();
@@ -40,6 +41,7 @@ QTEST_MAIN(DesktopTest)
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QScrollBar>
 #include <QSplitter>
 #include <QStatusBar>
@@ -1667,6 +1669,110 @@ void DesktopTest::large() {
     QVERIFY(label(w, "title").contains("Replacement"));
     QVERIFY(!w.statusBar()->currentMessage().contains("archive"));
 }
+void DesktopTest::emptyViews() {
+    applyTheme();
+    QTemporaryDir root;
+    Preferences prefs(root.filePath("empty.json"));
+    Workspace w(prefs);
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    auto* history = w.findChild<QTableView*>("history");
+    auto* filter = w.findChild<QLineEdit*>("filter");
+    auto* hint = w.findChild<QLabel*>("emptyHistory");
+    auto* recover = w.findChild<QPushButton*>("recoverHistory");
+    auto* action = w.findChild<QPushButton*>("recoverComparison");
+    auto* tabs = w.findChild<QTabBar*>("profiles");
+    auto press = [&](QPushButton* button) {
+        QVERIFY(button->isVisible());
+        button->setFocus();
+        key(Qt::Key_Space);
+    };
+    filter->setText("no source yet");
+    QVERIFY(!recover->isVisible());
+    const auto path = root.filePath("excluded.db");
+    mapp::Revision revision;
+    {
+        mapp::Project file(QFileInfo(path).filesystemAbsoluteFilePath());
+        std::istringstream input(R"({"log":{"version":"1.2","entries":[
+          {"request":{"method":"GET","url":"OMIT_ME"},"response":{"status":200},"time":1}
+        ]}})");
+        const auto report = mapp::import_revision(file, input);
+        QVERIFY(std::holds_alternative<mapp::ImportedRevision>(report));
+        revision = std::get<mapp::ImportedRevision>(report).revision;
+    }
+    QVERIFY(w.openProject(path));
+    QCOMPARE(history->model()->rowCount(), 0);
+    filter->setText("still excluded");
+    QVERIFY(hint->text().contains("skipped during import"));
+    QCOMPARE(recover->text(), "Review import exclusions");
+    press(recover);
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    auto* report = QApplication::activeModalWidget()->findChild<QPlainTextEdit*>("exclusionReport");
+    QVERIFY(report && report->isReadOnly());
+    QCOMPARE(report->toPlainText(),
+             "revision 1 | admitted 0 | skipped 1\nordinal 1 | entry.excluded\n");
+    capture(*QApplication::activeModalWidget(), "exclusions");
+    key(Qt::Key_Escape);
+    QTRY_VERIFY(recover->hasFocus());
+    QCOMPARE(filter->text(), "still excluded");
+    w.closeProject();
+    {
+        mapp::Project file(QFileInfo(path).filesystemAbsoluteFilePath(),
+                           mapp::Project::Open::existing);
+        QVERIFY(file.latest() == revision);
+        const auto saved = file.load(revision);
+        QVERIFY(saved.rows.empty());
+        QCOMPARE(saved.skipped.size(), 1U);
+        QVERIFY(saved.skipped.front().reason == mapp::har::Reason::excluded);
+    }
+
+    auto data = texts("available", std::nullopt);
+    data.skipped = {{3, mapp::har::Reason::excluded}};
+    w.showSource(std::move(data), {"example", 2}, "Mixed");
+    const auto title = label(w, "title");
+    key(Qt::Key_A, Qt::AltModifier);
+    QVERIFY(label(w, "certainty").contains("Alt+B"));
+    key(Qt::Key_Down);
+    key(Qt::Key_B, Qt::AltModifier);
+    const auto pins = label(w, "slots");
+    filter->setText("nothing");
+    QCOMPARE(history->model()->rowCount(), 0);
+    QVERIFY(hint->isVisible() && hint->text().contains("filter hides all"));
+    QCOMPARE(recover->text(), "Clear filter");
+    capture(w, "filtered");
+    press(recover);
+    QTRY_VERIFY(filter->hasFocus());
+    QCOMPARE(history->model()->rowCount(), 2);
+    QVERIFY(hint->isHidden() && recover->isHidden());
+    QCOMPARE(label(w, "slots"), pins);
+    filter->setText("before");
+    key(Qt::Key_Return, Qt::ControlModifier);
+    QVERIFY(label(w, "certainty").contains("B Missing"));
+    QCOMPARE(action->text(), "Show B in History");
+    capture(w, "missing");
+    press(action);
+    QTRY_VERIFY(history->hasFocus());
+    QCOMPARE(history->currentIndex().row(), 1);
+    QCOMPARE(label(w, "slots"), pins);
+    QCOMPARE(label(w, "title"), title);
+    key(Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
+    QCOMPARE(action->text(), "Show A in History");
+    key(Qt::Key_Up);
+    key(Qt::Key_A, Qt::AltModifier);
+    QVERIFY(action->isHidden());
+    key(Qt::Key_Return, Qt::ControlModifier);
+    QCOMPARE(label(w, "summary"), "Agree  ·  0 changes");
+    tabs->setCurrentIndex(3);
+    QVERIFY(label(w, "certainty").contains("valid JSON"));
+    press(action);
+    QTRY_VERIFY(tabs->hasFocus());
+    key(Qt::Key_Left);
+    QVERIFY(action->isHidden());
+    QVERIFY(label(w, "summary").startsWith("Agree"));
+    QCOMPARE(label(w, "title"), title);
+}
+
 void DesktopTest::otherInputs() {
     Workspace w;
     w.show();

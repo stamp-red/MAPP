@@ -9,6 +9,7 @@
 #include <QPainter>
 #include <QPalette>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QTabBar>
@@ -257,6 +258,16 @@ Comparison::Comparison(QWidget* parent, Matcher matcher)
     layout->addWidget(table, 1);
     layout->addWidget(values, 1);
     layout->addWidget(certainty);
+    recover = new QPushButton;
+    recover->setObjectName("recoverComparison");
+    recover->setFocusPolicy(Qt::StrongFocus);
+    layout->addWidget(recover, 0, Qt::AlignLeft);
+    connect(recover, &QPushButton::clicked, this, [this] {
+        if (unavailable)
+            emit reviewTextRequested();
+        else
+            profiles->setFocus();
+    });
     setTabOrder(table, before);
     setTabOrder(before, after);
     setTabOrder(after, certainty);
@@ -347,6 +358,7 @@ void Comparison::clear(QString message) {
     certainty->setText(message);
 }
 void Comparison::discardResult() {
+    recover->hide();
     complete = false;
     ++generation;
     path->setText({});
@@ -402,6 +414,11 @@ bool Comparison::swapSides() {
     return true;
 }
 
+void Comparison::offerProfileChange() {
+    recover->setText("Choose another profile");
+    recover->show();
+}
+
 void Comparison::selectProfile(int index) {
     if (!profiles->isEnabledTo(this))
         return;
@@ -421,6 +438,7 @@ void Comparison::selectProfile(int index) {
     const auto result = evidence->swapped ? compare_values(profile, rawB, rawA)
                                           : compare_values(profile, rawA, rawB);
     if (const auto* error = std::get_if<ProfileFailure>(&result)) {
+        offerProfileChange();
         const QString side = error->side == Side::left ? "A" : "B";
         summary->setText("Unsupported comparison  ·  " + side);
         switch (error->reason) {
@@ -489,8 +507,12 @@ void Comparison::compare(const Record& a, const Record& b) {
     clear();
     if (a.body != har::BodyState::present || b.body != har::BodyState::present) {
         clear("Incomplete  ·  A " + availability(a) + "  /  B " + availability(b) +
-              ". Both texts are needed.");
+              ". Both texts are needed. Choose a record with available text and assign it to the "
+              "unavailable side. Showing a hidden record clears the filter.");
         unavailable = true;
+        recover->setText(a.body != har::BodyState::present ? "Show A in History"
+                                                           : "Show B in History");
+        recover->show();
         return;
     }
     rawA = a.text;
@@ -504,6 +526,7 @@ void Comparison::ordered() {
     auto l = parse_lines(Side::left, rawA), r = parse_lines(Side::right, rawB);
     if (!std::holds_alternative<Source>(l) || !std::holds_alternative<Source>(r)) {
         certainty->setText("Incomplete  ·  Use valid UTF-8 within the Lines v1 input limits.");
+        offerProfileChange();
         return;
     }
     const auto& a = std::get<Source>(l);
@@ -514,6 +537,7 @@ void Comparison::ordered() {
         return;
     auto* exact = std::get_if<ExactAlignment>(&result);
     if (!exact) {
+        offerProfileChange();
         certainty->setText(
             "Incomplete  ·  " +
             QString::fromUtf8(describe(std::get<Incomplete>(result)).explanation.data()));

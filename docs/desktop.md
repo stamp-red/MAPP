@@ -22,6 +22,15 @@ Use a display or prefix the test command with `xvfb-run -a env` on Linux. Withou
 
 For an independent check, run `build/core-debug/mapp compare fixtures/lines-v1/before.txt fixtures/lines-v1/after.txt --explain`. Expect Different, exit 1, two retained lines and the required and optional pairs above.
 
+## Empty views
+
+- **Clear filter** appears when the filter hides every retained row. It restores those rows and focuses the filter. The pinned records stay assigned.
+- **Review import exclusions** appears when no rows remain and the import recorded skipped entries. The read-only report lists the revision, counts, original entry numbers and reason codes. Escape returns without importing anything.
+- **Show A in History** or **Show B in History** selects a pinned record whose required text is unavailable. This clears a filter only if it hides that record. Choose a record with available text and use Alt+A or Alt+B to replace the pin. A present, zero-byte text is valid input.
+- **Choose another profile** focuses the profile tabs when a rule cannot process the inputs. Use the arrow keys to try another comparison of the same records.
+
+Run `build/ui/apps/desktop/test_desktop emptyViews` on a display to exercise all four actions with synthetic data and reopen the saved excluded import.
+
 ## Match labels
 
 On Ordered lines, **○ Optional** marks a pair that appears in some optimal alignments and **● Required** marks a pair in every optimum. **− Omitted** and **+ Added** refer to gaps in the displayed alignment. A gap can become a match when you switch pairings.

@@ -1,5 +1,6 @@
 #include "workspace.hpp"
 #include "history_table.hpp"
+#include "mapp/import_revision.hpp"
 #include "preference_transfer_dialog.hpp"
 #include <QAction>
 #include <QApplication>
@@ -39,6 +40,8 @@
 
 namespace desktop {
 namespace {
+constexpr auto startHistory =
+    "Open the delivery example (Ctrl+D) or a pair of local texts (Ctrl+O).";
 QLabel* label(QString text, QString id) {
     auto* l = new QLabel(text);
     l->setObjectName(id);
@@ -94,6 +97,23 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     header->addWidget(filter);
     visible = label("", "visibleRows");
     header->addWidget(visible);
+    emptyHistory = label(startHistory, "emptyHistory");
+    side->addWidget(emptyHistory);
+    recoverHistory = new QPushButton;
+    recoverHistory->setObjectName("recoverHistory");
+    recoverHistory->setFocusPolicy(Qt::StrongFocus);
+    recoverHistory->hide();
+    side->addWidget(recoverHistory, 0, Qt::AlignLeft);
+    connect(recoverHistory, &QPushButton::clicked, this, [this] {
+        if (!rows.hasSource() || rows.total())
+            return;
+        if (rows.snapshot().rows.empty()) {
+            reviewExclusions();
+        } else {
+            filter->clear();
+            filter->setFocus();
+        }
+    });
     historyPane = new HistoryPane(rows);
     history = historyPane->mainView();
     side->addWidget(historyPane, 2);
@@ -115,6 +135,7 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     slotInfo = label("A   Unassigned     /     B   Unassigned", "slots");
     panel->addWidget(slotInfo);
     diff = new Comparison;
+    connect(diff, &Comparison::reviewTextRequested, this, &Workspace::reviewUnavailableText);
     panel->addWidget(diff, 1);
     split->addWidget(pane);
     split->addWidget(right);
@@ -403,6 +424,21 @@ void Workspace::refreshPins() {
 }
 void Workspace::refresh() {
     refreshPins();
+    emptyHistory->setVisible(!rows.total());
+    recoverHistory->setVisible(!rows.total() && rows.hasSource() &&
+                               (!rows.snapshot().rows.empty() || !rows.snapshot().skipped.empty()));
+    if (!rows.total()) {
+        if (rows.hasSource() && !rows.snapshot().rows.empty()) {
+            emptyHistory->setText("The filter hides all history rows. Clear it to see them again.");
+            recoverHistory->setText("Clear filter");
+        } else if (rows.hasSource() && !rows.snapshot().skipped.empty()) {
+            emptyHistory->setText(
+                "No rows were retained. Review the entries skipped during import.");
+            recoverHistory->setText("Review import exclusions");
+        } else {
+            emptyHistory->setText(startHistory);
+        }
+    }
     auto* r = chosen ? rows.lookup(*chosen) : nullptr;
     details->setText(r ? describe(chosen) : "No occurrence selected");
     preview->setPlainText(r && r->body == mapp::har::BodyState::present
@@ -415,6 +451,46 @@ void Workspace::refresh() {
             .arg(historySortDescription(currentHistorySort(), reverse->isChecked()))
             .arg(context()));
 }
+void Workspace::reviewExclusions() {
+    const auto& source = rows.snapshot();
+    auto* dialog = new QDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle("Import exclusions");
+    dialog->resize(520, 360);
+    auto* layout = new QVBoxLayout(dialog);
+    layout->addWidget(label("Excluded entries did not pass import review. Invalid entries could "
+                            "not be read. Oversized entries exceeded an import limit.",
+                            "exclusionHelp"));
+    auto* report = new QPlainTextEdit;
+    report->setObjectName("exclusionReport");
+    report->setAccessibleName("Skipped entries by source number");
+    report->setReadOnly(true);
+    report->setTabChangesFocus(true);
+    report->setPlainText(QString::fromStdString(mapp::describe_import(
+        mapp::ImportedRevision{rows.revision(), source.rows.size(), source.skipped})));
+    layout->addWidget(report);
+    auto* close = new QDialogButtonBox(QDialogButtonBox::Close);
+    layout->addWidget(close);
+    connect(close, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+    connect(this, &Workspace::sourceChanging, dialog, &QDialog::reject);
+    restoreFocusOnClose(dialog);
+    dialog->open();
+    report->setFocus();
+}
+
+void Workspace::reviewUnavailableText() {
+    if (!slotA || !slotB)
+        return;
+    const auto id = rows.lookup(*slotA)->body != mapp::har::BodyState::present ? *slotA : *slotB;
+    if (rows.position(id) < 0)
+        filter->clear();
+    const auto pos = rows.position(id);
+    while (pos >= rows.rowCount() && rows.canFetchMore())
+        rows.fetchMore();
+    history->setCurrentIndex(historyPane->indexForRow(pos));
+    history->setFocus();
+}
+
 const std::vector<mapp::HistorySort>& Workspace::currentHistorySort() const {
     return recalledSort ? *recalledSort : rows.sort();
 }
@@ -437,7 +513,9 @@ void Workspace::assign(bool a) {
         return;
     }
     (a ? slotA : slotB) = chosen;
-    diff->clear("Press Ctrl+Enter to compare the assigned texts.");
+    diff->clear(!slotA   ? "Select a history row and press Alt+A to assign A."
+                : !slotB ? "Select a history row and press Alt+B to assign B."
+                         : "Press Ctrl+Enter to compare the assigned texts.");
     refresh();
 }
 void Workspace::compare() {
