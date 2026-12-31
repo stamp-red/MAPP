@@ -554,9 +554,9 @@ Define the observer and what they are permitted to see. Hold project A, shared s
 **ISO-02** · Verify the test harness itself with two synthetic distributions. One emits 00 or 11 equally often. The other emits 01 or 10 equally often. Individual positions have identical frequencies. Complete pairs distinguish them every time. A harness checking columns independently must fail this control.
 
 - [x] [MAP-036] Partition caches, indexes, job queues, local settings, temporary files and recent searches by project. [Project lifetime contract](docs/desktop.md#project-lifetime-and-background-imports-map-036)
-- [ ] [MAP-019] Close a project while work is pending and verify that no result appears in the next project.
-- [ ] [MAP-019] Publish tested observers, sequences, horizons and known omissions. Mark missing cases untested.
-- [ ] [MAP-019] Treat passing finite checks as evidence for those checks. Any broader isolation claim needs a separate model and review.
+- [x] [MAP-019] Close a project while work is pending and verify that no result appears in the next project.
+- [x] [MAP-019] Publish tested observers, sequences, horizons and known omissions. Mark missing cases untested. [ISO-01 and ISO-02 report](docs/verification/map019-project-isolation.md)
+- [x] [MAP-019] Treat passing finite checks as evidence for those checks. Any broader isolation claim needs a separate model and review.
 
 ### How a research result enters a release
 
