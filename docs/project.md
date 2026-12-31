@@ -35,6 +35,8 @@ The index includes approved methods, route labels, available body text, selected
 
 Each open `Project` builds its own index in memory on the first nonempty lookup. Later lookups load only newer committed observation revisions and notebook results. The index tracks adjacent byte pairs to narrow the candidates and verifies each literal against the saved text. Single-byte queries scan the cached fields. Memory use grows with the indexed text and the number of distinct byte pairs per row or result. Call `project.rebuild_text_index()` to discard the cache and reread the committed data. Closing the project releases the cache without writing an index file.
 
+The [desktop search](desktop.md#search-text) uses the same field projection to count individual matches with optional case folding. For whole-project searches, `text_sources()` captures the revision and notebook IDs in one SQLite statement. `load(revision)` and `note(result)` then read those immutable records on demand from the owning project. Each batch yields to the UI between groups of search operations. Loading a single saved revision is synchronous.
+
 Run `ctest --preset core-debug -R '^project$' --output-on-failure` to compare incremental lookups, a rebuild and a reopened project against a direct scan of repeated rows, accented text and edited notes.
 
 ## One local writer

@@ -60,6 +60,9 @@ class Rows final : public QAbstractTableModel {
     const Snapshot& snapshot() const {
         return *source;
     }
+    std::shared_ptr<const Snapshot> sharedSnapshot() const {
+        return source;
+    }
     int total() const {
         return int(selection.ordinals.size());
     }

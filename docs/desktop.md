@@ -22,6 +22,18 @@ Use a display or prefix the test command with `xvfb-run -a env` on Linux. Withou
 
 For an independent check, run `build/core-debug/mapp compare fixtures/lines-v1/before.txt fixtures/lines-v1/after.txt --explain`. Expect Different, exit 1, two retained lines and the required and optional pairs above.
 
+## Search text
+
+Press Ctrl+Alt+F or choose **History → Search text**. Enter a literal phrase, choose a scope and press Return in **Find**. **Match case** distinguishes `café` from `CAFÉ`. Punctuation is literal. Search counts non-overlapping occurrences within each field, so two copies of a phrase in one row count as two matches in one record.
+
+- **Selection** searches the current visible History row. This choice requires a selection.
+- **Snapshot** searches every admitted row in the displayed source, including rows hidden by filters or paging. A local text pair is a session snapshot.
+- **Project** searches the saved observation revisions and notebook results present at the start. This scope requires an open project and excludes unsaved inputs.
+
+The [approved text fields](project.md#project-text-index) are the same in all scopes. The desktop uses Qt text matching and shows the first 200 matching records by source revision and row ordinal or note number. Counts cover every match when the status reads **Complete**. **Cancel search** leaves the partial count marked **Incomplete**. A failed read also leaves an incomplete result. Changing the query, case option or scope discards the previous count. Escape closes the dialog. Replacing the source closes its search as well.
+
+Run `build/ui/apps/desktop/test_projects textSearch` to verify all three scopes, case options, cancellation and project switching. Set `MAPP_SHOTS` to an existing temporary directory to capture `text-search.png` with synthetic results.
+
 ## Build a history filter
 
 Press Ctrl+Shift+F or choose History → Build history filter. Use Tab and Shift+Tab between controls, arrow keys in lists and Space to switch a condition on or off. Choose **Match all groups** or **Match any group**. Each group can require all or any of its active conditions. A group with no active conditions has no effect.

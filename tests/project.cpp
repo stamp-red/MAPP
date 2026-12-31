@@ -107,6 +107,10 @@ void text_index(const std::filesystem::path& path, const std::filesystem::path& 
 
         ComparisonNote note{first, 1, 3, {}, "Title", "Author", "Tag", cafe + " earlier"};
         const auto original = project.save_note(note);
+        const auto frozen = project.text_sources();
+        check(frozen.revisions == revisions &&
+              frozen.results == std::vector<std::int64_t>{original});
+        check(project.note(original).note == note.note);
         check(project.find_text("earlier") == std::vector<TextHit>{{first, 0, original}});
 
         // A rolled-back save must leave no index entries, even if its ID is reused.
@@ -121,6 +125,13 @@ void text_index(const std::filesystem::path& path, const std::filesystem::path& 
         // Editing the annotation appends a result on the older observation revision.
         note.note = cafe + " later";
         const auto edited = project.save_note(note);
+        check(frozen.revisions.size() == 1 && frozen.results.size() == 1);
+        const auto all = project.text_sources();
+        check(all.revisions == revisions &&
+              all.results == std::vector<std::int64_t>{original, edited});
+        check(project.note(original).note == cafe + " earlier" &&
+              project.note(edited).note == cafe + " later");
+        rejected([&] { (void)project.note(edited + 1); });
         check(project.find_text("later") == std::vector<TextHit>{{first, 0, edited}});
         check(project.find_text("earlier") == std::vector<TextHit>{{first, 0, original}});
         for (const auto& term : terms) {

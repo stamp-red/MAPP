@@ -23,6 +23,7 @@
 #include <QTabWidget>
 #include <QTableView>
 #include <QThreadPool>
+#include <QTreeWidget>
 #include <QtTest>
 #include <atomic>
 #include <cmath>
@@ -144,9 +145,128 @@ class ProjectTest : public QObject {
     void pinnedProfiles();
     void casePairing();
     void historyFilter();
+    void textSearch();
     void staleLargeImportDoesNotCrossProjects_data();
     void staleLargeImportDoesNotCrossProjects();
 };
+
+void ProjectTest::textSearch() {
+    applyTheme();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto path = root.filePath("search.db");
+    const auto other = root.filePath("other.db");
+    {
+        mapp::Project file(QFile(path).filesystemFileName());
+        auto first = texts("café", "before");
+        first.rows.front().evidence = mapp::har::PreservedBytes{"raw-only"};
+        const auto key = file.save(first).value();
+        mapp::ComparisonNote note{key, 1, 2, {}, "Guide", "Reviewer", "", "Note-only"};
+        QVERIFY(file.save_note(note));
+        auto next = texts("café .* .*", "CAFÉ");
+        next.rows[1].ordinal = 3;
+        next.skipped.push_back({2, mapp::har::Reason::excluded});
+        for (size_t i = 4; i < 804; ++i)
+            next.rows.push_back({i, "TEXT", "bulk", 200, 0, mapp::har::MediaType::text_plain,
+                                 mapp::har::BodyState::present, "batch"});
+        QVERIFY(file.save(next));
+    }
+    Preferences prefs(root.filePath("preferences.json"));
+    Workspace w(prefs);
+    QVERIFY(w.openProject(path));
+    focus(w);
+    w.findChild<QLineEdit*>("filter")->setText("Before");
+    QCOMPARE(model(w).rowCount(), 1);
+    const auto before = state(w);
+    QTest::keyClick(history(w), Qt::Key_F, Qt::ControlModifier | Qt::AltModifier);
+    auto* dialog = w.findChild<QDialog*>("textSearch");
+    QVERIFY(dialog);
+    QTRY_VERIFY(dialog->isActiveWindow());
+    auto* term = dialog->findChild<QLineEdit*>();
+    auto* scope = dialog->findChild<QComboBox*>();
+    auto* sensitive = dialog->findChild<QCheckBox*>();
+    auto* cancel = dialog->findChild<QPushButton*>("cancelSearch");
+    auto* status = dialog->findChild<QLabel*>("searchStatus");
+    auto* results = dialog->findChild<QTreeWidget*>();
+    QVERIFY(term && scope && sensitive && cancel && status && results);
+    QVERIFY(term->hasFocus());
+    QCOMPARE(scope->count(), 3);
+    auto start = [&](QString query) {
+        term->setText(query);
+        QTest::keyClick(term, Qt::Key_Return);
+        QVERIFY(dialog->isVisible());
+    };
+    auto complete = [&](int count, int hits) {
+        QTRY_VERIFY(status->text().startsWith("Complete"));
+        QCOMPARE(status->text(), QString("Complete    ·    %1 %2 in %3 %4")
+                                     .arg(count)
+                                     .arg(count == 1 ? "match" : "matches")
+                                     .arg(hits)
+                                     .arg(hits == 1 ? "record" : "records"));
+        QCOMPARE(results->topLevelItemCount(), hits);
+        QVERIFY(!cancel->isEnabled());
+    };
+    for (bool exact : {false, true}) {
+        sensitive->setChecked(exact);
+        QTest::keyClick(scope, Qt::Key_Home);
+        QVERIFY(scope->currentText().startsWith("Selection"));
+        start("café");
+        complete(1, 1);
+        QTest::keyClick(scope, Qt::Key_Down);
+        QVERIFY(scope->currentText().startsWith("Snapshot"));
+        start("café");
+        complete(exact ? 1 : 2, exact ? 1 : 2);
+        QTest::keyClick(scope, Qt::Key_Down);
+        QVERIFY(scope->currentText().startsWith("Project"));
+        start("café");
+        complete(exact ? 2 : 3, exact ? 2 : 3);
+        QCOMPARE(results->topLevelItem(0)->text(0), "r1");
+        QCOMPARE(results->topLevelItem(1)->text(0), "r2");
+        if (!exact) {
+            QCOMPARE(results->topLevelItem(2)->text(1), "Row #3");
+            if (auto folder = qEnvironmentVariable("MAPP_SHOTS"); !folder.isEmpty())
+                QVERIFY(dialog->grab().save(folder + "/text-search.png"));
+        }
+    }
+    start(".*");
+    complete(2, 1);
+    QCOMPARE(results->topLevelItem(0)->text(2), "2");
+    start("raw-only");
+    complete(0, 0);
+    start("Note-only");
+    complete(1, 1);
+    QCOMPARE(results->topLevelItem(0)->text(1), "Note #1");
+
+    // Cancel with an advance already queued. Complete another scan before
+    // delivering that queued callback, then verify the exact final result.
+    scope->setCurrentIndex(1);
+    start("batch");
+    QVERIFY(cancel->isEnabled());
+    QVERIFY(results->topLevelItemCount() > 0 && results->topLevelItemCount() < 800);
+    cancel->click();
+    QVERIFY(status->text().startsWith("Incomplete · Canceled"));
+    scope->setCurrentIndex(0);
+    start(".*");
+    complete(2, 1);
+    QCoreApplication::processEvents();
+    complete(2, 1);
+    QCOMPARE(state(w), before);
+
+    scope->setCurrentIndex(1);
+    start("batch");
+    QTRY_VERIFY(status->text().startsWith("Complete"));
+    QVERIFY(status->text().contains("800 matches"));
+    QVERIFY(status->text().contains("Showing first 200"));
+    QCOMPARE(results->topLevelItemCount(), 200);
+    scope->setCurrentIndex(2);
+    start("batch");
+    QVERIFY(cancel->isEnabled());
+    QPointer<QDialog> previous(dialog);
+    QVERIFY(w.createProject(other));
+    QTRY_VERIFY(!previous);
+    QCOMPARE(model(w).rowCount(), 0);
+    QVERIFY(!w.statusBar()->currentMessage().contains("batch"));
+}
 
 void ProjectTest::casePairing() {
     applyTheme();
