@@ -27,6 +27,16 @@ Use ordinary filenames. The special name `:memory:` and SQLite `file:` URIs are 
 
 Run `ctest --preset core-debug -R '^project$' -V` to exercise rollback after a conflicting ordinal, cancellation, policy changes, embedded NULs, index reconstruction and project separation.
 
+## Project text index
+
+Call `project.find_text("delivery")` for one hit per matching saved HAR observation or notebook result. Matching is case-sensitive and compares exact UTF-8 bytes within each field. An empty query returns no hits. Repeated rows keep their original one-based ordinals, including gaps. Each saved edit of a note keeps its own result number. Hits are ordered by project revision, then notes by result number followed by observations in source order.
+
+The index includes approved methods, route labels, available body text, selected field names, present field values and case IDs. It also covers notebook names, author labels, tags and commentary. Skipped rows, withheld values, raw byte evidence, import metadata, offline event transcripts and live data stay outside the index.
+
+Each open `Project` builds its own index in memory on the first nonempty lookup. Later lookups load only newer committed observation revisions and notebook results. The index tracks adjacent byte pairs to narrow the candidates and verifies each literal against the saved text. Single-byte queries scan the cached fields. Memory use grows with the indexed text and the number of distinct byte pairs per row or result. Call `project.rebuild_text_index()` to discard the cache and reread the committed data. Closing the project releases the cache without writing an index file.
+
+Run `ctest --preset core-debug -R '^project$' --output-on-failure` to compare incremental lookups, a rebuild and a reopened project against a direct scan of repeated rows, accented text and edited notes.
+
 ## Pinned comparison profiles
 
 The [profile registry](../libs/model/include/mapp/profile.hpp) gives each comparison rule an immutable numeric ID. It resolves to a name, version, input representation and canonical options in key order. All equality options are fixed for these versions. Changing an option requires a new ID. Alignment choice, display direction, selected occurrences and the input revision are stored alongside the ID.

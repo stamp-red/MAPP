@@ -1,5 +1,6 @@
 #include "mapp/project.hpp"
 #include "live_codec.hpp"
+#include "text_index.hpp"
 
 #ifdef _MSC_VER
 #include <winsqlite/winsqlite3.h>
@@ -263,7 +264,7 @@ template <class T> T tag(std::int64_t value, T last) {
 }
 constexpr auto note_select =
     "SELECT result,rev,a,b,profile,second,transposed,line_a,line_b,name,author,tags,note,"
-    "bookmarked FROM comparison_note ORDER BY result DESC";
+    "bookmarked FROM comparison_note";
 
 void validate_note(sqlite3* db, const ComparisonNote& note) {
     const auto& s = note.selection;
@@ -470,6 +471,7 @@ bool can_refine(const std::optional<LiveResponse>& before,
 struct Project::Storage {
     sqlite3* db = nullptr;
     std::string id;
+    project_detail::TextIndex text_index;
     ~Storage() {
         if (db)
             sqlite3_close(db);
@@ -805,10 +807,8 @@ std::int64_t Project::save_note(const ComparisonNote& note) {
     return result;
 }
 
-std::vector<ComparisonNote> Project::notes() const {
-    auto db = storage->db;
-    Statement rows(db, note_select);
-    std::vector<ComparisonNote> result;
+namespace {
+ComparisonNote read_note(sqlite3* db, const std::string& project, Statement& rows) {
     auto ordinal = [&](int column) {
         const auto value = rows.integer(column);
         require(std::in_range<std::size_t>(value));
@@ -819,23 +819,78 @@ std::vector<ComparisonNote> Project::notes() const {
         require(value == 0 || value == 1);
         return value == 1;
     };
-    while (rows.next()) {
-        ComparisonNote note{
-            {id(), rows.integer(1)},
-            ordinal(2),
-            ordinal(3),
-            {static_cast<SavedProfile>(rows.integer(4)), flag(5), flag(6), ordinal(7), ordinal(8)},
-            rows.string(9),
-            rows.string(10),
-            rows.string(11),
-            rows.string(12),
-            flag(13),
-            rows.integer(0)};
-        require(note.result > 0);
-        validate_note(db, note);
-        result.push_back(std::move(note));
-    }
+    ComparisonNote note{
+        {project, rows.integer(1)},
+        ordinal(2),
+        ordinal(3),
+        {static_cast<SavedProfile>(rows.integer(4)), flag(5), flag(6), ordinal(7), ordinal(8)},
+        rows.string(9),
+        rows.string(10),
+        rows.string(11),
+        rows.string(12),
+        flag(13),
+        rows.integer(0)};
+    require(note.result > 0);
+    validate_note(db, note);
+    return note;
+}
+} // namespace
+
+std::vector<ComparisonNote> Project::notes() const {
+    auto db = storage->db;
+    const auto sql = std::string(note_select) + " ORDER BY result DESC";
+    Statement rows(db, sql.c_str());
+    std::vector<ComparisonNote> result;
+    while (rows.next())
+        result.push_back(read_note(db, id(), rows));
     return result;
+}
+
+void Project::refresh_text_index() const {
+    auto& index = storage->text_index;
+    auto db = storage->db;
+    try {
+        // Capture both append-only ID sequences together, then release the read
+        // lock before building postings from each immutable revision.
+        std::vector<std::int64_t> revisions, results;
+        {
+            Statement ids(db, "SELECT 0,id FROM revision WHERE id>? UNION ALL "
+                              "SELECT 1,result FROM comparison_note WHERE result>? ORDER BY 1,2");
+            ids.number(1, index.revision);
+            ids.number(2, index.result);
+            while (ids.next())
+                (ids.integer(0) == 0 ? revisions : results).push_back(ids.integer(1));
+        }
+        for (auto number : revisions) {
+            const Revision source{id(), number};
+            index.add(source, load(source));
+        }
+        const auto sql = std::string(note_select) + " WHERE result=?";
+        for (auto number : results) {
+            Statement note(db, sql.c_str());
+            note.number(1, number);
+            require(note.next());
+            auto saved = read_note(db, id(), note);
+            require(!note.next());
+            index.add(std::move(saved));
+        }
+    } catch (...) {
+        // A failed append can leave incomplete postings. Retry from scratch.
+        index = {};
+        throw;
+    }
+}
+
+std::vector<TextHit> Project::find_text(std::string_view literal) const {
+    if (literal.empty())
+        return {};
+    refresh_text_index();
+    return storage->text_index.find(literal);
+}
+
+void Project::rebuild_text_index() const {
+    storage->text_index = {};
+    refresh_text_index();
 }
 
 std::uint64_t Project::reserve_live_generation() {
