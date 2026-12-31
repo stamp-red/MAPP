@@ -549,8 +549,13 @@ void DesktopTest::savedFields() {
     row("Request", "4", "X-Option", "3", "Removed");
     QVERIFY(label(*dialog, "fieldEvidence").contains("withheld"));
     QVERIFY(value->toPlainText().isEmpty());
+    key(Qt::Key_Tab);
+    QTRY_VERIFY(value->hasFocus());
+    QVERIFY(!value->isUndoRedoEnabled());
     key(Qt::Key_Z, Qt::ControlModifier);
     QVERIFY(value->toPlainText().isEmpty());
+    key(Qt::Key_Backtab, Qt::ShiftModifier);
+    QTRY_VERIFY(table->hasFocus());
     capture(*dialog, "field-removed");
     key(Qt::Key_Down);
     row("Request", "5", "Set-COOKIE", "1", "Removed");
@@ -612,6 +617,10 @@ void DesktopTest::fieldRepresentations() {
         key(Qt::Key_I, Qt::ControlModifier);
         QTRY_VERIFY(QApplication::activeModalWidget());
         QPointer<QWidget> dialog = QApplication::activeModalWidget();
+        auto* table = dialog->findChild<QTableWidget*>("fieldTable");
+        QVERIFY(table);
+        // A modal widget can exist before the window system moves focus to it.
+        QTRY_VERIFY(table->hasFocus());
         QVERIFY(label(*dialog, "fieldRecord").contains("Slot B"));
         QVERIFY(label(*dialog, "fieldBody").contains(body));
         QVERIFY(!label(*dialog, "fieldBody").contains("OMIT_BYTES"));
