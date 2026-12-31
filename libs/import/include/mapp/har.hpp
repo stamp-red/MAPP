@@ -6,6 +6,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -25,6 +26,28 @@ struct Approval {
 // Caller supplies decisions bound to this exact input, keyed by one-based source ordinal.
 using Review = std::function<std::optional<Approval>(std::size_t)>;
 
+// Optional local decisions bound to an archive, source row and one-based header position.
+enum class FieldPermission { redact, keep };
+struct FieldChoice {
+    std::string name;
+    FieldPermission permission = FieldPermission::redact;
+};
+using FieldChoices = std::map<std::size_t, FieldChoice>;
+struct DetailApproval {
+    FieldChoices request{}, response{};
+};
+using DetailReview = std::map<std::size_t, DetailApproval>;
+
+enum class FieldState { missing, removed, present };
+[[nodiscard]] bool may_save_field_value(std::string_view name);
+struct Field {
+    std::size_t position;
+    std::string name;
+    FieldState state;
+    std::string value;
+    bool operator==(const Field&) const = default;
+};
+
 enum class BodyState { unavailable, removed, unsupported, truncated, present };
 enum class MediaType { unavailable, unsupported, text_plain, application_json };
 struct Record {
@@ -35,6 +58,7 @@ struct Record {
     MediaType media_type;
     BodyState body;
     std::string text; // Populated only for present text.
+    std::vector<Field> request_fields{}, response_fields{};
     bool operator==(const Record&) const = default;
 };
 
@@ -58,5 +82,5 @@ using Result = std::variant<ArchiveError, Snapshot>;
 
 // Read a binary stream. No records are published on an archive-level failure.
 [[nodiscard]] Result import_archive(std::istream& source, const Review& review = {},
-                                    Limits limits = {});
+                                    Limits limits = {}, const DetailReview& details = {});
 } // namespace mapp::har

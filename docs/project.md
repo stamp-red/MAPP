@@ -1,6 +1,6 @@
 # Project storage
 
-Open one trusted local SQLite file per project with `mapp::Project`. The library initializes an empty database with application ID MAPP and schema version 2 inside a transaction. Opening a version 1 database adds the eviction count with a default of zero. Unknown versions are refused. The random 128-bit project ID lives in the database, so moving a file preserves its identity. A copy is a copy of the same project. Use a new file to start an independent project.
+Open one trusted local SQLite file per project with `mapp::Project`. The library initializes an empty database with application ID MAPP and schema version 3 inside a transaction. Opening a version 1 database adds the eviction count with a default of zero. Version 3 adds ordered per-side fields. Older revisions have empty field selections. Unknown versions are refused. The random 128-bit project ID lives in the database, so moving a file preserves its identity. A copy is a copy of the same project. Use a new file to start an independent project.
 
 Pass an approved, frozen `har::Snapshot` to `save`. Supply a policy identifier without private details. The writer stores the policy, approved fields and skipped ordinals with reason codes in one transaction. Each successful save returns a fresh project-qualified revision, including when a policy changes. Cancellation before commit returns no revision. Failures throw `ProjectError` without paths or source text. Both leave the last committed revision intact.
 

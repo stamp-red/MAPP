@@ -73,6 +73,10 @@ target_link_libraries(mapp PRIVATE mapp_compare mapp_history)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(test_saved_fields tests/saved-fields.cpp)
+    target_link_libraries(test_saved_fields PRIVATE mapp_history)
+    add_test(NAME saved_fields COMMAND test_saved_fields)
+
     add_test(NAME saved_cli COMMAND ${CMAKE_COMMAND}
         "-DMAPP=$<TARGET_FILE:mapp>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/saved-cli.cmake")
 

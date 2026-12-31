@@ -4,8 +4,8 @@
 
 namespace mapp {
 ImportReport import_revision(Project& project, std::istream& source, const har::Review& review,
-                             har::Limits limits) {
-    auto parsed = har::import_archive(source, review, limits);
+                             har::Limits limits, const har::DetailReview& details) {
+    auto parsed = har::import_archive(source, review, limits, details);
     if (auto error = std::get_if<har::ArchiveError>(&parsed))
         return *error;
     auto& snapshot = std::get<har::Snapshot>(parsed);
