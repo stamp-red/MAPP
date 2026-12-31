@@ -863,34 +863,47 @@ std::vector<ComparisonNote> Project::notes() const {
     return result;
 }
 
+ComparisonNote Project::note(std::int64_t result) const {
+    auto db = storage->db;
+    const auto sql = std::string(note_select) + " WHERE result=?";
+    Statement entry(db, sql.c_str());
+    entry.number(1, result);
+    require(entry.next());
+    auto saved = read_note(db, id(), entry);
+    require(!entry.next());
+    return saved;
+}
+
+namespace {
+TextSources collect_sources(sqlite3* db, const std::string& project, std::int64_t revision,
+                            std::int64_t result) {
+    TextSources sources;
+    Statement ids(db, "SELECT 0,id FROM revision WHERE id>? UNION ALL "
+                      "SELECT 1,result FROM comparison_note WHERE result>? ORDER BY 1,2");
+    ids.number(1, revision);
+    ids.number(2, result);
+    while (ids.next()) {
+        if (ids.integer(0) == 0)
+            sources.revisions.push_back({project, ids.integer(1)});
+        else
+            sources.results.push_back(ids.integer(1));
+    }
+    return sources;
+}
+} // namespace
+
+TextSources Project::text_sources() const {
+    return collect_sources(storage->db, id(), 0, 0);
+}
+
 void Project::refresh_text_index() const {
     auto& index = storage->text_index;
-    auto db = storage->db;
     try {
-        // Capture both append-only ID sequences together, then release the read
-        // lock before building postings from each immutable revision.
-        std::vector<std::int64_t> revisions, results;
-        {
-            Statement ids(db, "SELECT 0,id FROM revision WHERE id>? UNION ALL "
-                              "SELECT 1,result FROM comparison_note WHERE result>? ORDER BY 1,2");
-            ids.number(1, index.revision);
-            ids.number(2, index.result);
-            while (ids.next())
-                (ids.integer(0) == 0 ? revisions : results).push_back(ids.integer(1));
-        }
-        for (auto number : revisions) {
-            const Revision source{id(), number};
+        const auto sources = collect_sources(storage->db, id(), index.revision, index.result);
+        for (const auto& source : sources.revisions)
             index.add(source, load(source));
-        }
-        const auto sql = std::string(note_select) + " WHERE result=?";
-        for (auto number : results) {
-            Statement note(db, sql.c_str());
-            note.number(1, number);
-            require(note.next());
-            auto saved = read_note(db, id(), note);
-            require(!note.next());
-            index.add(std::move(saved));
-        }
+        for (auto number : sources.results)
+            index.add(note(number));
     } catch (...) {
         // A failed append can leave incomplete postings. Retry from scratch.
         index = {};

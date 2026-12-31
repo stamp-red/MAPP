@@ -79,6 +79,7 @@ class Workspace final : public QMainWindow {
     HistoryRules rules;
     QPushButton* filterConditions;
     void editConditions();
+    void searchText();
     void clearFilters();
     QLabel* emptyHistory;
     QPushButton* recoverHistory;

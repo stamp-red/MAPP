@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mapp/project.hpp"
+#include "mapp/search_fields.hpp"
 
 #include <algorithm>
 #include <tuple>
@@ -43,19 +43,8 @@ class TextIndex {
     void add(const Revision& source, har::Snapshot snapshot) {
         for (auto& row : snapshot.rows) {
             Document document{{source, row.ordinal, 0}, {}};
-            auto& fields = document.fields;
-            fields.push_back(std::move(row.method));
-            fields.push_back(std::move(row.route));
-            if (row.representation() != har::BodyRepresentation::unavailable)
-                fields.push_back(std::move(row.text));
-            if (row.case_id)
-                fields.push_back(std::move(row.case_id->value));
-            for (auto* side : {&row.request_fields, &row.response_fields})
-                for (auto& field : *side) {
-                    fields.push_back(std::move(field.name));
-                    if (field.state == har::FieldState::present)
-                        fields.push_back(std::move(field.value));
-                }
+            for_each_search_field(
+                row, [&](std::string& field) { document.fields.push_back(std::move(field)); });
             append(std::move(document));
         }
         revision = source.number;
@@ -63,10 +52,8 @@ class TextIndex {
 
     void add(ComparisonNote note) {
         Document document{{std::move(note.source), 0, note.result}, {}};
-        document.fields.push_back(std::move(note.name));
-        document.fields.push_back(std::move(note.author));
-        document.fields.push_back(std::move(note.tags));
-        document.fields.push_back(std::move(note.note));
+        for_each_search_field(
+            note, [&](std::string& field) { document.fields.push_back(std::move(field)); });
         append(std::move(document));
         result = note.result;
     }

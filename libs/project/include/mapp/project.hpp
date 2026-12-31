@@ -53,6 +53,13 @@ struct TextHit {
     bool operator==(const TextHit&) const = default;
 };
 
+// Capture the append-only source IDs together. A search can then read one
+// revision or notebook result at a time without retaining a database lock.
+struct TextSources {
+    std::vector<Revision> revisions;
+    std::vector<std::int64_t> results;
+};
+
 struct ProjectError : std::runtime_error {
     ProjectError() : std::runtime_error("Project storage operation failed") {}
 };
@@ -98,6 +105,8 @@ class Project {
     // Append-only comparison snapshots. These never advance the observation revision.
     [[nodiscard]] std::int64_t save_note(const ComparisonNote& note);
     [[nodiscard]] std::vector<ComparisonNote> notes() const;
+    [[nodiscard]] ComparisonNote note(std::int64_t result) const;
+    [[nodiscard]] TextSources text_sources() const;
 
     // Case-sensitive literal lookup over committed observations and notes.
     // Refreshes this connection's in-memory index on demand. Empty input has no hits.
