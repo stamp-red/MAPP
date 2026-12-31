@@ -280,6 +280,13 @@ QString Preferences::apply(Draft draft) {
     }
     return error;
 }
+QString Preferences::forgetProject(const std::string& project) {
+    if (!projectId(project))
+        return "Invalid project identifier.";
+    auto draft = begin(project);
+    draft.next.erase(project);
+    return apply(std::move(draft));
+}
 QString Preferences::edit(const std::string& key, Scope scope, const std::string& project,
                           std::optional<Value> value) {
     auto draft = begin(project);

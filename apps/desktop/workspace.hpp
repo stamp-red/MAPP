@@ -62,6 +62,7 @@ class Workspace final : public QMainWindow {
     std::unique_ptr<mapp::Project> project;
     std::filesystem::path projectPath;
     void showStorage();
+    void deleteProject();
     std::optional<int> importLimit() const;
     bool draft = false;
     void commitPair();

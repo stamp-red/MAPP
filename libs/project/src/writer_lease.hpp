@@ -43,6 +43,36 @@ class WriterLease {
         locked = true;
     }
 
+    bool owns(const std::filesystem::path& file) const {
+        BY_HANDLE_FILE_INFORMATION held{};
+        if (!locked || !GetFileInformationByHandle(handle, &held))
+            return false;
+        const auto candidate =
+            CreateFileW(file.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (candidate == INVALID_HANDLE_VALUE)
+            return false;
+        const bool same = matches(candidate, held);
+        CloseHandle(candidate);
+        return same;
+    }
+
+    // SQLite and the lease deny deletion while open. After SQLite closes, exchange the
+    // lease for an exclusive delete handle. Never remove by name after the exchange.
+    bool remove(const std::filesystem::path& file) {
+        BY_HANDLE_FILE_INFORMATION held{};
+        if (!locked || !GetFileInformationByHandle(handle, &held))
+            return false;
+        CloseHandle(handle);
+        locked = false;
+        handle = CreateFileW(file.c_str(), DELETE | FILE_READ_ATTRIBUTES, 0, nullptr, OPEN_EXISTING,
+                             FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        FILE_DISPOSITION_INFO disposition{TRUE};
+        return handle != INVALID_HANDLE_VALUE && matches(handle, held) &&
+               SetFileInformationByHandle(handle, FileDispositionInfo, &disposition,
+                                          sizeof(disposition));
+    }
+
     ~WriterLease() {
         if (locked)
             UnlockFileEx(handle, 0, 1, 0, &region);
@@ -51,6 +81,15 @@ class WriterLease {
     }
 
   private:
+    static bool matches(HANDLE candidate, const BY_HANDLE_FILE_INFORMATION& held) {
+        BY_HANDLE_FILE_INFORMATION info{};
+        return GetFileInformationByHandle(candidate, &info) &&
+               !(info.dwFileAttributes &
+                 (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
+               info.nNumberOfLinks == 1 && info.dwVolumeSerialNumber == held.dwVolumeSerialNumber &&
+               info.nFileIndexHigh == held.nFileIndexHigh &&
+               info.nFileIndexLow == held.nFileIndexLow;
+    }
     HANDLE handle = INVALID_HANDLE_VALUE;
     OVERLAPPED region{};
     bool locked = false;
@@ -79,7 +118,19 @@ class WriterLease {
         // The previous writer may have removed the directory between open and flock.
         if (!same_directory())
             throw ProjectError{};
+        device = db.st_dev;
+        inode = db.st_ino;
         remove_on_close = created;
+    }
+
+    bool owns(const std::filesystem::path& file) const {
+        struct stat db{};
+        return same_directory() && ::lstat(file.c_str(), &db) == 0 && S_ISREG(db.st_mode) &&
+               db.st_nlink == 1 && db.st_dev == device && db.st_ino == inode;
+    }
+
+    bool remove(const std::filesystem::path& file) const {
+        return owns(file) && ::unlink(file.c_str()) == 0;
     }
 
     ~WriterLease() {
@@ -97,6 +148,8 @@ class WriterLease {
                held.st_dev == current.st_dev && held.st_ino == current.st_ino;
     }
     int descriptor = -1;
+    dev_t device{};
+    ino_t inode{};
     std::filesystem::path directory;
     bool remove_on_close = false;
 #endif

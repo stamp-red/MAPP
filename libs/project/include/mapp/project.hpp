@@ -94,6 +94,11 @@ class Project {
     [[nodiscard]] static std::string read_existing_id(const std::filesystem::path& file);
     [[nodiscard]] const std::string& id() const noexcept;
     [[nodiscard]] bool read_only() const noexcept;
+    // Local deletion requires the original writer, a matching regular file and no
+    // outstanding SQLite recovery files. The final attempt consumes the writer.
+    [[nodiscard]] bool can_remove(const std::filesystem::path& file) const;
+    [[nodiscard]] static bool remove_local(std::unique_ptr<Project> writer,
+                                           const std::filesystem::path& file);
     [[nodiscard]] std::optional<Revision> latest() const;
     // Committed HTTP snapshots in source order, independent of the current History view.
     [[nodiscard]] std::vector<Revision> revisions() const;
