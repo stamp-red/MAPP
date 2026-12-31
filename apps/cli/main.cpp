@@ -1,4 +1,5 @@
 #include "explain.hpp"
+#include "history.hpp"
 #include "input.hpp"
 #include "json.hpp"
 #include "mapp/lines.hpp"
@@ -15,6 +16,9 @@ using namespace std::string_view_literals;
 constexpr auto usage =
     "Usage: mapp compare LEFT RIGHT [--profile lines-v1] [--format text|json] [--explain]\n"
     "       mapp profile describe lines-v1\n"
+    "       mapp import FILE --policy review-v1 --project DB [--approve ORD METHOD LABEL BODY]...\n"
+    "       mapp compare-saved DB LEFT_REV LEFT_ORD RIGHT_REV RIGHT_ORD\n"
+    "BODY is approve, omit, redacted or truncated. No rows are approved by default.\n"
     "JSON includes both input texts. Use --explain with text output only.\n";
 
 int diagnostic(Outcome outcome, bool json, std::string_view side = {},
@@ -100,6 +104,11 @@ int compare(const char* left, const char* right, bool json, bool explain) {
 }
 
 int run(int argc, char** argv, bool json) {
+    if (argc >= 2 && (argv[1] == "import"sv || argv[1] == "compare-saved"sv)) {
+        if (auto result = cli::history(argc, argv))
+            return *result;
+        return diagnostic(InvalidRequest::invocation, false);
+    }
     if (argc == 2 && argv[1] == "--help"sv) {
         std::cout << usage;
         return 0;

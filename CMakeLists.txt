@@ -35,7 +35,8 @@ target_include_directories(mapp_import PUBLIC libs/import/include)
 target_link_libraries(mapp_import PUBLIC mapp_model)
 
 add_library(mapp_history STATIC
-    libs/history/src/history.cpp libs/history/src/saved_view.cpp libs/history/src/accounting.cpp)
+    libs/history/src/history.cpp libs/history/src/saved_view.cpp libs/history/src/accounting.cpp
+    libs/history/src/saved_comparison.cpp)
 target_include_directories(mapp_history PUBLIC libs/history/include)
 target_link_libraries(mapp_history PUBLIC mapp_import mapp_project)
 
@@ -67,11 +68,14 @@ if(MSVC)
 endif()
 target_compile_features(mapp_proxy PUBLIC cxx_std_20)
 
-add_executable(mapp apps/cli/main.cpp)
-target_link_libraries(mapp PRIVATE mapp_compare)
+add_executable(mapp apps/cli/main.cpp apps/cli/history.cpp)
+target_link_libraries(mapp PRIVATE mapp_compare mapp_history)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_test(NAME saved_cli COMMAND ${CMAKE_COMMAND}
+        "-DMAPP=$<TARGET_FILE:mapp>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/saved-cli.cmake")
+
     add_executable(test_proxy_ca tests/proxy-ca.cpp)
     target_link_libraries(test_proxy_ca PRIVATE mapp_proxy OpenSSL::SSL OpenSSL::Crypto)
     add_dependencies(test_proxy_ca mapp_openssl_build)
