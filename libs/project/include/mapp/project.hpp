@@ -67,6 +67,33 @@ struct ProjectError : std::runtime_error {
 struct ProjectInUse : ProjectError {};
 struct ProjectWriterBusy : ProjectInUse {};
 
+// Detached, immutable projection. Only Project can populate it, including
+// opaque profile IDs that ordinary note creation must refuse.
+class RevisionBackup final {
+    friend class Project;
+    RevisionBackup() = default;
+    Revision source;
+    har::Snapshot snapshot;
+    std::vector<ComparisonNote> notes;
+
+  public:
+    [[nodiscard]] std::int64_t number() const noexcept {
+        return source.number;
+    }
+    [[nodiscard]] std::size_t admitted() const noexcept {
+        return snapshot.rows.size();
+    }
+    [[nodiscard]] std::size_t skipped() const noexcept {
+        return snapshot.skipped.size();
+    }
+    [[nodiscard]] std::size_t evicted() const noexcept {
+        return snapshot.evicted;
+    }
+    [[nodiscard]] std::size_t results() const noexcept {
+        return notes.size();
+    }
+};
+
 struct EventRevision {
     std::string project;
     std::int64_t number;
@@ -113,6 +140,13 @@ class Project {
     [[nodiscard]] ComparisonNote note(std::int64_t result) const;
     [[nodiscard]] TextSources text_sources() const;
 
+    // Capture one committed revision with its own notes. Restore only into a
+    // fresh project, keeping its independent identity and the saved numbers.
+    [[nodiscard]] RevisionBackup backup(const Revision& revision) const;
+    // Validate an isolated, read-only backup payload before restoring.
+    [[nodiscard]] RevisionBackup read_backup() const;
+    void restore_backup(const RevisionBackup& backup);
+
     // Case-sensitive literal lookup over committed observations and notes.
     // Refreshes this connection's in-memory index on demand. Empty input has no hits.
     [[nodiscard]] std::vector<TextHit> find_text(std::string_view literal) const;
@@ -140,6 +174,8 @@ class Project {
     [[nodiscard]] LiveSnapshot load_live(const LiveRevision& revision) const;
 
   private:
+    std::optional<Revision> insert_snapshot(const har::Snapshot&, std::stop_token, std::int64_t);
+    std::int64_t insert_note(const ComparisonNote&);
     void refresh_text_index() const;
     struct Storage;
     std::unique_ptr<Storage> storage;

@@ -283,6 +283,17 @@ Run `build/ui/apps/desktop/test_projects comparisonTabs workspaceReset recovery`
 
 Run `ctest --test-dir build/ui -R '^desktop_projects$' --no-tests=error -V` on a display for cancellation, isolation, marker controls, reopening in a child process and invalid files.
 
+### Revision backups
+
+1. Choose **Project → Back up revision** and select a committed revision. The preview freezes that revision and its notebook results at selection time. It includes rows hidden by filters, approved original bytes, skipped positions and the eviction count. Inspecting a project read-only also permits backup. Drafts, other revisions, live and event history, clipboard contents, preferences, saved searches and layouts stay out.
+2. Enter a full local path ending in `.mapp-backup`. Check the counts and confirm that you will protect this unencrypted copy. **Save backup** always requires a new file. Keep private backups separate from portable evidence. The application does not track independent copies or delete them with a project.
+3. Use **Project → Validate or restore backup** even with no project open. Enter the full path of a trusted backup and choose **Validate**. Check the revision and counts. Escape closes the dialog without restoring. To continue, supply a new local project path ending in `.mapp` or `.db`, acknowledge the private contents and choose **Restore copy**. This uses the validated data held in memory. Validate again to refresh it.
+4. Open the new project with Ctrl+Shift+O in another window. The [restored revision](project.md#revision-backup-format) keeps its number, ordinals, notebook result numbers and profile IDs. A fresh project ID keeps the copy independent. The original window, its writer lock and any newer commits stay intact.
+
+Use a private, trusted, local folder outside settings and external synchronization. Both destinations require a filesystem supporting hard links and enough room for temporary files. Backup and validation use the system temporary directory for the clear-text database payload. Publication stages a private file beside the destination and atomically links the completed file under the new name. A short write or existing destination stops publication. The 512 MiB payload limit applies to the SQLite file. Processing is synchronous and large revisions can pause the window.
+
+Run `build/ui/apps/desktop/test_projects revisionBackup interruptedBackup` for the synthetic round trip, integrity checks, occupied paths and a simulated short write. Set `MAPP_SHOTS` to an existing directory to capture `revision-backup.png`.
+
 ### When another window or process is editing
 
 Open the same local project with Ctrl+Shift+O. **Cancel** keeps your current project. **Open read-only** displays the committed history and notebook. The title marks the session read-only. You can compare records and use Ctrl+Shift+R to load the latest commit or Ctrl+Alt+T to open it in a new tab. Commit text pair and Save comparison snapshot stay disabled. A read-only session leaves the saved workspace layout untouched. Preferences remain separate local settings.

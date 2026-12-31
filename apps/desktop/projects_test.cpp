@@ -1,3 +1,4 @@
+#include "backup.hpp"
 #include "mapp/project.hpp"
 #include "privacy-markers.hpp"
 #include "workspace.hpp"
@@ -162,6 +163,8 @@ class ProjectTest : public QObject {
     void deleteProject();
     void deletionGuards();
     void diagnostics();
+    void revisionBackup();
+    void interruptedBackup();
     void inaccessibleRetention();
     void staleLargeImportDoesNotCrossProjects_data();
     void staleLargeImportDoesNotCrossProjects();
@@ -1601,6 +1604,214 @@ void ProjectTest::diagnostics() {
                 ->toPlainText()
                 .endsWith("import_failure none\n"));
     dialog->close();
+}
+
+void ProjectTest::revisionBackup() {
+    applyTheme();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto source = root.filePath("current.db");
+    const auto saved = root.filePath("delivery.mapp-backup");
+    const auto restored = root.filePath("restored.db");
+    using mapp::Project;
+    mapp::Revision selected;
+    Snapshot expected;
+    std::vector<mapp::ComparisonNote> notes;
+    {
+        Project file(QFile(source).filesystemFileName());
+        const auto first = file.save(texts("other-revision", "initial")).value();
+        QCOMPARE(file.save_note({first, 1, 2, {}, "First", "Reader", "", "earlier-note"}), 1);
+        auto data = texts("first\nsecond", "second\nfirst");
+        data.rows[1].ordinal = 3;
+        data.rows[0].evidence = mapp::har::PreservedBytes{std::string("abc\0d", 5)};
+        data.rows[0].request_fields = {{1, "X-Label", mapp::har::FieldState::present, "a"}};
+        data.skipped.push_back({2, mapp::har::Reason::excluded});
+        data.evicted = 4;
+        selected = file.save(data).value();
+        expected = file.load(selected);
+        mapp::ComparisonNote note{
+            selected,   3,        1,    {mapp::SavedProfile::distinct_v1, false, true},
+            "Delivery", "Reader", "v2", "Keep this result",
+            true};
+        QCOMPARE(file.save_note(note), 2);
+        note.selection = {mapp::SavedProfile::lines_v1, true, false, 1, 2};
+        note.note = "Revised annotation";
+        QCOMPARE(file.save_note(note), 3);
+        notes = {file.note(3), file.note(2)};
+        QVERIFY(file.save(texts("newer-revision", "last")));
+    }
+
+    Preferences prefs(root.filePath("preferences.json"));
+    QVERIFY(prefs.edit("appearance.theme", Scope::user, "", std::string("dark")).isEmpty());
+    Workspace writer(prefs);
+    QVERIFY(writer.openProject(source));
+    const auto writerState = state(writer);
+    Workspace w(prefs);
+    focus(w);
+    QTimer::singleShot(30, &w, [] {
+        auto* prompt = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        QVERIFY(prompt);
+        for (auto* button : prompt->buttons())
+            if (button->text() == "Open read-only") {
+                button->click();
+                return;
+            }
+        prompt->reject();
+    });
+    QVERIFY(w.openProject(source));
+    QVERIFY(w.windowTitle().contains("Read-only"));
+    w.findChild<QLineEdit*>("filter")->setText("Before");
+    const auto before = state(w);
+    auto open = [&](const QString& name) {
+        for (auto* action : w.findChildren<QAction*>())
+            if (action->text() == name)
+                action->trigger();
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        QCOMPARE(QApplication::activeModalWidget()->objectName(), "revisionBackup");
+    };
+    open("Back up revision…");
+    auto* dialog = QApplication::activeModalWidget();
+    auto* choices = dialog->findChild<QComboBox*>("backupRevision");
+    QCOMPARE(choices->currentData().toLongLong(), 3);
+    QTest::keyClick(choices, Qt::Key_Down);
+    QCOMPARE(choices->currentData().toLongLong(), 2);
+    auto* summary = dialog->findChild<QLabel*>("backupSummary");
+    QVERIFY(summary->text().contains("2 rows"));
+    QVERIFY(summary->text().contains("2 notes"));
+    if (auto folder = qEnvironmentVariable("MAPP_SHOTS"); !folder.isEmpty())
+        QVERIFY(dialog->grab().save(folder + "/revision-backup.png"));
+    QTest::keyClick(choices, Qt::Key_Tab);
+    auto* destination = dialog->findChild<QLineEdit*>("backupDestination");
+    QTRY_VERIFY(destination->hasFocus());
+    destination->setText(saved);
+    auto* confirm = dialog->findChild<QPushButton*>("confirmBackup");
+    QVERIFY(!confirm->isEnabled());
+    auto* consent = dialog->findChild<QCheckBox*>("privateBackup");
+    QTest::keyClick(destination, Qt::Key_Tab);
+    QTRY_VERIFY(consent->hasFocus());
+    QTest::keyClick(consent, Qt::Key_Space);
+    QVERIFY(confirm->isEnabled());
+    QTest::keyClick(confirm, Qt::Key_Space);
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    QCOMPARE(state(w), before);
+    const auto package = contents(saved);
+    QVERIFY(package.startsWith("MAPP revision backup v1\n"));
+    QVERIFY(!package.contains("other-revision") && !package.contains("earlier-note") &&
+            !package.contains("newer-revision"));
+    QVERIFY(!package.contains(QByteArray::fromStdString(selected.project)));
+    QVERIFY(!validateBackup(source));
+
+    open("Validate or restore backup…");
+    dialog = QApplication::activeModalWidget();
+    const auto damaged = root.filePath("damaged.mapp-backup");
+    auto bad = package;
+    bad[bad.size() / 2] ^= 1;
+    writeFile(damaged, bad);
+    auto* path = dialog->findChild<QLineEdit*>("backupSource");
+    auto* target = dialog->findChild<QLineEdit*>("backupDestination");
+    auto* validate = dialog->findChild<QPushButton*>("validateBackup");
+    consent = dialog->findChild<QCheckBox*>("privateBackup");
+    confirm = dialog->findChild<QPushButton*>("confirmBackup");
+    target->setText(source);
+    path->setText(damaged);
+    validate->click();
+    QVERIFY(!consent->isEnabled() && !confirm->isEnabled());
+    path->setText(saved);
+    QTest::keyClick(validate, Qt::Key_Space);
+    consent->click();
+    QVERIFY(confirm->isEnabled());
+    path->clear();
+    QVERIFY(!consent->isChecked() && !confirm->isEnabled());
+    path->setText(saved);
+    validate->click();
+    consent->click();
+    confirm->click();
+    QVERIFY(dialog->findChild<QLabel*>("backupError")->isVisible());
+    QCOMPARE(state(w), before);
+    target->setText(restored);
+    confirm->click();
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    QCOMPARE(state(w), before);
+    {
+        Project copy(QFile(restored).filesystemFileName(), Project::Open::existing);
+        QVERIFY(copy.id() != selected.project);
+        const mapp::Revision key{copy.id(), 2};
+        QCOMPARE(copy.revisions(), std::vector<mapp::Revision>{key});
+        const auto actual = copy.load(key);
+        QCOMPARE(actual.rows, expected.rows);
+        QCOMPARE(actual.skipped, expected.skipped);
+        QCOMPARE(actual.evicted, expected.evicted);
+        QCOMPARE(actual.policy, expected.policy);
+        QCOMPARE(actual.route_ordinals, expected.route_ordinals);
+        for (auto& note : notes)
+            note.source = key;
+        QCOMPARE(copy.notes(), notes);
+    }
+    Workspace other(prefs);
+    QVERIFY(other.openProject(restored));
+    QCOMPARE(model(other).revision().number, 2);
+    QCOMPARE(model(other).rowCount(), 2);
+    QCOMPARE(model(w).revision().project, selected.project);
+    QCOMPARE(state(w), before);
+    QCOMPARE(state(writer), writerState);
+}
+
+void ProjectTest::interruptedBackup() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    Preferences prefs(root.filePath("preferences.json"));
+    const auto source = root.filePath("current.db");
+    const auto previous = root.filePath("previous.mapp-backup");
+    const auto next = root.filePath("next.mapp-backup");
+    const auto copy = root.filePath("copy.db");
+    using mapp::Project;
+    Project file(QFile(source).filesystemFileName());
+    const auto key = file.save(texts("first", "second")).value();
+    Project reader(QFile(source).filesystemFileName(), Project::Open::read_only);
+    const auto frozen = reader.backup(key);
+    QVERIFY(file.save_note({key, 1, 2, {}, "Later", "Reader", "", ""}));
+    QCOMPARE(frozen.results(), 0u);
+    QVERIFY(saveBackup(frozen, prefs, previous));
+    const auto bytes = contents(previous);
+    const auto newer = reader.backup(key);
+    QCOMPARE(newer.results(), 1u);
+    QVERIFY(!saveBackup(newer, prefs, previous));
+    static bool interrupted;
+    interrupted = false;
+    QVERIFY(!saveBackup(newer, prefs, next, [](QIODevice& stream, const QByteArray& chunk) {
+        if (stream.pos() == 0)
+            return stream.write(chunk);
+        interrupted = true;
+        return stream.write(chunk.constData(), chunk.size() - 1);
+    }));
+    QVERIFY(interrupted);
+    QVERIFY(!QFileInfo::exists(next));
+    QCOMPARE(contents(previous), bytes);
+    const auto original = validateBackup(previous);
+    QVERIFY(original);
+    QCOMPARE(original->results(), 0u);
+    QVERIFY(restoreBackup(*original, prefs, copy));
+    Project recovered(QFile(copy).filesystemFileName(), Project::Open::existing);
+    QCOMPARE(recovered.load(*recovered.latest()).rows, reader.load(key).rows);
+    QVERIFY(recovered.notes().empty());
+    QVERIFY(!restoreBackup(newer, prefs, copy));
+    QVERIFY(!restoreBackup(newer, prefs, source));
+    for (const auto& name : {"preferences.json.workspaces", "preferences.json.retention",
+                             "preferences.json.searches", ".mapp-writer-42"}) {
+        const auto directory = root.filePath(name);
+        QVERIFY(QDir().mkpath(directory));
+        QVERIFY(!restoreBackup(newer, prefs, directory + "/copy.db"));
+        QVERIFY(!saveBackup(newer, prefs, directory + "/copy.mapp-backup"));
+    }
+    const auto conflict = root.filePath("missing.db");
+    writeFile(conflict + "-journal", "recover");
+    QVERIFY(!restoreBackup(newer, prefs, conflict));
+    QVERIFY(!QFileInfo::exists(conflict));
+    QCOMPARE(contents(conflict + "-journal"), "recover");
+    writeFile(next, bytes.left(bytes.size() - 1));
+    QVERIFY(!validateBackup(next));
+    QVERIFY(!saveBackup(newer, prefs, next));
+    QCOMPARE(contents(next), bytes.left(bytes.size() - 1));
 }
 
 void ProjectTest::storageRetention() {
