@@ -10,7 +10,8 @@ const op = process.argv[2] || env.OPERATION || 'check'
 const stages = {
   M0: 'Foundation', M1: '0.1 · Comparison CLI', M2: '0.2 · History',
   M3: '0.3 · Desktop', M4: '0.4 · Evidence', M5: '0.5 · Reports',
-  M6: '0.6 · CI', M7: '0.9 · Beta', M8: '1.0 · Stable', Future: 'After 1.0'
+  M6: '0.6 · CI', M7: '0.9 · Beta', M8: '1.0 · Stable',
+  S1: 'Installed Linux service', Future: 'After 1.0'
 }
 const status = {
   ready: ['238636', 'Available to claim after checking prerequisites'],
@@ -82,8 +83,23 @@ function visit(t) {
 }
 for (const task of tasks.values()) visit(task)
 const release = tasks.get('MAP-090')
+const serviceTasks = ordered.filter(task => task.stage === 'S1')
+const serviceGate = tasks.get('MAP-214')
+const serviceExits = lines('ROADMAP.md').filter(line =>
+  line.startsWith('**Service exit demonstration**'))
+if (serviceTasks.length) {
+  assert(serviceGate?.stage === 'S1' && serviceGate.kind === 'decision',
+    'S1 requires the MAP-214 maintainer decision gate')
+  assert.equal(serviceExits.length, 1, 'S1 requires one service exit demonstration')
+  assert(!serviceGate.ancestors.has(release.key), 'S1 must not depend on the 1.0 release gate')
+  for (const task of serviceTasks) {
+    assert(!release.ancestors.has(task.key), 'S1 must remain outside the 1.0 release gate')
+    if (task !== serviceGate)
+      assert(serviceGate.ancestors.has(task.key), 'Check S1 service gate prerequisites for ' + task.key)
+  }
+}
 for (const task of ordered) {
-  if (task === release) continue
+  if (task === release || task.stage === 'S1') continue
   assert.equal(release.ancestors.has(task.key), task.stage !== 'Future',
     'Check 1.0 release prerequisites for ' + task.key)
 }
@@ -168,7 +184,7 @@ async function list(path) {
 const bot = 'github-actions[bot]'
 for (const issue of await list('issues?state=all&sort=created&direction=asc')) {
   if (issue.pull_request || issue.user.login !== bot) continue
-  const stage = issue.body?.match(/<!-- roadmap-parent:(M\d+|Future) -->/)?.[1]
+  const stage = issue.body?.match(/<!-- roadmap-parent:(M\d+|S1|Future) -->/)?.[1]
   if (stage) {
     assert(!parents.has(stage), 'Duplicate parent ' + stage)
     parents.set(stage, issue)
@@ -197,9 +213,12 @@ async function publishParents(milestones) {
     if (!parent) {
       const gate = stage === 'Future'
         ? 'Promote a proposal only after maintainers review the conditions in the roadmap.'
-        : demonstrations[Number(stage.slice(1))]
+        : stage === 'S1'
+          ? serviceExits[0]
+          : demonstrations[Number(stage.slice(1))]
       assert(gate, 'Missing release gate for ' + stage)
-      const section = stage === 'Future' ? 'after-10' : 'release-plan'
+      const section = stage === 'Future' ? 'after-10' :
+        stage === 'S1' ? 'self-hosted-linux-service' : 'release-plan'
       const body = [
         '<!-- roadmap-parent:' + stage + ' -->',
         '**Tracking issue** · Claim individual sub-issues. Keep this parent unassigned.',

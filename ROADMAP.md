@@ -88,7 +88,7 @@ The CLI delivers steps 2 and 3 first using two plain text files. The full exerci
 | [M7 · 0.9](https://github.com/stamp-red/MAPP/issues/108) · 10 tasks | Run a public beta with measured usability and recovery tests | M3–M6 | Test all six cross-platform handoffs and rollback. |
 | [M8 · 1.0](https://github.com/stamp-red/MAPP/issues/109) · 10 tasks | Ship a stable file format, upgrade path and supported application | M7 | Publish the verified coverage register, including gaps. |
 
-The milestone summaries, [proxy tasks](#live-intercepting-proxy), [Intruder tasks](#intruder) and [desktop workflow tasks](#desktop-workflow-coverage) form one release plan. [MAP-090] depends on all 193 other tasks through 1.0, directly or through their prerequisites. Ten [later proposals](#after-10) stay outside that release. Re-estimate delivery after measuring the first CLI release and desktop prototype.
+The milestone summaries, [proxy tasks](#live-intercepting-proxy), [Intruder tasks](#intruder) and [desktop workflow tasks](#desktop-workflow-coverage) form one release plan. [MAP-090] depends on all 193 other tasks through 1.0, directly or through their prerequisites. Ten [later proposals](#after-10) and ten [installed Linux service tasks](#self-hosted-linux-service) stay outside that release. The service has its own acceptance and deployment decision gate. Re-estimate delivery after measuring the first CLI release and desktop prototype.
 
 ### M0 · Foundation
 
@@ -198,6 +198,27 @@ Use a documented subset of [HTTP Archive (HAR)](https://webperfwg.org/specs/HAR/
 
 **Exit demonstration** — Two independent users can go from saved files to a verified review on different supported systems. Both can explain the conclusion, the omitted fields and the remaining uncertainty.
 
+## Self-hosted Linux service
+
+The installed service is a separate infrastructure release track, not part of the workbench 1.0 gate [MAP-090]. It hosts the existing proxy core for explicitly configured, authenticated and authorized remote clients. The local listener and desktop proxy remain governed by their existing tasks. [MAP-214] is a separate maintainer decision: passing controlled tests, merging implementation PRs, or publishing this roadmap does not authorize deployment to an organization network.
+
+Every S1 task uses synthetic traffic and owned endpoints in an isolated test environment. The proposed tasks become claimable only after this roadmap and catalog are reviewed, merged, published as issues through the normal workflow, and linked here. Each feature keeps the same serialized claim, independent review, exact-head CI and protected merge requirements. The service gate never weakens the workbench release or its branch protections. [Architecture follow-on requirements](docs/proxy-architecture.md#explicit-follow-on-acceptance-tasks) give the full security boundary.
+
+### S1 · Installed Linux service gate
+
+- [ ] [MAP-205] **S1** · Package the existing proxy as an unprivileged systemd service. On a clean Linux VM verify install, start, stop, restart, bounded drain, port and writer release, and uninstall; a data listener never auto-starts after install or recovery.
+- [ ] [MAP-206] **S1** · Put versioned administration on a restricted Unix socket, separate from the data port. Derive caller identity from `SO_PEERCRED`, deny unauthorized callers, make command IDs idempotent, and report subscription cursor gaps without raw data.
+- [ ] [MAP-207] **S1** · Persist project owner, reader, editor, operator and replay grants with an exclusive cross-process writer lease. Test cross-project denial, active revocation, bounded queued-raw views, duplicate IDs and stale generation callbacks.
+- [ ] [MAP-208] **S1** · Own private service projects and trust paths with reviewed modes. Reject unsafe ownership and symlinks, remove temporary spools after stop and crash, and prove synthetic secrets are absent from saved projects, logs, diagnostics and exports.
+- [ ] [MAP-209] **S1** · Authenticate remote proxy clients through a verified proxy-server certificate and project-bound client mTLS. Keep inbound client trust distinct from the inspection CA; reject bad, expired, revoked and wrong-project identities before origin access and close active sessions on revocation.
+- [ ] [MAP-210] **S1** · Authorize the final remote destination by principal, project, scheme, host, port and resolved address before forwarding. Recheck edited and replayed targets, reject changed DNS or opaque CONNECT claims that cannot be enforced, and fail closed on non-loopback Start without valid identity and policy.
+- [ ] [MAP-211] **S1** · Enforce published total and per-project limits for connections, streams, queues, body capture, spools and timeouts. Saturate two projects and clients without silent forwarding, capture loss, cross-project leakage, stuck queues or orphan resources.
+- [ ] [MAP-212] **S1** · Recover after a forced service crash with no automatic listener, one stable incomplete history row, reconciled leases and spools, and no stale callback writes. Expose typed status and redacted diagnostics without credentials, body markers or machine-local paths.
+- [ ] [MAP-213] **S1** · On a clean installed Linux VM, send HTTP and HTTPS through a separately configured authorized remote client to an owned application. Verify origin bytes, client result, paired history, offline reopen, denial and revocation, streaming, cancellation, lifecycle and crash recovery; record Linux and Windows results and unsupported protocols separately.
+- [ ] [MAP-214] **S1** · Have a maintainer review the exact installed build, package provenance, ACL and trust setup, revocation, resource and recovery evidence, independent review and required CI. Record the named deployment target and authorized scope, or defer it with unmet criteria.
+
+**Service exit demonstration** — On a clean Linux installation, an explicitly configured remote client with valid project-bound mTLS reaches only an approved owned HTTP/HTTPS origin. The recorded bytes, paired project history, offline reopen, revocation, resource limits, stop and crash recovery pass independently reviewed acceptance. A maintainer then records a separate named deployment authorization or explicit deferral under [MAP-214]; no test or merge silently enables a non-loopback listener.
+
 ## Live intercepting proxy
 
 **Proxy is a first-class MAPP tool and a release requirement.** The 0.1 comparison CLI remains an initial deliverable. M2 adds the network engine and live capture, M3 adds interactive desktop workflows, and M4–M6 integrate privacy checks, cross-platform verification and documentation.
@@ -220,7 +241,7 @@ The default listener uses loopback. A user can configure another address and por
 
 Every task below receives an `area:proxy` label, a kind, priority, availability state and native sub-issue relationship to its release parent. Prerequisites and concrete acceptance tests live in the [task catalog](.github/roadmap.tsv). All 24 tasks are required before the beta package gate [MAP-077], and consequently before 1.0.
 
-The self-hosted Linux service has a separate deployment gate. The 24 tasks do not yet test inbound proxy-client authentication, per-project and destination authorization, a headless admin API, or the installed Linux service. [MAP-175's architecture contract](docs/proxy-architecture.md#explicit-follow-on-acceptance-tasks) requires tracked acceptance and local fixture evidence for these behaviors before enabling a non-loopback service listener or claiming service support. Completing the desktop beta gate alone does not certify that deployment.
+The self-hosted Linux service has a [separate S1 acceptance and deployment gate](#self-hosted-linux-service). The 24 local proxy tasks do not certify inbound proxy-client authentication, per-project and destination authorization, a headless admin API, or the installed Linux service. [MAP-175's architecture contract](docs/proxy-architecture.md#explicit-follow-on-acceptance-tasks) requires tracked acceptance and controlled fixture evidence before enabling a non-loopback service listener or claiming service support. Completing the desktop beta gate alone does not certify that deployment.
 
 #### Contract and fixtures
 

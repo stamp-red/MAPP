@@ -43,11 +43,11 @@ function fixture() {
 }
 
 // Run the real entry point with only synthetic files, environment and REST data.
-function run(data, operation, markdown = roadmap(), expectedError) {
+function run(data, operation, markdown = roadmap(), expectedError, catalogText = tsv) {
   const cwd = mkdtempSync(join(tmpdir(), 'mapp-roadmap-'))
   try {
     mkdirSync(join(cwd, '.github'))
-    writeFileSync(join(cwd, '.github', 'roadmap.tsv'), tsv)
+    writeFileSync(join(cwd, '.github', 'roadmap.tsv'), catalogText)
     writeFileSync(join(cwd, 'ROADMAP.md'), markdown)
     const runner = fileURLToPath(new URL('./fixtures/roadmap-runner.mjs', import.meta.url))
     const result = spawnSync(process.execPath, [runner], {
@@ -146,4 +146,76 @@ test('partial publication recovers one child, preserves edits and reruns without
   const restored = run(first, 'refresh', linked)
   checkState(restored, 44, 'maintainer')
   assert.deepEqual(eligible(catalog(tsv, linked), restored.issues), [])
+})
+
+const s1Rows = [
+  ['205', 'feature', '001', 'Service host'],
+  ['206', 'feature', '205', 'Local administration'],
+  ['214', 'decision', '206', 'Service deployment decision']
+]
+const s1Tsv = tsv + '\n' + s1Rows.map(([id, kind, deps, title]) =>
+  [id, 'S1', 'service', kind, deps, title, 'Prove ' + title].join('\t')).join('\n')
+const serviceRoadmap = roadmap() + '\n' + [
+  '## Self-hosted Linux service',
+  ...s1Rows.map(([id, , , title]) => '- [ ] [MAP-' + id + '] ' + title),
+  '**Service exit demonstration** · Verify an installed service, then record a maintainer deployment decision.'
+].join('\n')
+const linkedServiceRoadmap = numbers => serviceRoadmap + '\n' +
+  s1Rows.map(([id], index) => '[MAP-' + id + ']: ' + url(numbers[index])).join('\n')
+const serviceIssue = (state, key) => state.issues.find(issue =>
+  issue.body?.includes('<!-- roadmap:MAP-' + key + ' -->'))
+
+test('S1 has its own parent and deployment gate, and unpublished tasks cannot be claimed', () => {
+  const data = fixture()
+  assert.deepEqual(eligible(catalog(s1Tsv, serviceRoadmap), data.issues)
+    .filter(task => task.stage === 'S1'), [])
+
+  const first = run(data, 'publish', serviceRoadmap, undefined, s1Tsv)
+  const parent = first.issues.find(issue => issue.body?.includes('<!-- roadmap-parent:S1 -->'))
+  assert(parent)
+  assert.equal(parent.milestone.title, 'S1 · Installed Linux service')
+  assert(parent.body.includes('**Service exit demonstration**'))
+  assert(parent.body.includes('#self-hosted-linux-service'))
+  const serviceIssues = s1Rows.map(([id]) => serviceIssue(first, id))
+  assert(serviceIssues.every(Boolean))
+  assert.deepEqual(first.attachedByParent[parent.number], serviceIssues.map(issue => issue.id))
+  assert.notEqual(serviceIssues[0].id, serviceIssues[0].number)
+  checkState(first, serviceIssues[0].number, 'ready')
+  checkState(first, serviceIssues[1].number, 'blocked')
+  checkState(first, serviceIssues[2].number, 'blocked')
+  checkState(first, 44, 'blocked') // Desktop release is independent of S1.
+
+  const linked = linkedServiceRoadmap(serviceIssues.map(issue => issue.number))
+  assert.deepEqual(eligible(catalog(s1Tsv, linked), first.issues)
+    .filter(task => task.stage === 'S1').map(task => task.key), ['MAP-205'])
+  const rerun = run(first, 'publish', linked, undefined, s1Tsv)
+  assert.deepEqual(rerun.writes, [])
+  assert.deepEqual(rerun.attachedByParent[parent.number], first.attachedByParent[parent.number])
+
+  Object.assign(serviceIssues[0], done, {labels: []})
+  Object.assign(serviceIssues[1], done, {labels: []})
+  const refreshed = run(first, 'refresh', linked, undefined, s1Tsv)
+  checkState(refreshed, serviceIssues[2].number, 'maintainer')
+  checkState(refreshed, 44, 'blocked')
+  assert(!eligible(catalog(s1Tsv, linked), refreshed.issues)
+    .some(task => task.key === 'MAP-214'))
+})
+
+test('S1 release ancestry and exit text are validated before publication writes', () => {
+  const data = fixture()
+  const missingExit = serviceRoadmap.replace(/^\*\*Service exit demonstration\*\*.*$/m, '')
+  assert.deepEqual(run(data, 'publish', missingExit,
+    /S1 requires one service exit demonstration/, s1Tsv).writes, [])
+
+  const missingPrerequisite = s1Tsv.replace(
+    '214\tS1\tservice\tdecision\t206\t',
+    '214\tS1\tservice\tdecision\t205\t')
+  assert.deepEqual(run(data, 'publish', serviceRoadmap,
+    /Check S1 service gate prerequisites for MAP-206/, missingPrerequisite).writes, [])
+
+  const mixedRelease = s1Tsv.replace(
+    '090\tM0\tdocs\tdecision\t003\t',
+    '090\tM0\tdocs\tdecision\t003,205\t')
+  assert.deepEqual(run(data, 'publish', serviceRoadmap,
+    /S1 must remain outside the 1.0 release gate/, mixedRelease).writes, [])
 })
