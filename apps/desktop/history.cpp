@@ -207,12 +207,54 @@ void Rows::reset(Snapshot snapshot, mapp::Revision revision) {
     visible = std::min(page, total());
     endResetModel();
 }
+bool Condition::matches(const Record& row, bool local) const {
+    std::optional<double> value;
+    if (field == textBytes) {
+        if (row.body == mapp::har::BodyState::present)
+            value = static_cast<double>(row.text.size());
+    } else if (field == duration)
+        value = recordedDuration(row, local);
+    else if (!local)
+        value = row.status;
+    if (!value)
+        return missing != skip;
+    if (missing == only)
+        return false;
+    const bool inside = (!minimum || *value >= *minimum) && (!maximum || *value <= *maximum);
+    return exclude ? !inside : inside;
+}
+
+bool HistoryRules::matches(const Record& row, bool local) const {
+    bool active = false;
+    for (const auto& group : groups) {
+        bool used = false;
+        bool match = !group.any;
+        for (const auto& clause : group.conditions) {
+            if (!clause.enabled)
+                continue;
+            used = true;
+            match = clause.matches(row, local);
+            if (match == group.any)
+                break;
+        }
+        // Disabled clauses cannot turn a group into a match or hide the entire source.
+        if (used) {
+            active = true;
+            if (match == any)
+                return match;
+        }
+    }
+    return !active || !any;
+}
+
 void Rows::arrange(const Order& order) {
     if (!source)
         return;
+    const bool local = source->policy == "desktop-pair-v1";
     auto rows = mapp::SavedView(source, revision()).select([&](const auto& r) {
-        return order.filter.isEmpty() ||
-               QString::fromStdString(r.route).contains(order.filter, Qt::CaseInsensitive);
+        return order.rules.matches(r, local) &&
+               (order.filter.isEmpty() ||
+                QString::fromStdString(r.route).contains(order.filter, Qt::CaseInsensitive));
     });
     if (order.reverse)
         std::reverse(rows.ordinals.begin(), rows.ordinals.end());

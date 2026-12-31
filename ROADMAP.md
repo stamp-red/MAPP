@@ -378,7 +378,7 @@ Record the reference version, test data, platforms, expected result and observed
 
 - [x] [MAP-125] **M3** · Build a project-local text index over permitted saved observations, labels and annotations with incremental updates and a rebuild operation. [Project text index](docs/project.md#project-text-index)
 - [ ] [MAP-126] **M3** · Add cancellable literal search with explicit selection, snapshot and project scopes, case options, result counts and a visible incomplete state.
-- [ ] [MAP-127] **M3** · Provide a keyboard-accessible filter builder with grouped all-or-any conditions, exclusions, inclusive ranges and explicit handling of unavailable values.
+- [x] [MAP-127] **M3** · Provide a keyboard-accessible filter builder with grouped all-or-any conditions, exclusions, inclusive ranges and explicit handling of unavailable values. [Build a history filter](docs/desktop.md#build-a-history-filter)
 - [ ] [MAP-128] **M3** · Let users name, rename, duplicate and delete project searches while retaining their criteria, scope and snapshot selection independently of result rows.
 - [ ] [MAP-129] **M3** · Add keyboard navigation between hits, jump directly to an approved record or note, and support returning to the same search.
 

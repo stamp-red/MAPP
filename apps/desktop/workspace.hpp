@@ -71,6 +71,10 @@ class Workspace final : public QMainWindow {
     QLabel *title, *slotInfo, *details;
     QPlainTextEdit* preview;
     QLineEdit* filter;
+    HistoryRules rules;
+    QPushButton* filterConditions;
+    void editConditions();
+    void clearFilters();
     QLabel* emptyHistory;
     QPushButton* recoverHistory;
     void reviewExclusions();

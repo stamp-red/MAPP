@@ -100,6 +100,11 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     header->addWidget(filter);
     visible = label("", "visibleRows");
     header->addWidget(visible);
+    filterConditions = new QPushButton;
+    filterConditions->setFocusPolicy(Qt::StrongFocus);
+    filterConditions->hide();
+    side->addWidget(filterConditions);
+    connect(filterConditions, &QPushButton::clicked, this, &Workspace::editConditions);
     emptyHistory = label(startHistory, "emptyHistory");
     side->addWidget(emptyHistory);
     recoverHistory = new QPushButton;
@@ -113,7 +118,7 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
         if (rows.snapshot().rows.empty()) {
             reviewExclusions();
         } else {
-            filter->clear();
+            clearFilters();
             filter->setFocus();
         }
     });
@@ -231,6 +236,8 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
         filter->setFocus();
         filter->selectAll();
     });
+    add(view, "Build history filter…", "Ctrl+Shift+F", [this] { editConditions(); });
+    add(view, "Clear history filters", "", [this] { clearFilters(); });
     reverse = add(view, "Reverse source order", "Ctrl+R", [this] { reorder(); });
     reverse->setCheckable(true);
     add(view, "Save named view", "Ctrl+S", [this] { saveView(); });
@@ -404,6 +411,8 @@ void Workspace::showSource(Snapshot data, mapp::Revision revision, QString name)
     diff->clear();
     QSignalBlocker guard(filter);
     filter->clear();
+    rules = {};
+    filterConditions->hide();
     reverse->setChecked(false);
     if (project && revision.project != project->id())
         name += " (session only)";
@@ -497,7 +506,7 @@ void Workspace::reviewUnavailableText() {
         return;
     const auto id = rows.lookup(*slotA)->body != mapp::har::BodyState::present ? *slotA : *slotB;
     if (rows.position(id) < 0)
-        filter->clear();
+        clearFilters();
     const auto pos = rows.position(id);
     while (pos >= rows.rowCount() && rows.canFetchMore())
         rows.fetchMore();
@@ -508,9 +517,21 @@ void Workspace::reviewUnavailableText() {
 const std::vector<mapp::HistorySort>& Workspace::currentHistorySort() const {
     return recalledSort ? *recalledSort : rows.sort();
 }
+void Workspace::clearFilters() {
+    QSignalBlocker guard(filter);
+    filter->clear();
+    rules = {};
+    reorder();
+}
 void Workspace::reorder() {
     auto previous = chosen;
-    rows.arrange({filter->text(), reverse->isChecked(), recalledSort});
+    int active = 0;
+    for (const auto& group : rules.groups)
+        for (const auto& clause : group.conditions)
+            active += clause.enabled;
+    filterConditions->setText(QString("Edit filter · Active conditions %1").arg(active));
+    filterConditions->setVisible(!rules.groups.empty());
+    rows.arrange({filter->text(), reverse->isChecked(), recalledSort, rules});
     if (previous) {
         int pos = rows.position(*previous);
         while (pos >= rows.rowCount() && rows.canFetchMore())
@@ -658,7 +679,8 @@ void Workspace::saveView() {
     activateWindow();
     if (name.isEmpty() || ticket != generation || !chosen)
         return;
-    views.insert(name, {{filter->text(), reverse->isChecked(), currentHistorySort()}, *chosen});
+    views.insert(name,
+                 {{filter->text(), reverse->isChecked(), currentHistorySort(), rules}, *chosen});
     statusBar()->showMessage("View saved until you replace the source or close this window.");
 }
 void Workspace::recall() {
@@ -676,6 +698,7 @@ void Workspace::recall() {
         return;
     QSignalBlocker guard(filter);
     filter->setText(saved.order.filter);
+    rules = saved.order.rules;
     reverse->setChecked(saved.order.reverse);
     recalledSort = saved.order.sort;
     chosen = saved.choice;
