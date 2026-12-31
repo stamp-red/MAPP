@@ -76,7 +76,7 @@ def secure_project_directory(path: Path) -> None:
 
 
 def secure_token_file(path: Path) -> None:
-    if sys.platform.startswith("linux"):
+    if os.name == "posix":
         path.chmod(0o600)
     elif sys.platform == "win32":
         secure_windows_path(path, directory=False)
@@ -95,7 +95,7 @@ def product_directory(parent: Optional[Path] = None):
 class ProductProxy:
     def __init__(self, project: Path, bearer_file: Path, origin: fixture.OriginFixture,
                  ca_store: Optional[Path] = None, public_ca: Optional[Path] = None,
-                 origin_ca: Optional[Path] = None):
+                 origin_ca: Optional[Path] = None, scope_file: Optional[Path] = None):
         self.project = project
         self.public_ca = public_ca
         if (ca_store is None) != (public_ca is None) or (ca_store is None) != (origin_ca is None):
@@ -103,6 +103,8 @@ class ProductProxy:
         args = [MAPP, "proxy", "serve", "--project", str(project),
                 "--bearer-file", str(bearer_file),
                 "--http-origin", str(origin.port("http"))]
+        if scope_file is not None:
+            args += ["--scope-file", str(scope_file)]
         if ca_store is not None:
             args += ["--https-origin", str(origin.port("https")),
                      "--origin-ca", str(origin_ca), "--ca-store", str(ca_store),
@@ -249,6 +251,13 @@ def wait_for_idle(product: ProductProxy) -> None:
             return
         time.sleep(0.02)
     raise AssertionError("product listener did not become idle")
+
+
+def private_scope_file(root: Path, rules: tuple[str, ...]) -> Path:
+    path = root / "scope-rules.txt"
+    path.write_text("\n".join(rules) + "\n", encoding="ascii")
+    secure_token_file(path)
+    return path
 
 
 def wait_for_tls_diagnostic(product: ProductProxy, expected: str) -> dict:
@@ -1065,6 +1074,295 @@ class ProductProxyHistoryTests(unittest.TestCase):
                 self.assertNotIn(TOKEN.encode("ascii"), data)
                 self.assertNotIn(APP_SECRET.encode("ascii"), data)
                 self.assertNotIn(b"fixture-private-payload", data)
+
+
+class ProductScopeTests(unittest.TestCase):
+    def test_invalid_or_shared_scope_file_never_starts_product(self):
+        with product_directory() as root, \
+                fixture.OriginFixture("product-scope-invalid-A") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            scope_file = private_scope_file(root, (
+                f"deny-binary capture request exclude 127.0.0.1 {origin.port('http')} /binary GET * *",
+            ))
+
+            def rejected_start():
+                result = subprocess.run(
+                    [MAPP, "proxy", "serve", "--project", str(root / "project.db"),
+                     "--bearer-file", str(token_file),
+                     "--http-origin", str(origin.port("http")),
+                     "--scope-file", str(scope_file)],
+                    input="", text=True, capture_output=True,
+                    timeout=fixture.SOCKET_TIMEOUT)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(result.stderr.strip(),
+                                 "Proxy scope file is invalid or insecure.")
+                self.assertEqual(origin.accepted_connections("http"), 0)
+
+            hardlink = root / "scope-hardlink.txt"
+            os.link(scope_file, hardlink)
+            try:
+                rejected_start()
+            finally:
+                hardlink.unlink()
+
+            if sys.platform.startswith("linux"):
+                scope_file.chmod(0o644)
+                rejected_start()
+
+            private_scope_file(root, (
+                f"invalid-route route response exclude 127.0.0.1 {origin.port('http')} /ok GET 200 text/plain",
+            ))
+            rejected_start()
+
+    def test_scope_forwarding_capture_preview_filter_and_project_restart(self):
+        with product_directory() as root, \
+                fixture.OriginFixture("product-scope-A",
+                                      "inspection_origin_valid") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            http_port = origin.port("http")
+            https_port = origin.port("https")
+            scope_file = private_scope_file(root, (
+                f"deny-upload route request exclude 127.0.0.1 {http_port} /upload POST * *",
+                f"skip-binary capture request exclude 127.0.0.1 {http_port} /binary GET * *",
+                f"skip-text-response capture response exclude 127.0.0.1 {http_port} * GET 200 text/plain",
+                f"preview-http intercept request include 127.0.0.1 {http_port} /ok GET * *",
+                f"preview-https-response intercept response include localhost {https_port} /ok GET 200 text/plain",
+            ))
+            public_ca = root / "public-local-ca.crt"
+            origin_ca = fixture.inspection_origin_roles()["inspection_origin_valid"]["trust_certificate"]
+            with ProductProxy(root / "project-a.db", token_file, origin,
+                              root / "installation-ca", public_ca, origin_ca,
+                              scope_file) as product:
+                self.assertTrue(product.command("STATUS", "status")["scope_enabled"])
+                self.assertEqual(origin.accepted_connections("http"), 0)
+                self.assertEqual(origin.accepted_connections("https"), 0)
+
+                request_preview = product.command(
+                    f"SCOPE request GET 127.0.0.1 {http_port} /ok * *", "scope")
+                self.assertTrue(request_preview["route"]["include"])
+                self.assertTrue(request_preview["capture"]["include"])
+                self.assertTrue(request_preview["capture"]["pending_response_rules"])
+                self.assertEqual(request_preview["intercept"]["rule_id"], "preview-http")
+                self.assertTrue(request_preview["intercept"]["include"])
+                self.assertNotIn("127.0.0.1", json.dumps(request_preview))
+
+                response_preview = product.command(
+                    f"SCOPE response GET 127.0.0.1 {http_port} /ok 200 text/plain", "scope")
+                self.assertFalse(response_preview["capture"]["include"])
+                self.assertEqual(response_preview["capture"]["rule_id"], "skip-text-response")
+                for path, status, media in (("/missing", 404, "text/plain"),
+                                            ("/encoded-binary", 200, "application/octet-stream")):
+                    selected = product.command(
+                        f"SCOPE response GET 127.0.0.1 {http_port} {path} {status} {media}",
+                        "scope")
+                    self.assertTrue(selected["capture"]["include"])
+                https_preview = product.command(
+                    f"SCOPE response GET localhost {https_port} /ok 200 text/plain", "scope")
+                self.assertEqual(https_preview["intercept"]["rule_id"],
+                                 "preview-https-response")
+                self.assertTrue(https_preview["intercept"]["include"])
+
+                status, _, _ = fixture.request_via_proxy_once(
+                    origin, "http", product.port, "POST", "/upload", body=b"synthetic",
+                    proxy_headers=(("Proxy-Authorization", "Bearer " + TOKEN),))
+                self.assertEqual(status, 403)
+                self.assertEqual(origin.accepted_connections("http"), 0)
+                self.assertEqual(product.command("HISTORY", "history")["admitted"], 0)
+
+                status, _, body = fixture.request_via_proxy_once(
+                    origin, "http", product.port, "GET", "/binary",
+                    proxy_headers=(("Proxy-Authorization", "Bearer " + TOKEN),))
+                self.assertEqual((status, body), (200, b"\x00\xffOK"))
+                self.assertEqual(origin.accepted_connections("http"), 1)
+                self.assertEqual(product.command("HISTORY", "history")["admitted"], 0)
+
+                for path, expected_status, expected_body in (
+                        ("/ok", 200, b"OK"),
+                        ("/missing", 404, b"NOT FOUND")):
+                    status, _, body = fixture.request_via_proxy_once(
+                        origin, "http", product.port, "GET", path,
+                        proxy_headers=(("Proxy-Authorization", "Bearer " + TOKEN),))
+                    self.assertEqual((status, body), (expected_status, expected_body))
+                status, headers, encoded = fixture.request_via_proxy_once(
+                    origin, "http", product.port, "GET", "/encoded-binary",
+                    proxy_headers=(("Proxy-Authorization", "Bearer " + TOKEN),))
+                self.assertEqual(status, 200)
+                self.assertIn(("Content-Type", "application/octet-stream"), headers)
+                self.assertEqual(gzip.decompress(encoded),
+                                 b"MAPP synthetic binary\x00\xff" * 128)
+                self.assertEqual(inspected_request(product.port, https_port, public_ca,
+                                                   "GET", "/ok"), (200, b"OK"))
+                wait_for_idle(product)
+                self.assertEqual(origin.accepted_connections("http"), 4)
+                self.assertEqual(origin.accepted_connections("https"), 1)
+                self.assertEqual(origin.server_names(), ("localhost",))
+                live = product.command("HISTORY", "history")
+                self.assertEqual((live["admitted"], live["retained"]), (4, 4))
+                self.assertEqual([row["scheme"] for row in live["rows"]],
+                                 ["http", "http", "http", "https"])
+                self.assertEqual([row["received_response"]["status"]
+                                  for row in live["rows"]], [200, 404, 200, 200])
+                self.assertTrue(live["rows"][0]["response_capture_excluded"])
+                for key in ("received_response", "delivered_response"):
+                    self.assertEqual(live["rows"][0][key]["headers"], [])
+                for row in live["rows"][1:]:
+                    self.assertFalse(row["response_capture_excluded"])
+                    self.assertTrue(row["received_response"]["headers"])
+                    self.assertEqual(row["outcome"], "complete")
+                self.assertEqual(live["rows"][0]["outcome"], "complete")
+
+                status = product.command("STATUS", "status")
+                self.assertEqual((status["route_excluded"], status["capture_excluded"],
+                                  status["response_capture_excluded"]), (1, 1, 1))
+                self.assertEqual(status["opaque_passthrough"], 0)
+
+                filtered = product.command("FILTER /binary", "filter")
+                self.assertEqual((filtered["retained"], filtered["visible"]), (4, 0))
+                status_code, _, body = fixture.request_via_proxy_once(
+                    origin, "http", product.port, "GET", "/ok",
+                    proxy_headers=(("Proxy-Authorization", "Bearer " + TOKEN),))
+                self.assertEqual((status_code, body), (200, b"OK"))
+                self.assertEqual(origin.accepted_connections("http"), 5)
+                hidden = product.command("HISTORY", "history")
+                self.assertEqual((hidden["admitted"], hidden["retained"], hidden["visible"]),
+                                 (5, 5, 0))
+                self.assertEqual(product.command("CLEAR", "clear")["visible"], 5)
+
+                previous_generation = product.command("STATUS", "status")["generation"]
+                self.assertEqual(product.command("STOP", "stopped")["state"], "stopped")
+                fixture.assert_ports_released((product.port,))
+                restarted = product.command("START", "ready")
+                self.assertGreater(restarted["generation"], previous_generation)
+                self.assertTrue(restarted["scope_enabled"])
+                status_code, _, _ = fixture.request_via_proxy_once(
+                    origin, "http", product.port, "POST", "/upload", body=b"synthetic",
+                    proxy_headers=(("Proxy-Authorization", "Bearer " + TOKEN),))
+                self.assertEqual(status_code, 403)
+                self.assertEqual(origin.accepted_connections("http"), 5)
+                self.assertEqual(product.command("HISTORY", "history")["admitted"], 5)
+                self.assertEqual(product.command("STOP", "stopped")["state"], "stopped")
+                revision = product.command("FREEZE", "frozen")["revision"]
+
+            reopened = subprocess.run(
+                [MAPP, "proxy", "reopen", "--project", str(root / "project-a.db"),
+                 "--revision", str(revision)],
+                text=True, capture_output=True, timeout=fixture.SOCKET_TIMEOUT)
+            self.assertEqual(reopened.returncode, 0, reopened.stderr)
+            saved = json.loads(reopened.stdout)
+            self.assertEqual(saved["event"], "reopened")
+            self.assertEqual(saved["admitted"], 5)
+            self.assertEqual([row["response_capture_excluded"] for row in saved["rows"]],
+                             [True, False, False, False, True])
+
+            # A distinct project with no scope file uses its own policy and
+            # capture generation, even when the same owned origin is reused.
+            with ProductProxy(root / "project-b.db", token_file, origin) as other:
+                self.assertFalse(other.command("STATUS", "status")["scope_enabled"])
+                status_code, _, body = fixture.request_via_proxy_once(
+                    origin, "http", other.port, "POST", "/upload", body=b"synthetic",
+                    proxy_headers=(("Proxy-Authorization", "Bearer " + TOKEN),))
+                self.assertEqual((status_code, body), (201, b"UPLOADED"))
+                wait_for_idle(other)
+                self.assertEqual(other.command("HISTORY", "history")["admitted"], 1)
+                self.assertEqual(origin.accepted_connections("http"), 6)
+
+    def test_route_exclusion_precedence_and_connect_deny_never_dial(self):
+        with product_directory() as root, \
+                fixture.OriginFixture("product-scope-connect-A",
+                                      "inspection_origin_valid") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            http_port = origin.port("http")
+            https_port = origin.port("https")
+            scope_file = private_scope_file(root, (
+                f"allow-http route request include 127.0.0.1 {http_port} /ok GET * *",
+                f"deny-http route request exclude 127.0.0.1 {http_port} /ok GET * *",
+                f"allow-connect route request include localhost {https_port} * CONNECT * *",
+                f"deny-connect route request exclude localhost {https_port} * CONNECT * *",
+            ))
+            public_ca = root / "public-local-ca.crt"
+            origin_ca = fixture.inspection_origin_roles()["inspection_origin_valid"]["trust_certificate"]
+            with ProductProxy(root / "project.db", token_file, origin,
+                              root / "installation-ca", public_ca, origin_ca,
+                              scope_file) as product:
+                for method, host, port, path, rule_id in (
+                        ("GET", "127.0.0.1", http_port, "/ok", "deny-http"),
+                        ("CONNECT", "localhost", https_port, "*", "deny-connect")):
+                    preview = product.command(
+                        f"SCOPE request {method} {host} {port} {path} * *", "scope")
+                    self.assertFalse(preview["route"]["include"])
+                    self.assertEqual(preview["route"]["source"], "exclude_rule")
+                    self.assertEqual(preview["route"]["rule_id"], rule_id)
+                unmatched = product.command(
+                    f"SCOPE request GET 127.0.0.1 {http_port} /binary * *", "scope")
+                self.assertFalse(unmatched["route"]["include"])
+                self.assertEqual(unmatched["route"]["source"], "include_no_match")
+
+                status_code, _, _ = fixture.request_via_proxy_once(
+                    origin, "http", product.port, "GET", "/ok",
+                    proxy_headers=(("Proxy-Authorization", "Bearer " + TOKEN),))
+                self.assertEqual(status_code, 403)
+                connection, connect_status = inspection_connect(product.port, https_port)
+                connection.close()
+                self.assertEqual(connect_status, 403)
+                self.assertEqual(origin.accepted_connections("http"), 0)
+                self.assertEqual(origin.accepted_connections("https"), 0)
+                self.assertEqual(origin.transcript.snapshot(), ())
+                self.assertEqual(product.command("HISTORY", "history")["admitted"], 0)
+                status = product.command("STATUS", "status")
+                self.assertEqual(status["route_excluded"], 2)
+                self.assertEqual(status["opaque_passthrough"], 0)
+
+    def test_inspected_https_defers_inner_path_rule_until_after_verified_tls(self):
+        with product_directory() as root, \
+                fixture.OriginFixture("product-scope-inner-A",
+                                      "inspection_origin_valid") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            https_port = origin.port("https")
+            scope_file = private_scope_file(root, (
+                f"deny-inner-binary route request exclude localhost {https_port} /binary GET * *",
+            ))
+            public_ca = root / "public-local-ca.crt"
+            origin_ca = fixture.inspection_origin_roles()["inspection_origin_valid"]["trust_certificate"]
+            with ProductProxy(root / "project.db", token_file, origin,
+                              root / "installation-ca", public_ca, origin_ca,
+                              scope_file) as product:
+                outer = product.command(
+                    f"SCOPE request CONNECT localhost {https_port} * * *", "scope")
+                self.assertTrue(outer["route"]["include"])
+                self.assertTrue(outer["route"]["pending_inner_rules"])
+                inner = product.command(
+                    f"SCOPE request GET localhost {https_port} /binary * *", "scope")
+                self.assertFalse(inner["route"]["include"])
+                self.assertEqual(inner["route"]["rule_id"], "deny-inner-binary")
+                denied_status, _ = inspected_request(product.port, https_port,
+                                                     public_ca, "GET", "/binary")
+                self.assertEqual(denied_status, 403)
+                self.assertEqual(origin.accepted_connections("https"), 1,
+                                 "CONNECT may establish the verified TLS origin first")
+                self.assertEqual(origin.server_names(), ("localhost",))
+                self.assertEqual(origin.transcript.snapshot(), (),
+                                 "denied inner HTTP request must never reach the origin")
+                self.assertEqual(product.command("HISTORY", "history")["admitted"], 0)
+                self.assertEqual(product.command("STATUS", "status")["route_excluded"], 1)
+
+                self.assertEqual(inspected_request(product.port, https_port,
+                                                   public_ca, "GET", "/ok"), (200, b"OK"))
+                wait_for_idle(product)
+                self.assertEqual(origin.accepted_connections("https"), 2)
+                self.assertEqual([entry.request_line for entry in origin.transcript.snapshot()],
+                                 [b"GET /ok HTTP/1.1\r\n"])
+                saved = product.command("HISTORY", "history")
+                self.assertEqual(saved["admitted"], 1)
+                self.assertEqual(saved["rows"][0]["received_response"]["status"], 200)
 
 
 if __name__ == "__main__":

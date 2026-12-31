@@ -105,11 +105,11 @@ class ProductHost:
             raise AssertionError(f"invalid MAPP status: {parts}")
         return parts[1], int(parts[2]), int(parts[3])
 
-    def tunnel_status(self) -> tuple[int, int, int]:
+    def tunnel_status(self) -> tuple[int, int, int, int]:
         parts = self.command("TUNNEL", "TUNNEL").split()
-        if len(parts) != 4:
+        if len(parts) != 5:
             raise AssertionError(f"invalid MAPP tunnel status: {parts}")
-        return int(parts[1]), int(parts[2]), int(parts[3])
+        return int(parts[1]), int(parts[2]), int(parts[3]), int(parts[4])
 
     def inspection_status(self) -> tuple[int, int, int, int, int, str]:
         parts = self.command("INSPECT", "INSPECT").split()
@@ -1133,7 +1133,7 @@ class RealProductConnectTests(unittest.TestCase):
     def test_tls_passthrough_relays_binary_http_and_does_not_claim_inner_host(self):
         with fixture.OriginFixture("connect-tls-A") as origin, \
                 ProductHost(origin.port("http"), origin.port("https")) as host:
-            self.assertEqual(host.tunnel_status(), (1, 0, 0))
+            self.assertEqual(host.tunnel_status(), (1, 0, 0, 0))
             authority = f"localhost:{origin.port('https')}"
             connection, status, _ = connect_head(host.port, authority)
             try:
@@ -1160,6 +1160,8 @@ class RealProductConnectTests(unittest.TestCase):
             self.assertEqual(received[0].wire_body, payload)
             self.assertFalse(any(name.lower() == "proxy-authorization"
                                  for name, _value in received[0].headers))
+            self.assertGreaterEqual(host.tunnel_status()[3], 1,
+                                    "opaque CONNECT must remain visible without claiming its payload")
 
             # A normal client still rejects an unrelated origin hostname.
             # The 200 CONNECT response only establishes an opaque TCP tunnel.
@@ -1295,14 +1297,14 @@ class RealProductConnectTests(unittest.TestCase):
                 self.assertEqual((response.status, response.read()), (200, b""))
                 self.assertTrue(origin.held_request_ready.wait(fixture.SOCKET_TIMEOUT))
                 wait_for_active(host, 1)
-                self.assertEqual(host.tunnel_status(), (1, 1, 0))
+                self.assertEqual(host.tunnel_status()[:3], (1, 1, 0))
                 return tunnel
 
             tunnel = open_held_tunnel()
             tunnel.close()
             self.assertTrue(origin.held_peer_closed.wait(fixture.SOCKET_TIMEOUT))
             wait_for_active(host, 0)
-            self.assertEqual(host.tunnel_status(), (1, 0, 0))
+            self.assertEqual(host.tunnel_status()[:3], (1, 0, 0))
 
             origin.held_request_ready.clear()
             origin.held_peer_closed.clear()
@@ -1310,7 +1312,7 @@ class RealProductConnectTests(unittest.TestCase):
             try:
                 stopped = host.command("STOP", "STOPPED").split()
                 self.assertEqual(stopped[1:], ["forced", "0", "0"])
-                self.assertEqual(host.tunnel_status(), (0, 0, 0))
+                self.assertEqual(host.tunnel_status()[:3], (0, 0, 0))
                 self.assertTrue(origin.held_peer_closed.wait(fixture.SOCKET_TIMEOUT))
                 try:
                     self.assertEqual(tunnel.recv(1), b"")
@@ -1342,7 +1344,7 @@ class RealProductInspectionTests(unittest.TestCase):
                 self.assertIn("-----BEGIN CERTIFICATE-----", pem)
                 self.assertNotIn("PRIVATE KEY", pem)
                 self.assertEqual(host.inspection_status(), (1, 0, 0, 0, 0, "none"))
-                self.assertEqual(host.tunnel_status(), (0, 0, 0))
+                self.assertEqual(host.tunnel_status()[:3], (0, 0, 0))
 
                 authority = f"localhost:{origin.port('https')}"
                 for target, auth, expected in (
@@ -1489,7 +1491,7 @@ class RealProductInspectionTests(unittest.TestCase):
                              origin_ca=origin_ca, ca_store=ca_store, public_ca=public_ca,
                              passthrough_port=passthrough.port("https")) as host:
                 old_ca.write_bytes(public_ca.read_bytes())
-                self.assertEqual(host.tunnel_status(), (1, 0, 0))
+                self.assertEqual(host.tunnel_status()[:3], (1, 0, 0))
 
                 # A separate approved CONNECT rule remains an opaque tunnel.
                 connection, status, _ = connect_head(
@@ -1509,7 +1511,7 @@ class RealProductInspectionTests(unittest.TestCase):
                 self.assertEqual(len(passthrough.transcript.snapshot()), 1)
                 self.assertEqual(origin.transcript.snapshot(), ())
                 wait_for_active(host, 0)
-                self.assertEqual(host.tunnel_status(), (1, 0, 0))
+                self.assertEqual(host.tunnel_status()[:3], (1, 0, 0))
                 self.assertEqual(host.inspection_status(), (1, 0, 0, 0, 0, "none"))
 
                 def held_inspection():

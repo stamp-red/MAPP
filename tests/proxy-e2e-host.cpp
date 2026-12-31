@@ -168,7 +168,8 @@ int main(int argc, char** argv) {
         } else if (command == "TUNNEL") {
             const auto status = listener.status();
             std::cout << "TUNNEL " << status.tls_passthrough_enabled << ' ' << status.active_tunnels
-                      << ' ' << status.tunnel_payload_available << std::endl;
+                      << ' ' << status.tunnel_payload_available << ' '
+                      << status.opaque_passthrough << std::endl;
         } else if (command == "INSPECT") {
             const auto status = listener.status();
             std::cout << "INSPECT " << status.tls_inspection_enabled << ' '

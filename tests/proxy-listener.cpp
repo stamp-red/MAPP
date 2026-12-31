@@ -403,6 +403,9 @@ struct RejectingCapture final : mapp::LiveCapture {
     void response_delivered(std::uint64_t, mapp::LiveResponse) override {
         later_callbacks.fetch_add(1, std::memory_order_relaxed);
     }
+    void mark_response_capture_excluded(std::uint64_t) override {
+        later_callbacks.fetch_add(1, std::memory_order_relaxed);
+    }
     void finish(std::uint64_t, mapp::LiveOutcome, std::optional<double>) override {
         later_callbacks.fetch_add(1, std::memory_order_relaxed);
     }
