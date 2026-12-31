@@ -23,13 +23,13 @@ int main() {
     const auto corrected = prefix + row + "," + row + "," + row + "]}}";
     const auto partial = prefix + row + R"(,{"_note":"OMIT_INVALID"},)" + row + "]}}";
     Revision first, second, third;
+    har::Snapshot completed;
+    const auto approve = [](std::size_t) { return har::Approval{"GET", "delivery-options"}; };
     {
         Project project(file);
         auto attempt = [&](const std::string& data, har::Limits limits = {}) {
             std::istringstream input(data);
-            return import_revision(
-                project, input,
-                [](std::size_t) { return har::Approval{"GET", "delivery-options"}; }, limits);
+            return import_revision(project, input, approve, limits);
         };
         check(describe_import(attempt(corrected + "!")) ==
               "archive.malformed | no revision saved\n");
@@ -45,7 +45,43 @@ int main() {
         check(describe_import(report) ==
               "revision 2 | admitted 2 | skipped 1\nordinal 2 | entry.invalid\n");
         second = std::get<ImportedRevision>(report).revision;
-        third = std::get<ImportedRevision>(attempt(corrected)).revision;
+        completed = project.load(second);
+        check(completed.rows.size() == 2 && completed.rows[0].ordinal == 1 &&
+              completed.rows[1].ordinal == 3 && completed.skipped.size() == 1 &&
+              completed.route_ordinals.size() == 1 &&
+              completed.route_ordinals.at("delivery-options") == std::vector<std::size_t>{1, 3});
+
+        // Stop after indexing. save() inserts the revision before checking the first row.
+        std::stop_source stop;
+        std::istringstream input(corrected);
+        auto candidate = std::get<har::Snapshot>(har::import_archive(
+            input, [](std::size_t) { return har::Approval{"GET", "interrupted"}; }, {}, {},
+            stop.get_token()));
+        check(candidate.rows.size() == 3 && candidate.skipped.empty() &&
+              candidate.route_ordinals.at("interrupted") == std::vector<std::size_t>{1, 2, 3});
+        check(stop.request_stop());
+        check(!project.save(candidate, stop.get_token()));
+        check(project.latest() == second);
+
+        // Separately interrupt a later write with a conflicting ordinal after all three rows.
+        candidate.skipped.push_back({3, har::Reason::excluded});
+        try {
+            (void)project.save(candidate);
+            check(false);
+        } catch (const ProjectError&) {
+            check(project.latest() == second);
+        }
+    }
+    {
+        Project project(file, Project::Open::existing);
+        check(project.latest() == second && project.id() == second.project);
+        const auto rebuilt = project.load(second);
+        check(rebuilt.rows == completed.rows && rebuilt.skipped == completed.skipped &&
+              rebuilt.evicted == completed.evicted &&
+              rebuilt.route_ordinals == completed.route_ordinals);
+        check(!rebuilt.route_ordinals.contains("interrupted"));
+        std::istringstream input(corrected);
+        third = std::get<ImportedRevision>(import_revision(project, input, approve)).revision;
         check(third.number == 3 && project.latest() == third);
     }
     {

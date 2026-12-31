@@ -138,7 +138,7 @@ Use a documented subset of [HTTP Archive (HAR)](https://webperfwg.org/specs/HAR/
 - [x] [MAP-041] Add a timeline for recorded durations and group results by approved application labels. Explain time units, missing timings and sample counts. [Duration timeline](docs/desktop.md#duration-timeline)
 - [x] [MAP-042] Offer preserved text, ordered lines, structured JSON and distinct-value views. Let people inspect the effect of one transformation at a time. [Desktop comparison profiles](docs/desktop.md#comparison-profiles)
 - [x] [MAP-043] Add project-local notes, bookmarks, tags and named snapshots. Keep user annotations separate from source observations. [Project notebook](docs/desktop.md#project-notebook)
-- [ ] [MAP-044] Test project switching, incomplete imports, interrupted writes, stale background jobs and rebuildable indexes.
+- [x] [MAP-044] Test project switching, incomplete imports, interrupted writes, stale background jobs and rebuildable indexes. [Recovery checks](docs/desktop.md#project-recovery)
 - [ ] [MAP-045] Support system appearance, high contrast, zoom, reduced motion and a single-column reading order.
 
 **Exit demonstration** — A user routes the fixture browser through Proxy, edits and forwards a request, edits a response and drops a queued message. They can then compare captured responses, explain an ambiguous match, save a note and reopen the project using only the keyboard. Switching projects removes the prior project’s visible state and connections.

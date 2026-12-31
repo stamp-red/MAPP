@@ -126,6 +126,7 @@ class ProjectTest : public QObject {
     void errors();
     void migration();
     void notebook();
+    void staleLargeImportDoesNotCrossProjects_data();
     void staleLargeImportDoesNotCrossProjects();
 };
 
@@ -305,7 +306,14 @@ void ProjectTest::notebook() {
     QVERIFY(w.statusBar()->currentMessage().contains("No snapshots"));
 }
 
+void ProjectTest::staleLargeImportDoesNotCrossProjects_data() {
+    QTest::addColumn<bool>("returnToA");
+    QTest::newRow("switch-to-B") << false;
+    QTest::newRow("return-to-same-A-revision") << true;
+}
+
 void ProjectTest::staleLargeImportDoesNotCrossProjects() {
+    QFETCH(bool, returnToA);
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     const auto pathA = dir.filePath("a"), pathB = dir.filePath("b");
@@ -347,6 +355,7 @@ void ProjectTest::staleLargeImportDoesNotCrossProjects() {
     } releaseOnExit{gate};
     QVERIFY(workspace.openProject(pathA));
     QCOMPARE(model(workspace).revision().project, idA);
+    const auto original = model(workspace).revision();
     workspace.openLarge("held-large-import");
     QTRY_VERIFY_WITH_TIMEOUT(entered.try_wait(), 5000);
     focus(workspace);
@@ -360,6 +369,18 @@ void ProjectTest::staleLargeImportDoesNotCrossProjects() {
     QVERIFY(workspace.openProject(pathB));
     QCOMPARE(model(workspace).revision().project, idB);
     QCOMPARE(previewId(workspace), "ice");
+    if (returnToA) {
+        QVERIFY(workspace.openProject(pathA));
+        QCOMPARE(model(workspace).revision(), original);
+        QCOMPARE(model(workspace).snapshot().route_ordinals.at("Before"),
+                 std::vector<std::size_t>{1});
+        history(workspace)->setCurrentIndex(history(workspace)->model()->index(1, 0));
+        QCOMPARE(workspace.findChild<QPlainTextEdit*>("sourcePreview")->toPlainText(), "a-after");
+    }
+    QSignalSpy resets(&model(workspace), &QAbstractItemModel::modelReset);
+    QSignalSpy messages(workspace.statusBar(), &QStatusBar::messageChanged);
+    QSignalSpy previews(workspace.findChild<QPlainTextEdit*>("sourcePreview"),
+                        &QPlainTextEdit::textChanged);
     const auto expectedState = state(workspace);
     const auto expectedTitle = workspace.windowTitle();
     const auto expectedStatus = workspace.statusBar()->currentMessage();
@@ -370,6 +391,9 @@ void ProjectTest::staleLargeImportDoesNotCrossProjects() {
     QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
     QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 2000);
     QVERIFY(observedStop.load(std::memory_order_acquire));
+    QCOMPARE(resets.size(), 0);
+    QCOMPARE(messages.size(), 0);
+    QCOMPARE(previews.size(), 0);
     QCOMPARE(state(workspace), expectedState);
     QCOMPARE(workspace.windowTitle(), expectedTitle);
     QCOMPARE(workspace.statusBar()->currentMessage(), expectedStatus);
