@@ -52,6 +52,9 @@ class Preferences final : public QObject {
     // Keep portable exports separate from the private configuration and its lock.
     bool isStoragePath(const QString& candidate) const;
     QString workspacePath(const std::string& project) const;
+    QString shortcutPath() const {
+        return path.isEmpty() ? QString{} : path + ".shortcuts.json";
+    }
     QString warning() const {
         return problem;
     }
@@ -60,6 +63,7 @@ class Preferences final : public QObject {
     }
   signals:
     void changed();
+    void shortcutsChanged();
 
   private:
     Store values;

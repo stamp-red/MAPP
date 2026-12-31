@@ -44,8 +44,10 @@
 
 namespace desktop {
 namespace {
-constexpr auto startHistory =
-    "Open the delivery example (Ctrl+D) or a pair of local texts (Ctrl+O).";
+QString startHistory(const CommandRegistry& commands) {
+    return QString("Use %1 for the delivery example or %2 for two local texts.")
+        .arg(commands.hint("file.delivery"), commands.hint("file.text"));
+}
 QLabel* label(QString text, QString id) {
     auto* l = new QLabel(text);
     l->setObjectName(id);
@@ -113,7 +115,7 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     filterConditions->hide();
     side->addWidget(filterConditions);
     connect(filterConditions, &QPushButton::clicked, this, &Workspace::editConditions);
-    emptyHistory = label(startHistory, "emptyHistory");
+    emptyHistory = label({}, "emptyHistory");
     side->addWidget(emptyHistory);
     recoverHistory = new QPushButton;
     recoverHistory->setObjectName("recoverHistory");
@@ -163,24 +165,29 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     auto* projects = menuBar()->addMenu("&Project");
     auto* view = menuBar()->addMenu("&History");
     auto* compareMenu = menuBar()->addMenu("&Compare");
-    auto add = [this](QMenu* menu, QString name, QString key, auto fn) {
-        auto* action = menu->addAction(name);
-        action->setShortcut(QKeySequence(key));
+    auto add = [this](QMenu* menu, QString id, QString name, QString key, auto fn,
+                      QString alias = {}) {
+        auto* action = commands.add(menu, id, name, key, alias);
         connect(action, &QAction::triggered, this, fn);
-        commands << action;
         return action;
     };
-    auto button = [](QHBoxLayout* layout, QAction* action, QString text) {
+    auto button = [](QHBoxLayout* layout, QAction* action, QString text, bool showKey = false) {
         auto* b = new QToolButton;
         b->setDefaultAction(action);
-        b->setText(text);
+        auto updateLabel = [=] {
+            auto key = action->shortcut().toString();
+            b->setText(showKey && !key.isEmpty() ? text + "   " + key : text);
+        };
+        QObject::connect(action, &QAction::changed, b, updateLabel);
+        updateLabel();
         b->setAccessibleName(action->text());
         b->setFocusPolicy(Qt::StrongFocus);
         layout->addWidget(b);
     };
-    button(top, add(file, "Open delivery example", "Ctrl+D", [this] { delivery(); }),
-           "Delivery   Ctrl+D");
-    add(file, "Open text pair", "Ctrl+O", [this] {
+    button(top,
+           add(file, "file.delivery", "Open delivery example", "Ctrl+D", [this] { delivery(); }),
+           "Delivery", true);
+    add(file, "file.text", "Open text pair", "Ctrl+O", [this] {
         auto a = QFileDialog::getOpenFileName(this, "Open before text");
         if (a.isEmpty())
             return;
@@ -188,30 +195,37 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
         if (!b.isEmpty())
             openPair(a, b);
     });
-    add(file, "Open Large v1 example", "Ctrl+L", [this] {
+    add(file, "file.large", "Open Large v1 example", "Ctrl+L", [this] {
         auto path = QFileDialog::getOpenFileName(this, "Open the generated Large v1 archive");
         if (!path.isEmpty())
             openLarge(path);
     });
-    add(projects, "New window", "Ctrl+N", [this] {
+    add(projects, "window.new", "New window", "Ctrl+N", [this] {
         auto* other = new Workspace(preferences);
         other->setAttribute(Qt::WA_DeleteOnClose);
         other->show();
     });
-    add(projects, "Create project", "Ctrl+Shift+N", [this] { chooseProject(true); });
-    add(projects, "Open project", "Ctrl+Shift+O", [this] { chooseProject(false); });
-    commitAction = add(projects, "Commit text pair", "Ctrl+Alt+S", [this] { commitPair(); });
-    add(projects, "Recover last commit", "Ctrl+Shift+R", [this] { recoverProject(); });
-    add(projects, "Close project", "Ctrl+W", [this] { closeProject(); });
-    saveNoteAction =
-        add(projects, "Save comparison snapshot…", "Ctrl+Alt+N", [this] { saveNote(); });
-    add(projects, "Open notebook", "Ctrl+Shift+B", [this] { notebook(); });
-    add(projects, "New comparison tab", "Ctrl+Alt+T", [this] { projectTabs->add(); });
-    add(projects, "Next comparison tab", "Ctrl+Tab", [this] { projectTabs->next(); });
-    add(projects, "Close comparison tab", "Ctrl+Alt+W", [this] { projectTabs->closeCurrent(); });
-    add(projects, "Reset project workspace", "Ctrl+Shift+0", [this] { projectTabs->reset(); });
-    add(view, "Preferences", "Ctrl+,", [this] { settingsDialog(); });
-    add(view, "Export selected preferences…", "", [this] {
+    add(projects, "file.create_project", "Create project", "Ctrl+Shift+N",
+        [this] { chooseProject(true); });
+    add(projects, "file.open_project", "Open project", "Ctrl+Shift+O",
+        [this] { chooseProject(false); });
+    add(projects, "write.commit", "Commit text pair", "Ctrl+Alt+S", [this] { commitPair(); });
+    add(projects, "project.recover", "Recover last commit", "Ctrl+Shift+R",
+        [this] { recoverProject(); });
+    add(projects, "project.close", "Close project", "Ctrl+W", [this] { closeProject(); });
+    add(projects, "write.snapshot", "Save comparison snapshot…", "Ctrl+Alt+N",
+        [this] { saveNote(); });
+    add(projects, "project.notebook", "Open notebook", "Ctrl+Shift+B", [this] { notebook(); });
+    add(projects, "project.new_tab", "New comparison tab", "Ctrl+Alt+T",
+        [this] { projectTabs->add(); });
+    add(projects, "project.next_tab", "Next comparison tab", "Ctrl+Tab",
+        [this] { projectTabs->next(); });
+    add(projects, "project.close_tab", "Close comparison tab", "Ctrl+Alt+W",
+        [this] { projectTabs->closeCurrent(); });
+    add(projects, "project.reset_workspace", "Reset project workspace", "Ctrl+Shift+0",
+        [this] { projectTabs->reset(); });
+    add(view, "settings.edit", "Preferences", "Ctrl+,", [this] { settingsDialog(); });
+    add(view, "settings.export", "Export selected preferences…", "", [this] {
         const auto id = projectId();
         const auto path =
             QFileDialog::getSaveFileName(this, "Export selected preferences to a new file", {},
@@ -221,7 +235,7 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
             showPreferenceExport(this, preferences, path, id, [this] { return projectId(); });
         activateWindow();
     })->setObjectName("preferencesExportAction");
-    add(view, "Import preferences…", "", [this] {
+    add(view, "settings.import", "Import preferences…", "", [this] {
         const auto id = projectId();
         const auto path = QFileDialog::getOpenFileName(
             this, "Open portable preferences", {}, "Portable preferences (*.json);;All files (*)");
@@ -229,7 +243,7 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
             showPreferenceImport(this, preferences, path, id, [this] { return projectId(); });
         activateWindow();
     })->setObjectName("preferencesImportAction");
-    auto* layoutAction = add(view, "Customize history table", "", [this] {
+    auto* layoutAction = add(view, "history.table", "Customize history table", "", [this] {
         const auto id = projectId();
         QPointer<QWidget> prior = focusWidget();
         const auto source = rows.revision();
@@ -239,64 +253,101 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
             prior->setFocus();
     });
     layoutAction->setObjectName("historyLayoutAction");
-    add(view, "Use configured sorting", "", [this] {
+    add(view, "history.sort", "Use configured sorting", "", [this] {
         recalledSort.reset();
         reverse->setChecked(false);
         reorder();
     });
-    add(view, "Focus history", "Ctrl+H", [this] { history->setFocus(); });
-    add(view, "Inspect saved fields", "Ctrl+I", [this] { inspectFields(); });
-    add(view, "Duration timeline", "Ctrl+T", [this] { showTimeline(); });
-    add(view, "Search text…", "Ctrl+Alt+F", [this] { searchText(); });
-    add(view, "Filter history", "Ctrl+F", [this] {
+    add(view, "history.focus", "Focus history", "Ctrl+H", [this] { history->setFocus(); });
+    add(view, "history.fields", "Inspect saved fields", "Ctrl+I", [this] { inspectFields(); });
+    add(view, "history.timeline", "Duration timeline", "Ctrl+T", [this] { showTimeline(); });
+    add(view, "history.search", "Search text…", "Ctrl+Alt+F", [this] { searchText(); });
+    add(view, "history.filter", "Filter history", "Ctrl+F", [this] {
         filter->setFocus();
         filter->selectAll();
     });
-    add(view, "Build history filter…", "Ctrl+Shift+F", [this] { editConditions(); });
-    add(view, "Clear history filters", "", [this] { clearFilters(); });
-    reverse = add(view, "Reverse source order", "Ctrl+R", [this] { reorder(); });
+    add(view, "history.conditions", "Build history filter…", "Ctrl+Shift+F",
+        [this] { editConditions(); });
+    add(view, "history.clear", "Clear history filters", "", [this] { clearFilters(); });
+    reverse = add(view, "history.reverse", "Reverse source order", "Ctrl+R", [this] { reorder(); });
     reverse->setCheckable(true);
-    add(view, "Save named view", "Ctrl+S", [this] { saveView(); });
-    add(view, "Recall named view", "Ctrl+Shift+S", [this] { recall(); });
-    add(view, "Load next page", "Ctrl+PgDown", [this] {
+    add(view, "history.save", "Save named view", "Ctrl+S", [this] { saveView(); });
+    add(view, "history.recall", "Recall named view", "Ctrl+Shift+S", [this] { recall(); });
+    add(view, "history.more", "Load next page", "Ctrl+PgDown", [this] {
         if (rows.canFetchMore())
             rows.fetchMore();
         else
             statusBar()->showMessage("All matching rows are loaded.");
     });
-    button(actions, add(compareMenu, "Assign A", "Alt+A", [this] { assign(true); }), "Set A");
-    button(actions, add(compareMenu, "Assign B", "Alt+B", [this] { assign(false); }), "Set B");
-    button(actions, add(compareMenu, "Compare texts", "Ctrl+Return", [this] { compare(); }),
-           "Compare   Ctrl+Enter");
-    add(compareMenu, "Compare preserved bytes", "Ctrl+B", [this] { compareBytes(); });
-    add(compareMenu, "Compare saved fields", "Ctrl+Shift+I", [this] { compareFields(); });
-    add(compareMenu, "Pair saved cases", "Ctrl+Shift+P", [this] { pairCases(); });
-    add(compareMenu, "Linear reading view", "Ctrl+Shift+L", [this] { readingView(); });
-    add(compareMenu, "Next comparison region", "F6", [this] { diff->focusRegion(false); });
-    add(compareMenu, "Previous comparison region", "Shift+F6", [this] { diff->focusRegion(true); });
-    auto* enlarge = add(compareMenu, "Zoom in", "Ctrl++", [this] { zoom(magnification + 25); });
-    enlarge->setShortcuts({QKeySequence("Ctrl++"), QKeySequence("Ctrl+=")});
-    add(compareMenu, "Zoom out", "Ctrl+-", [this] { zoom(magnification - 25); });
-    add(compareMenu, "Reset zoom", "Ctrl+0", [this] { zoom(100); });
+    button(actions,
+           add(compareMenu, "compare.assign_a", "Assign A", "Alt+A", [this] { assign(true); }),
+           "Set A");
+    button(actions,
+           add(compareMenu, "compare.assign_b", "Assign B", "Alt+B", [this] { assign(false); }),
+           "Set B");
+    button(actions,
+           add(compareMenu, "compare.text", "Compare texts", "Ctrl+Return", [this] { compare(); }),
+           "Compare", true);
+    add(compareMenu, "compare.bytes", "Compare preserved bytes", "Ctrl+B",
+        [this] { compareBytes(); });
+    add(compareMenu, "compare.fields", "Compare saved fields", "Ctrl+Shift+I",
+        [this] { compareFields(); });
+    add(compareMenu, "project.pair_cases", "Pair saved cases", "Ctrl+Shift+P",
+        [this] { pairCases(); });
+    add(compareMenu, "compare.read", "Linear reading view", "Ctrl+Shift+L",
+        [this] { readingView(); });
+    add(compareMenu, "compare.next_region", "Next comparison region", "F6",
+        [this] { diff->focusRegion(false); });
+    add(compareMenu, "compare.previous_region", "Previous comparison region", "Shift+F6",
+        [this] { diff->focusRegion(true); });
+    add(
+        compareMenu, "window.zoom_in", "Zoom in", "Ctrl++", [this] { zoom(magnification + 25); },
+        "Ctrl+=");
+    add(compareMenu, "window.zoom_out", "Zoom out", "Ctrl+-", [this] { zoom(magnification - 25); });
+    add(compareMenu, "window.zoom_reset", "Reset zoom", "Ctrl+0", [this] { zoom(100); });
     auto* navigation = new QHBoxLayout;
     panel->addLayout(navigation);
-    button(navigation, add(compareMenu, "Swap A and B", "Ctrl+Shift+X", [this] { swapSides(); }),
-           "Swap A / B");
-    button(navigation, add(compareMenu, "Jump to source A", "Ctrl+1", [this] { jump(true); }),
+    button(
+        navigation,
+        add(compareMenu, "compare.swap", "Swap A and B", "Ctrl+Shift+X", [this] { swapSides(); }),
+        "Swap A / B");
+    button(navigation,
+           add(compareMenu, "compare.jump_a", "Jump to source A", "Ctrl+1", [this] { jump(true); }),
            "Source A");
-    button(navigation, add(compareMenu, "Jump to source B", "Ctrl+2", [this] { jump(false); }),
-           "Source B");
+    button(
+        navigation,
+        add(compareMenu, "compare.jump_b", "Jump to source B", "Ctrl+2", [this] { jump(false); }),
+        "Source B");
     navigation->addStretch();
-    add(compareMenu, "Switch pairing", "Ctrl+J", [this] {
+    add(compareMenu, "compare.pairing", "Switch pairing", "Ctrl+J", [this] {
         if (diff->table->isVisible() && !diff->flip())
-            statusBar()->showMessage("Ctrl+J switches between available pairings in Ordered lines.",
-                                     3000);
+            statusBar()->showMessage(
+                QString("%1 switches between available pairings in Ordered lines.")
+                    .arg(commands.hint("compare.pairing")),
+                3000);
     });
-    auto* paletteAction = view->addAction("Command palette");
-    paletteAction->setShortcut(QKeySequence("Ctrl+K"));
+    add(view, "settings.shortcuts", "Keyboard shortcuts…", "", [this] {
+        QPointer<QWidget> prior = focusWidget();
+        commands.edit(this, preferences);
+        activateWindow();
+        if (prior)
+            prior->setFocus();
+    });
+    auto* paletteAction = commands.add(view, "window.palette", "Command palette", "Ctrl+K");
     connect(paletteAction, &QAction::triggered, this, &Workspace::paletteDialog,
             Qt::QueuedConnection);
-    button(top, paletteAction, "Commands   Ctrl+K");
+    button(top, paletteAction, "Commands", true);
+    commands.setProjectState(false, false);
+    auto loadKeys = [this] {
+        const auto warning = commands.load(preferences);
+        if (!rows.hasSource() || (rows.snapshot().rows.empty() && rows.snapshot().skipped.empty()))
+            emptyHistory->setText(startHistory(commands));
+        if (!warning.isEmpty())
+            statusBar()->showMessage(warning);
+        else if (!rows.hasSource())
+            statusBar()->showMessage(startHistory(commands));
+    };
+    connect(&preferences, &Preferences::shortcutsChanged, this, loadKeys);
     connect(history->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
             [this](const QModelIndex& i) {
                 if (i.isValid()) {
@@ -312,8 +363,7 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
                                      .arg(rows.total())
                                      .arg(context()));
     });
-    statusBar()->showMessage(
-        "Open the delivery example with Ctrl+D or two local texts with Ctrl+O.");
+    loadKeys();
     connect(&preferences, &Preferences::changed, this, &Workspace::showPreferences);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     auto* hints = qApp->styleHints()->accessibility();
@@ -421,8 +471,7 @@ void Workspace::showSource(Snapshot data, mapp::Revision revision, QString name)
     if (!project || revision.project != project->id())
         projectTabs->suspend();
     emit sourceChanging();
-    commitAction->setEnabled(!project || !project->read_only());
-    saveNoteAction->setEnabled(commitAction->isEnabled());
+    commands.setProjectState(bool(project), project && !project->read_only());
     if (project)
         setWindowTitle("MAPP   /   " + QString::fromStdString(project->id()) +
                        (project->read_only() ? "   /   Read-only" : ""));
@@ -479,7 +528,7 @@ void Workspace::refresh() {
                 "No rows were retained. Review skipped entries and retention limits.");
             recoverHistory->setText("Review import exclusions");
         } else {
-            emptyHistory->setText(startHistory);
+            emptyHistory->setText(startHistory(commands));
         }
     }
     auto* r = chosen ? rows.lookup(*chosen) : nullptr;
@@ -573,9 +622,13 @@ void Workspace::assign(bool a) {
         return;
     }
     (a ? slotA : slotB) = chosen;
-    diff->clear(!slotA   ? "Select a history row and press Alt+A to assign A."
-                : !slotB ? "Select a history row and press Alt+B to assign B."
-                         : "Press Ctrl+Enter to compare the assigned texts.");
+    diff->clear(
+        !slotA ? QString("Select a history row and use %1 to assign A.")
+                     .arg(commands.hint("compare.assign_a"))
+        : !slotB
+            ? QString("Select a history row and use %1 to assign B.")
+                  .arg(commands.hint("compare.assign_b"))
+            : QString("Use %1 to compare the assigned texts.").arg(commands.hint("compare.text")));
     projectTabs->remember();
     refresh();
 }
@@ -712,7 +765,8 @@ void Workspace::saveView() {
 }
 void Workspace::recall() {
     if (views.isEmpty()) {
-        statusBar()->showMessage("Use Ctrl+S to save a view first.");
+        statusBar()->showMessage(
+            QString("Use %1 to save a view first.").arg(commands.hint("history.save")));
         return;
     }
     auto name =
@@ -745,15 +799,15 @@ void Workspace::paletteDialog() {
     list->setAccessibleName("Matching commands");
     layout->addWidget(search);
     layout->addWidget(list);
+    const auto available = commands.available();
     auto update = [&] {
         list->clear();
-        for (auto* action : commands) {
-            if (!action->isEnabled() ||
-                !action->text().contains(search->text(), Qt::CaseInsensitive))
+        for (auto* action : available) {
+            if (!action->text().contains(search->text(), Qt::CaseInsensitive))
                 continue;
             auto* item =
                 new QListWidgetItem(action->text() + "     " + action->shortcut().toString(), list);
-            item->setData(Qt::UserRole, commands.indexOf(action));
+            item->setData(Qt::UserRole, available.indexOf(action));
         }
         list->setCurrentRow(0);
     };
@@ -767,7 +821,7 @@ void Workspace::paletteDialog() {
     if (prior)
         prior->setFocus();
     if (accepted && list->currentItem())
-        commands.at(list->currentItem()->data(Qt::UserRole).toInt())->trigger();
+        available.at(list->currentItem()->data(Qt::UserRole).toInt())->trigger();
 }
 std::string Workspace::projectId() const {
     return project ? project->id() : std::string{};

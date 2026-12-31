@@ -1,4 +1,5 @@
 #pragma once
+#include "commands.hpp"
 #include "comparison.hpp"
 #include "preferences.hpp"
 #include <QMainWindow>
@@ -60,7 +61,6 @@ class Workspace final : public QMainWindow {
     std::optional<Identity> chosen, slotA, slotB;
     std::unique_ptr<mapp::Project> project;
     std::filesystem::path projectPath;
-    QAction *commitAction, *saveNoteAction;
     bool draft = false;
     void commitPair();
     void chooseProject(bool create);
@@ -87,7 +87,7 @@ class Workspace final : public QMainWindow {
     void reviewUnavailableText();
     Comparison* diff;
     QAction* reverse;
-    QList<QAction*> commands;
+    CommandRegistry commands;
     void paletteDialog();
     void restoreFocusOnClose(QDialog* dialog);
     void refresh();
