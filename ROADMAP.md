@@ -599,8 +599,8 @@ Use the platform UI typeface for labels, a single bold heading for the current q
 
 - [ ] [MAP-037] Compare the welcome prototype side by side with the [STAMP banner](https://github.com/stamp-red/.github/blob/main/profile/stamp-still.webp) and [MAPP banner](mapp-still.webp). Keep the central disc circular and the primary action visible on a small laptop.
 - [ ] [MAP-037] Offer pause and replay for the [MAPP animation](mapp.webp). When reduced motion is enabled, show the still from the first paint. Stop playback when the welcome view closes.
-- [ ] [MAP-050] Test History and Compare in grayscale at 100% and 200% scaling. The active row, keyboard focus and the difference between required and optional matches must remain clear.
-- [ ] [MAP-050] Review the same delivery example in dark, light and system high-contrast themes. Confirm that zooming or switching theme preserves selection and reading position.
+- [x] [MAP-050] Test History and Compare in grayscale at 100% and 200% scaling. The active row, keyboard focus and the difference between required and optional matches must remain clear. [Display matrix](docs/desktop.md#focus-and-selection-matrix)
+- [x] [MAP-050] Review the same delivery example in dark, light and system high-contrast themes. Confirm that zooming or switching theme preserves selection and reading position. [Selection and anchors](docs/desktop.md#focus-and-selection-matrix)
 
 ### Workspace map
 

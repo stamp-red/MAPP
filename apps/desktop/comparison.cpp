@@ -1,4 +1,5 @@
 #include "comparison.hpp"
+#include "focus_delegate.hpp"
 #include "mapp/profiles.hpp"
 #include <QAccessible>
 #include <QComboBox>
@@ -231,6 +232,7 @@ Comparison::Comparison(QWidget* parent, Matcher matcher)
     table->setAccessibleName("Lines v1 comparison");
     evidence = new Evidence(table);
     table->setModel(evidence);
+    table->setItemDelegate(new FocusDelegate(table));
     trackAccessibleRows(table);
     table->setTabKeyNavigation(false);
     table->setShowGrid(false);

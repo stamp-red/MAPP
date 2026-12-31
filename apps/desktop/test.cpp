@@ -3,6 +3,11 @@
 #include "mapp/import_revision.hpp"
 #include "workspace.hpp"
 #include <QAccessible>
+#include <QScopeGuard>
+#include <QStyleHints>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+#include <QAccessibilityHints>
+#endif
 #include <QTableWidget>
 #include <QtTest>
 #include <limits>
@@ -13,6 +18,8 @@ class DesktopTest : public QObject {
   private slots:
     void keyboard();
     void regions();
+    void displayMatrix_data();
+    void displayMatrix();
     void linkStates();
     void emptyViews();
     void readingView();
@@ -408,6 +415,161 @@ void DesktopTest::regions() {
     cycle(summary);
     QVERIFY(!right->accessibleName().contains("Line"));
     QVERIFY(!left->accessibleName().contains("Gap"));
+}
+
+void DesktopTest::displayMatrix_data() {
+    QTest::addColumn<bool>("scrolled");
+    QTest::newRow("delivery") << false;
+    QTest::newRow("scrolled") << true;
+}
+
+void DesktopTest::displayMatrix() {
+    QFETCH(bool, scrolled);
+    applyTheme();
+    const auto original = qApp->palette();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+    // Deliver the signal to the production handler without changing the OS setting.
+    QAccessibilityHints simulated;
+    const auto* hints = qApp->styleHints()->accessibility();
+    connect(&simulated, &QAccessibilityHints::contrastPreferenceChanged, hints,
+            &QAccessibilityHints::contrastPreferenceChanged);
+#endif
+    const auto restore = qScopeGuard([&] {
+        QApplication::setPalette(original);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+        emit simulated.contrastPreferenceChanged(hints->contrastPreference());
+#endif
+    });
+    QTemporaryDir root;
+    Preferences prefs(root.filePath("matrix.json"));
+    Workspace w(prefs);
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    auto* history = w.findChild<QTableView*>("history");
+    auto* table = w.findChild<QTableView*>("comparison");
+    const auto ctrl = Qt::ControlModifier;
+    if (scrolled) {
+        auto data = synthetic(125);
+        std::string prefix, suffix;
+        for (int i = 0; i < 40; ++i) {
+            prefix += "line " + std::to_string(i) + "\n";
+            suffix += "tail " + std::to_string(i) + "\n";
+        }
+        data.rows[60].text = prefix + "standard\nstandard\nexpress\n" + suffix;
+        data.rows[61].text = prefix + "standard\nexpress\n" + suffix;
+        w.showSource(std::move(data), {"matrix", 7}, "Scrolled delivery");
+        history->setCurrentIndex(history->model()->index(60, 0));
+    } else {
+        key(Qt::Key_D, ctrl);
+    }
+    key(Qt::Key_A, Qt::AltModifier);
+    key(Qt::Key_Down);
+    key(Qt::Key_B, Qt::AltModifier);
+    key(Qt::Key_Return, ctrl);
+    key(Qt::Key_J, ctrl);
+    key(Qt::Key_Right);
+    if (scrolled) {
+        history->verticalScrollBar()->setValue(55);
+        table->verticalScrollBar()->setValue(39);
+    }
+    const auto pins = label(w, "slots");
+    // Read ordinal identities rather than relying on scrollbar or model row numbers alone.
+    auto ids = [](QTableView* view, int column) {
+        const auto current = view->currentIndex();
+        return QList<int>{current.siblingAtColumn(column).data().toInt(),
+                          view->model()->index(view->rowAt(0), column).data().toInt()};
+    };
+    const auto historyIds = ids(history, 0);
+    const auto aIds = ids(table, 0);
+    const auto bIds = ids(table, 3);
+    QCOMPARE(historyIds, scrolled ? QList<int>({62, 56}) : QList<int>({2, 1}));
+    QCOMPARE(aIds, scrolled ? QList<int>({42, 40}) : QList<int>({2, 1}));
+    QCOMPARE(bIds, scrolled ? QList<int>({41, 40}) : QList<int>({1, 0}));
+    auto verify = [&](QTableView* focused) {
+        QCoreApplication::processEvents();
+        QVERIFY(focused->hasFocus());
+        QCOMPARE(label(w, "slots"), pins);
+        QCOMPARE(ids(history, 0), historyIds);
+        QCOMPARE(ids(table, 0), aIds);
+        QCOMPARE(ids(table, 3), bIds);
+        for (auto* view : {history, table}) {
+            QVERIFY(view->selectionModel()->isSelected(view->currentIndex()));
+            QVERIFY(view->viewport()->rect().intersects(view->visualRect(view->currentIndex())));
+        }
+        QCOMPARE(table->currentIndex().data().toString(), "○ Optional");
+        QCOMPARE(
+            table->currentIndex().siblingAtRow(table->currentIndex().row() + 1).data().toString(),
+            "● Required");
+    };
+    QPalette high = original;
+    for (auto role : {QPalette::Base, QPalette::AlternateBase, QPalette::Window, QPalette::Button,
+                      QPalette::HighlightedText})
+        high.setColor(role, Qt::black);
+    for (auto role : {QPalette::Text, QPalette::WindowText, QPalette::ButtonText,
+                      QPalette::Highlight, QPalette::PlaceholderText})
+        high.setColor(role, Qt::white);
+    for (auto* focused : {history, table}) {
+        if (focused == history)
+            key(Qt::Key_H, ctrl);
+        else
+            key(Qt::Key_F6);
+        for (const QString mode : {"grayscale", "light", "dark", "system-contrast"}) {
+            const bool contrast = mode == "system-contrast";
+            verify(focused);
+            QApplication::setPalette(contrast ? high : original);
+            std::string theme = mode == "dark" ? "dark" : "light";
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+            emit simulated.contrastPreferenceChanged(contrast
+                                                         ? Qt::ContrastPreference::HighContrast
+                                                         : Qt::ContrastPreference::NoPreference);
+#else
+            if (contrast)
+                theme = "system";
+#endif
+            QVERIFY(prefs.edit("appearance.theme", Scope::user, "", theme).isEmpty());
+            verify(focused);
+            for (auto* view : {history, table}) {
+                const auto p = view->palette();
+                QCOMPARE(p.base().color(), contrast          ? QColor(Qt::black)
+                                           : theme == "dark" ? QColor("#141619")
+                                                             : QColor(Qt::white));
+                if (contrast) {
+                    QCOMPARE(p.text().color(), QColor(Qt::white));
+                    QCOMPARE(p.highlight().color(), QColor(Qt::white));
+                    QCOMPARE(p.highlightedText().color(), QColor(Qt::black));
+                }
+                // Sample the top edge of the current cell away from its text.
+                // Only the focused cell should have a contrasting inset outline.
+                const auto cell = view->visualRect(view->currentIndex());
+                const auto pixels = view->viewport()->grab(cell).toImage();
+                const auto scale = pixels.devicePixelRatio();
+                auto gray = [&](int y) {
+                    return qGray(pixels.pixel(pixels.width() / 2, qRound(y * scale)));
+                };
+                const bool outlined = qAbs(gray(2) - gray(5)) > 100;
+                QCOMPARE(outlined, view == focused);
+            }
+            qInfo() << mode << w.devicePixelRatioF() << focused->objectName() << "selected/top"
+                    << historyIds << aIds << bIds;
+            const auto folder = qEnvironmentVariable("MAPP_SHOTS");
+            if (!scrolled && !folder.isEmpty()) {
+                auto image = w.grab().toImage();
+                if (mode == "grayscale")
+                    image = image.convertToFormat(QImage::Format_Grayscale8);
+                QVERIFY(image.save(folder + "/" + mode + "-" + focused->objectName() + ".png"));
+            }
+            const auto start = table->fontMetrics().height();
+            for (int step = 0; step < 4; ++step) {
+                key(Qt::Key_Equal, ctrl);
+                verify(focused);
+            }
+            QVERIFY(table->fontMetrics().height() >= 1.8 * start);
+            key(Qt::Key_0, ctrl);
+            verify(focused);
+            QCOMPARE(table->fontMetrics().height(), start);
+        }
+    }
 }
 
 void DesktopTest::linkStates() {

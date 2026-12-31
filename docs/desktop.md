@@ -65,6 +65,38 @@ In Ordered lines, use Up and Down to follow the selected alignment. Each row giv
 
 The `test_desktop readingView` case uses a 360-pixel-wide reader at 200%. Qt's accessible cell name changes from A line 3 and B line 2 to A lines 2–3 and B lines 1–2 and back. The next rows identify A line 4 and B line 3 separately. Qt 6.8 and later also receive an announcement event for selection changes. The test inspects the accessibility interface. Spoken output on packaged platforms remains untested. `test_preferences matrix` checks reduced motion across fresh processes.
 
+### Focus and selection matrix
+
+The selected rows stay highlighted in both panes. An inset outline marks the single cell receiving keyboard input. Ctrl+H returns to History. F6 moves to the comparison. The delivery example below uses the second optimal pairing with **○ Optional** on A2 and B1 and **● Required** on A3 and B2.
+
+The following checks passed on macOS arm64 with Qt 6.12 offscreen. Each column gives the display scale and focused pane. Each pass includes both the delivery example and a longer example scrolled away from the top.
+
+| Appearance | 100% History | 100% Compare | 200% History | 200% Compare |
+|---|---|---|---|---|
+| Grayscale rendering of light | Pass | Pass | Pass | Pass |
+| Light | Pass | Pass | Pass | Pass |
+| Dark | Pass | Pass | Pass | Pass |
+| System high contrast, simulated | Pass | Pass | Pass | Pass |
+
+Before and after each appearance change and each comparison zoom step (100%, 125%, 150%, 175%, 200%, reset), the selected and top visible source numbers stayed fixed.
+
+| Example | History selected / top | A selected / top | B selected / top |
+|---|---|---|---|
+| Delivery | 2 / 1 | 2 / 1 | 1 / gap |
+| Scrolled | 62 / 56 | 42 / 40 | 41 / 40 |
+
+Reproduce the matrix with the desktop test build. Inspect each image for two highlighted rows, one focused cell and readable match labels. The test samples the rendered cell edges in grayscale, checks keyboard focus, and compares source numbers and pins.
+
+```sh
+for scale in 1 2; do
+  mkdir -p "build/matrix-$scale"
+  QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=$scale MAPP_SHOTS="$PWD/build/matrix-$scale" \
+    build/ui/apps/desktop/test_desktop displayMatrix || exit 1
+done
+```
+
+The test supplies a black-and-white application palette. On Qt 6.10 and later it also sends the system contrast notification while Light is selected, exercising system precedence. Older Qt uses the System theme. A physical display and a native OS contrast switch remain manual checks.
+
 ## Project notebook
 
 The notebook stores named snapshots of completed comparisons in the open project. It needs a committed source revision. Opening a session example alone leaves it unsaved.

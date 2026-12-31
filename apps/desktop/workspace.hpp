@@ -54,6 +54,7 @@ class Workspace final : public QMainWindow {
     void readingView();
     void zoom(int percent);
     int magnification = 100;
+    bool nativeContrast = false;
     std::string projectId() const;
     std::optional<Identity> chosen, slotA, slotB;
     std::unique_ptr<mapp::Project> project;
