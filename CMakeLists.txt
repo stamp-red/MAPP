@@ -26,7 +26,7 @@ target_compile_features(mapp_model PUBLIC cxx_std_20)
 
 add_library(mapp_compare STATIC
     libs/compare/src/lines.cpp libs/compare/src/alignment.cpp libs/compare/src/input.cpp
-    libs/compare/src/profiles.cpp libs/compare/src/bytes.cpp)
+    libs/compare/src/profiles.cpp libs/compare/src/bytes.cpp libs/compare/src/http_fields.cpp)
 target_link_libraries(mapp_compare PUBLIC mapp_model)
 target_include_directories(mapp_compare PUBLIC libs/compare/include)
 target_compile_features(mapp_compare PUBLIC cxx_std_20)
@@ -221,6 +221,10 @@ if(BUILD_TESTING)
     add_executable(test_bytes tests/bytes.cpp)
     target_link_libraries(test_bytes PRIVATE mapp_compare mapp_import)
     add_test(NAME bytes COMMAND test_bytes)
+
+    add_executable(test_http_fields tests/http-fields.cpp)
+    target_link_libraries(test_http_fields PRIVATE mapp_compare mapp_import)
+    add_test(NAME http_fields COMMAND test_http_fields)
 
     add_executable(test_limits tests/limits.cpp)
     target_link_libraries(test_limits PRIVATE mapp_compare)
