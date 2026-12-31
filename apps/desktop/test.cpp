@@ -7,6 +7,7 @@ class DesktopTest : public QObject {
   private slots:
     void keyboard();
     void navigation();
+    void scrolledNavigation_data();
     void scrolledNavigation();
     void profiles();
     void recompute();
@@ -178,6 +179,7 @@ void DesktopTest::navigation() {
         QCOMPARE(source->textCursor().blockNumber(), line - 1);
         if (!shot.isEmpty())
             capture(*dialog, shot);
+        QTRY_VERIFY(source->hasFocus());
         key(Qt::Key_End, Qt::ControlModifier);
         key(Qt::Key_Escape);
         QTRY_VERIFY(table->hasFocus());
@@ -273,7 +275,14 @@ void DesktopTest::navigation() {
     QVERIFY(!QApplication::activeModalWidget());
 }
 
+void DesktopTest::scrolledNavigation_data() {
+    QTest::addColumn<bool>("displace");
+    QTest::newRow("keyboard") << false;
+    QTest::newRow("displaced") << true;
+}
+
 void DesktopTest::scrolledNavigation() {
+    QFETCH(bool, displace);
     Workspace w;
     w.show();
     w.activateWindow();
@@ -321,15 +330,24 @@ void DesktopTest::scrolledNavigation() {
         key(Qt::Key_J, Qt::ControlModifier);
         const auto cell = table->model()->index(75 + choice, 1);
         table->setCurrentIndex(cell);
+        auto* selection = table->selectionModel();
+        if (displace)
+            selection->select(cell.siblingAtRow(cell.row() + 1),
+                              QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        const auto selected = selection->selection();
+        QVERIFY(selection->isSelected(cell));
         table->scrollTo(cell, QAbstractItemView::PositionAtCenter);
         const auto y = table->verticalScrollBar()->value();
         QVERIFY(y > 0);
         const auto anchor = prefix.size() + 9 * choice;
-        auto trace = [&](const char* phase) {
-            qInfo() << "Navigation" << phase << "navigation r7 A#301 line"
-                    << cell.siblingAtColumn(0).data().toInt() << "bytes" << anchor << anchor + 8
-                    << "B#302 line" << cell.siblingAtColumn(3).data().toInt() << "filter"
-                    << filter->text() << "scroll" << history->verticalScrollBar()->value()
+        auto trace = [&](const char* phase, bool swapped = false) {
+            const auto current = table->currentIndex();
+            qInfo() << "Navigation" << phase << "navigation r7 #301 line"
+                    << current.siblingAtColumn(swapped ? 3 : 0).data().toInt() << "bytes" << anchor
+                    << anchor + 8 << "#302 line"
+                    << current.siblingAtColumn(swapped ? 0 : 3).data().toInt() << "cell"
+                    << current.row() << current.column() << "filter" << filter->text() << "scroll"
+                    << history->verticalScrollBar()->value()
                     << preview->verticalScrollBar()->value() << table->verticalScrollBar()->value();
         };
         trace("before");
@@ -343,7 +361,6 @@ void DesktopTest::scrolledNavigation() {
             QCOMPARE(label(w, "title"), revision);
             QCOMPARE(label(w, "details"), details);
             QCOMPARE(label(w, "slots"), pins);
-            QCOMPARE(table->currentIndex(), cell);
             QCOMPARE(pairing->currentIndex(), choice);
         };
         key(Qt::Key_1, Qt::ControlModifier);
@@ -359,20 +376,39 @@ void DesktopTest::scrolledNavigation() {
                                    .arg(anchor + 8)));
         QCOMPARE(source->textCursor().blockNumber(), 75 + choice);
         QCOMPARE(source->textCursor().selectedText(), "standard");
-        if (choice)
+        QTRY_VERIFY(source->hasFocus());
+        if (choice && !displace)
             capture(*dialog, "scrolled-source");
         key(Qt::Key_Home, Qt::ControlModifier);
+        QVERIFY(source->hasFocus());
+        if (displace) {
+            // Reproduce the lost cell without relying on window activation timing.
+            const auto first = table->model()->index(0, 0);
+            selection->setCurrentIndex(first, QItemSelectionModel::ClearAndSelect |
+                                                  QItemSelectionModel::Rows);
+            QCOMPARE(table->currentIndex(), first);
+            QVERIFY(!selection->isSelected(cell));
+        }
         key(Qt::Key_Escape);
         QTRY_VERIFY(table->hasFocus());
-        restored();
         trace("back");
-        key(Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
-        QCOMPARE(table->currentIndex().column(), 4);
-        QCOMPARE(table->currentIndex().data().toString(), "standard");
-        key(Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
+        QCOMPARE(table->currentIndex(), cell);
+        QCOMPARE(selection->selection(), selected);
         restored();
+        key(Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
+        trace("swapped", true);
+        QCOMPARE(table->currentIndex(), cell.siblingAtColumn(4));
+        QCOMPARE(table->currentIndex().siblingAtColumn(3).data().toInt(), 76 + choice);
+        QCOMPARE(table->currentIndex().data().toString(), "standard");
+        QCOMPARE(selection->selection(), selected);
+        QCOMPARE(table->verticalScrollBar()->value(), y);
+        key(Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
         trace("twice");
-        if (choice)
+        QCOMPARE(table->currentIndex(), cell);
+        QCOMPARE(table->currentIndex().siblingAtColumn(0).data().toInt(), 76 + choice);
+        QCOMPARE(selection->selection(), selected);
+        restored();
+        if (choice && !displace)
             capture(w, "scrolled-return");
     }
     // A direction-specific explanation can rewrap and clamp a scrollbar

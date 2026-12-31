@@ -523,14 +523,20 @@ void Workspace::jump(bool a) {
         dialog->hide();
         dialog->deleteLater();
     });
-    const QPersistentModelIndex selected(table->currentIndex());
+    const QPersistentModelIndex current(table->currentIndex());
+    const auto selection = table->selectionModel()->selection();
     const int y = table->verticalScrollBar()->value();
     const int x = table->horizontalScrollBar()->value();
-    connect(dialog, &QDialog::finished, this, [table, selected, y, x] {
-        if (!selected.isValid())
+    connect(dialog, &QDialog::finished, this, [table, current, selection, y, x] {
+        if (!current.isValid())
             return;
         table->window()->activateWindow();
         table->setFocus();
+        // The current column and the highlighted rows can change independently.
+        // Restore both before the scrollbars, since moving the cell can scroll.
+        auto* model = table->selectionModel();
+        model->setCurrentIndex(current, QItemSelectionModel::NoUpdate);
+        model->select(selection, QItemSelectionModel::ClearAndSelect);
         table->verticalScrollBar()->setValue(y);
         table->horizontalScrollBar()->setValue(x);
     });
