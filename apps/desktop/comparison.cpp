@@ -8,6 +8,7 @@
 #include <QLineEdit>
 #include <QPalette>
 #include <QPlainTextEdit>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QTabBar>
 #include <QTableView>
@@ -27,6 +28,21 @@ class Evidence final : public QAbstractTableModel {
     using QAbstractTableModel::QAbstractTableModel;
     Source left, right;
     ExactAlignment result;
+    // Keep the original optimum and gap order. Re-running the tie breaker
+    // with reversed inputs can select a different pair of repeated lines.
+    bool swapped = false;
+    const Occurrence* line(int row, bool a) const {
+        if (row < 0 || row >= rowCount())
+            return nullptr;
+        const bool originalLeft = a != swapped;
+        const auto n = originalLeft ? rows[row].a : rows[row].b;
+        return n ? &(originalLeft ? left : right)->at(n - 1) : nullptr;
+    }
+    void transpose() {
+        swapped = !swapped;
+        if (rowCount())
+            emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1));
+    }
     int rowCount(const QModelIndex& p = {}) const override {
         return p.isValid() ? 0 : int(rows.size());
     }
@@ -42,11 +58,13 @@ class Evidence final : public QAbstractTableModel {
         if (!i.isValid() || i.row() >= rowCount())
             return {};
         const auto& row = rows[i.row()];
+        const auto* a = line(i.row(), true);
+        const auto* b = line(i.row(), false);
         if (role == Qt::TextAlignmentRole && (i.column() == 2 || i.column() % 3 == 0))
             return int(Qt::AlignCenter);
-        if (role == Qt::BackgroundRole && (!row.a || !row.b))
+        if (role == Qt::BackgroundRole && (!a || !b))
             return QGuiApplication::palette().alternateBase();
-        if (role == Qt::FontRole && !row.b && i.column() == 1) {
+        if (role == Qt::FontRole && !b && i.column() == 1) {
             auto font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
             font.setStrikeOut(true);
             return font;
@@ -54,14 +72,13 @@ class Evidence final : public QAbstractTableModel {
         if (role != Qt::DisplayRole && role != Qt::AccessibleTextRole)
             return {};
         if (i.column() == 2)
-            return row.link;
-        bool a = i.column() < 2;
-        auto n = a ? row.a : row.b;
-        if (!n)
+            return !a ? "+ Added" : !b ? "− Omitted" : row.link;
+        const auto* occurrence = i.column() < 2 ? a : b;
+        if (!occurrence)
             return i.column() % 3 == 0 ? "" : "—";
         if (i.column() % 3 == 0)
-            return QString::number(n);
-        return QString::fromStdString((a ? left : right)->at(n - 1).text);
+            return QString::number(occurrence->id.ordinal);
+        return QString::fromStdString(occurrence->text);
     }
     void reset() {
         beginResetModel();
@@ -79,9 +96,9 @@ class Evidence final : public QAbstractTableModel {
             size_t a = 1, b = 1;
             auto gaps = [&](size_t endA, size_t endB) {
                 while (a < endA)
-                    rows.push_back({a++, 0, "− Omitted"});
+                    rows.push_back({a++, 0, {}});
                 while (b < endB)
-                    rows.push_back({0, b++, "+ Added"});
+                    rows.push_back({0, b++, {}});
             };
             for (size_t rank = 0; rank < pairs.size(); ++rank) {
                 gaps(pairs[rank].left, pairs[rank].right);
@@ -185,6 +202,8 @@ void Comparison::clear(QString message) {
     const QSignalBlocker block(profiles);
     profiles->setCurrentIndex(0);
     profiles->setEnabled(false);
+    unavailable = false;
+    evidence->swapped = false;
     rawA.clear();
     rawB.clear();
     preferred = Tie::first;
@@ -213,6 +232,34 @@ bool Comparison::flip() {
     return true;
 }
 
+const Occurrence* Comparison::currentLine(bool a) const {
+    return evidence->line(table->currentIndex().row(), a);
+}
+
+bool Comparison::swapSides() {
+    // Pins can be swapped before Compare. Only a prior missing-input
+    // message needs the caller to supply the new availability labels.
+    if (!profiles->isEnabledTo(this))
+        return !unavailable;
+    evidence->transpose();
+    if (profiles->currentIndex() != 0) {
+        selectProfile(profiles->currentIndex());
+    } else if (evidence->left && evidence->right) {
+        const auto current = table->currentIndex();
+        const int y = table->verticalScrollBar()->value();
+        const int x = table->horizontalScrollBar()->value();
+        describeLines();
+        if (current.isValid() && current.column() != 2) {
+            const int column = current.column() < 2 ? current.column() + 3 : current.column() - 3;
+            table->selectionModel()->setCurrentIndex(current.siblingAtColumn(column),
+                                                     QItemSelectionModel::NoUpdate);
+        }
+        table->verticalScrollBar()->setValue(y);
+        table->horizontalScrollBar()->setValue(x);
+    }
+    return true;
+}
+
 void Comparison::selectProfile(int index) {
     if (!profiles->isEnabledTo(this))
         return;
@@ -228,7 +275,8 @@ void Comparison::selectProfile(int index) {
     const auto profile = index == 1   ? ValueProfile::preserved
                          : index == 2 ? ValueProfile::distinct
                                       : ValueProfile::json;
-    const auto result = compare_values(profile, rawA, rawB);
+    const auto result = evidence->swapped ? compare_values(profile, rawB, rawA)
+                                          : compare_values(profile, rawA, rawB);
     if (const auto* error = std::get_if<ProfileFailure>(&result)) {
         const QString side = error->side == Side::left ? "A" : "B";
         summary->setText("Unsupported comparison  ·  " + side);
@@ -298,6 +346,7 @@ void Comparison::compare(const Record& a, const Record& b) {
     if (a.body != har::BodyState::present || b.body != har::BodyState::present) {
         clear("Incomplete  ·  A " + availability(a) + "  /  B " + availability(b) +
               ". Both texts are needed.");
+        unavailable = true;
         return;
     }
     rawA = a.text;
@@ -329,8 +378,15 @@ void Comparison::ordered() {
     evidence->left = std::move(std::get<Source>(l));
     evidence->right = std::move(std::get<Source>(r));
     evidence->result = std::move(*exact);
+    describeLines();
+    evidence->draw(preferred == Tie::last ? 1 : 0);
+}
+
+void Comparison::describeLines() {
     const auto kept = evidence->result.choices.size();
     auto deleted = evidence->left->size() - kept, added = evidence->right->size() - kept;
+    if (evidence->swapped)
+        std::swap(deleted, added);
     QStringList counts;
     if (deleted)
         counts << QString("%1 deletion%2").arg(deleted).arg(deleted == 1 ? "" : "s");
@@ -347,20 +403,25 @@ void Comparison::ordered() {
             std::mismatch(chosen.begin(), chosen.end(), other->begin()).first - chosen.begin();
         // Preserve a tie preference for this assignment, never cached pairs.
         const QSignalBlocker block(pairing);
-        for (auto p : {chosen[at], (*other)[at]})
+        pairing->clear();
+        for (auto p : {chosen[at], (*other)[at]}) {
+            if (evidence->swapped)
+                std::swap(p.left, p.right);
             pairing->addItem(QString("Match A line %1 with B line %2").arg(p.left).arg(p.right));
+        }
         pairing->setCurrentIndex(preferred == Tie::last ? 1 : 0);
         pairing->show();
-        if (deleted == 1 && added == 0 && chosen[at].right == (*other)[at].right)
-            note += "\nOne copy is gone. Either original can match here. The texts cannot tell us "
-                    "which copy disappeared.";
+        // Keep the explanation independent of direction so swapping does
+        // not resize the viewport and clamp the final scroll position.
+        if (deleted + added == 1)
+            note += "\nOptional links show possible matches. The texts cannot tell us which "
+                    "copy was added or removed.";
         else
             note += "\nTwo optimal pairings shown. Optional links can change. Required links hold "
                     "in every optimum.";
     } else {
         preferred = Tie::first;
     }
-    evidence->draw(preferred == Tie::last ? 1 : 0);
     certainty->setText(note);
 }
 } // namespace desktop

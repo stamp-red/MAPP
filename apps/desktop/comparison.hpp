@@ -19,11 +19,14 @@ class Comparison final : public QWidget {
     void clear(QString message = "Assign two occurrences to compare their text.");
     void compare(const Record& a, const Record& b);
     bool flip();
+    bool swapSides();
+    const mapp::Occurrence* currentLine(bool a) const;
     QTableView* table;
 
   private:
     void discardResult();
     void ordered();
+    void describeLines();
     void selectProfile(int index);
     QTabBar* profiles;
     QWidget* values;
@@ -33,6 +36,7 @@ class Comparison final : public QWidget {
     std::string rawA, rawB;
     Matcher match;
     quint64 generation = 0;
+    bool unavailable = false;
     mapp::Tie preferred = mapp::Tie::first;
     QLabel *summary, *certainty;
     QComboBox* pairing;
