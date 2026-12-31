@@ -240,9 +240,9 @@ void PreferencesTest::errors() {
     QCOMPARE(contents(path), original);
     for (
         QByteArray bytes :
-        {"{", R"({"schema":2,"values":{}})",
-         R"({"schema":1,"values":{"user":{"tables.visible_rows":"50"}}})",
-         R"({"schema":1,"values":{"user":{"tables.visible_rows":40},"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":{"tables.visible_rows":999}}})"}) {
+        {"{", R"({"schema":3,"values":{}})",
+         R"({"schema":2,"values":{"user":{"tables.visible_rows":"50"}}})",
+         R"({"schema":2,"values":{"user":{"tables.visible_rows":40},"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":{"tables.visible_rows":999}}})"}) {
         QFile f(path);
         QVERIFY(f.open(QFile::WriteOnly));
         QCOMPARE(f.write(bytes), bytes.size());
@@ -272,7 +272,7 @@ void PreferencesTest::staged() {
     QVERIFY(prefs.edit(visibleRows, Scope::project, idB, std::int64_t{90}).isEmpty());
     QVERIFY(prefs.edit("appearance.theme", Scope::user, "", std::string("dark")).isEmpty());
     QVERIFY(prefs.edit("appearance.high_contrast", Scope::user, "", true).isEmpty());
-    QVERIFY(prefs.edit("project.default_history_rows", Scope::project, idB, std::int64_t{777})
+    QVERIFY(prefs.edit("project.history_default_rows", Scope::project, idB, std::int64_t{777})
                 .isEmpty());
     display(a);
     display(b);
@@ -436,7 +436,7 @@ void PreferencesTest::staged() {
             choose(d, Scope::user, "shortcuts.keymap");
             auto* edit = d.findChild<QLineEdit*>("settingsValue");
             edit->setText("vim");
-            choose(d, Scope::project, "project.default_history_rows");
+            choose(d, Scope::project, "project.history_default_rows");
             edit->setText("500");
             choose(d, Scope::user, "shortcuts.keymap");
             QCOMPARE(edit->text(), "vim");
@@ -451,7 +451,7 @@ void PreferencesTest::staged() {
         });
         unchanged(bytes, count);
         QVERIFY(!prefs.stored("shortcuts.keymap", Scope::user, ""));
-        QVERIFY(!prefs.stored("project.default_history_rows", Scope::project, idA));
+        QVERIFY(!prefs.stored("project.history_default_rows", Scope::project, idA));
     }
     {
         const auto bytes = contents(path);
@@ -460,14 +460,14 @@ void PreferencesTest::staged() {
             choose(d, Scope::user, "shortcuts.keymap");
             auto* edit = d.findChild<QLineEdit*>("settingsValue");
             edit->setText("vim");
-            choose(d, Scope::project, "project.default_history_rows");
+            choose(d, Scope::project, "project.history_default_rows");
             edit->setText("500");
             unchanged(bytes, count);
             finish(d, true);
         });
         QCOMPARE(changes.size(), count + 1);
         QVERIFY(prefs.stored("shortcuts.keymap", Scope::user, "") == Value{std::string("vim")});
-        QVERIFY(prefs.stored("project.default_history_rows", Scope::project, idA) ==
+        QVERIFY(prefs.stored("project.history_default_rows", Scope::project, idA) ==
                 Value{std::int64_t{500}});
     }
     Preferences reopened(path);
@@ -477,10 +477,10 @@ void PreferencesTest::staged() {
     QVERIFY(!reopened.stored("appearance.theme", Scope::user, ""));
     QVERIFY(!reopened.stored("appearance.high_contrast", Scope::user, ""));
     QVERIFY(reopened.stored("shortcuts.keymap", Scope::user, "") == Value{std::string("vim")});
-    QVERIFY(reopened.stored("project.default_history_rows", Scope::project, idA) ==
+    QVERIFY(reopened.stored("project.history_default_rows", Scope::project, idA) ==
             Value{std::int64_t{500}});
     QVERIFY(reopened.stored(visibleRows, Scope::project, idB) == Value{std::int64_t{90}});
-    QVERIFY(reopened.stored("project.default_history_rows", Scope::project, idB) ==
+    QVERIFY(reopened.stored("project.history_default_rows", Scope::project, idB) ==
             Value{std::int64_t{777}});
 }
 

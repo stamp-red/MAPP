@@ -93,7 +93,7 @@ void seedSource(Preferences& prefs, const std::string& project) {
     QVERIFY(prefs.edit("appearance.high_contrast", Scope::user, "", true).isEmpty());
     QVERIFY(prefs.edit("shortcuts.keymap", Scope::user, "", std::string("vim")).isEmpty());
     QVERIFY(prefs.edit(historyLayout, Scope::project, project, oldLayout()).isEmpty());
-    QVERIFY(prefs.edit("project.default_history_rows", Scope::project, project, std::int64_t{777})
+    QVERIFY(prefs.edit("project.history_default_rows", Scope::project, project, std::int64_t{777})
                 .isEmpty());
 }
 void show(Workspace& w) {

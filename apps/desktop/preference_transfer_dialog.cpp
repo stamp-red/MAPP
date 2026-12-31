@@ -28,7 +28,7 @@ QString settingName(const std::string& key) {
         return "High contrast (stored preference)";
     if (key == "shortcuts.keymap")
         return "Keymap (stored preference)";
-    if (key == "project.default_history_rows")
+    if (key == "project.history_default_rows")
         return "Default history rows (stored preference)";
     return QString::fromStdString(key);
 }
