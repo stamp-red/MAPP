@@ -1,0 +1,22 @@
+{
+  "profile": "delivery-v1",
+  "scope": "local synthetic fixtures only",
+  "approved": {
+    "caseId": "entry._mappCaseId",
+    "status": "entry.response.status",
+    "options": "entry.response.content.text#/options"
+  },
+  "method": "GET",
+  "route": "delivery-options",
+  "ordered": true,
+  "caseSensitive": true,
+  "archiveSha256": {
+    "before.har": "b2e0714cc61cab6c15697db1772a55b49f8f08f7ccc4839932a2bac41139dd34",
+    "after.har": "35198af2721f89d07e141d368239369a50a021369f2d46621aba6ca9a1be97e5",
+    "missing-id.har": "60c4cf7b17330246d14f58c1f4ffe0810361c6fdf5f0ae2828d9bb88257ee78b",
+    "missing-case.har": "369b2e9d1be34b5a847acfe739cd8eb4db77d753f120c7d3ccf2f7c273ff314c",
+    "duplicate-id.har": "74a2da8a5da90b56f3ff47fe883c7d6550e87f6a0fd3d9bd3f40acad8dd703c1",
+    "removed-field.har": "08e112da2923fecc8719e6582f687e27469f9e81f2f8eddbd5346e9b6a47505a"
+  },
+  "redactedBodyOrdinals": { "removed-field.har": [3] }
+}
