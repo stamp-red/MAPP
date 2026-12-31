@@ -4,6 +4,7 @@
 #include "mapp/proxy/access.hpp"
 #include "mapp/proxy/ca.hpp"
 #include "mapp/proxy/scope.hpp"
+#include "mapp/proxy/upstream.hpp"
 
 #include <chrono>
 #include <cstddef>
@@ -26,6 +27,8 @@ enum class StartError {
     invalid_address,
     invalid_limits,
     invalid_access,
+    invalid_upstream,
+    upstream_loop,
     remote_auth_unavailable,
     already_running,
     worker_failed,
@@ -66,6 +69,10 @@ struct ListenerConfig {
     // Scope can only narrow the separately authorized destination set. The
     // project and generation must match this listener before it binds.
     std::optional<ScopeConfig> scope;
+    // Outbound route selection cannot expand forwarding_access. The provider
+    // resolves opaque references without writing secrets to project storage.
+    std::optional<UpstreamConfig> upstream;
+    std::shared_ptr<CredentialProvider> credential_provider;
     // Both values are required when an HTTPS inspection rule is configured.
     // The origin trust file is independent of the interception CA.
     std::shared_ptr<LocalCa> inspection_ca;
@@ -99,6 +106,7 @@ struct ListenerStatus {
     std::size_t origin_tls_handshake_failures = 0;
     std::size_t client_tls_handshake_failures = 0;
     TlsDiagnostic last_tls_diagnostic = TlsDiagnostic::none;
+    UpstreamError last_upstream_error = UpstreamError::none;
     bool capture_enabled = false;
     bool scope_enabled = false;
     std::size_t route_excluded = 0;

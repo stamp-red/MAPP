@@ -1,9 +1,16 @@
 #include "mapp/project.hpp"
 
+#ifdef _MSC_VER
+#include <winsqlite/winsqlite3.h>
+#else
+#include <sqlite3.h>
+#endif
+
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 
 using namespace mapp;
 
@@ -27,14 +34,18 @@ int main() {
     namespace fs = std::filesystem;
     rejected([] { Project memory(":memory:"); });
     rejected([] { Project uri("file::memory:"); });
+    rejected([] { (void)Project::read_existing_id(":memory:"); });
+    rejected([] { (void)Project::read_existing_id("file::memory:"); });
     const auto dir = fs::path(
         "storage-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     check(fs::create_directory(dir));
     const auto path = dir / "example.db";
     rejected([&] { Project missing(path, Project::Open::existing); });
+    rejected([&] { (void)Project::read_existing_id(path); });
     check(!fs::exists(path));
     std::ofstream(path).close();
     rejected([&] { Project blank(path, Project::Open::existing); });
+    rejected([&] { (void)Project::read_existing_id(path); });
     check(fs::file_size(path) == 0);
     har::Snapshot input;
     input.rows = {
@@ -46,6 +57,7 @@ int main() {
     Revision first, second;
     {
         Project project(path);
+        check(Project::read_existing_id(path) == project.id());
         check(!project.latest());
         first = project.save(input).value();
         std::stop_source interrupt;
@@ -59,8 +71,49 @@ int main() {
         rejected([&] { (void)project.save(invalid); });
         check(project.latest() == first);
     }
+    const auto metadata = dir / "metadata.db";
+    check(fs::copy_file(path, metadata));
+    {
+        sqlite3* raw_metadata = nullptr;
+        const auto filename = metadata.u8string();
+        check(sqlite3_open_v2(reinterpret_cast<const char*>(filename.c_str()), &raw_metadata,
+                              SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+        std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw_metadata, sqlite3_close);
+        check(sqlite3_exec(db.get(), "PRAGMA user_version=1", nullptr, nullptr, nullptr) ==
+              SQLITE_OK);
+        check(Project::read_existing_id(metadata) == first.project);
+        sqlite3_stmt* raw_version = nullptr;
+        check(sqlite3_prepare_v2(db.get(), "PRAGMA user_version", -1, &raw_version, nullptr) ==
+              SQLITE_OK);
+        std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> version(raw_version,
+                                                                           sqlite3_finalize);
+        check(sqlite3_step(version.get()) == SQLITE_ROW &&
+              sqlite3_column_int(version.get(), 0) == 1);
+        version.reset();
+        check(sqlite3_exec(db.get(), "UPDATE project SET id='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'",
+                           nullptr, nullptr, nullptr) == SQLITE_OK);
+        rejected([&] { (void)Project::read_existing_id(metadata); });
+        check(sqlite3_exec(db.get(), "UPDATE project SET id='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'",
+                           nullptr, nullptr, nullptr) == SQLITE_OK);
+        check(sqlite3_exec(db.get(), "PRAGMA application_id=0", nullptr, nullptr, nullptr) ==
+              SQLITE_OK);
+        rejected([&] { (void)Project::read_existing_id(metadata); });
+    }
+    check(fs::remove(metadata));
     {
         Project reopened(path, Project::Open::existing);
+        check(Project::read_existing_id(path) == reopened.id());
+        // A live writer holds SQLite's reserved write lock. Identity lookup
+        // must still work without requesting another writer transaction.
+        sqlite3* raw_writer = nullptr;
+        const auto filename = path.u8string();
+        check(sqlite3_open_v2(reinterpret_cast<const char*>(filename.c_str()), &raw_writer,
+                              SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+        std::unique_ptr<sqlite3, decltype(&sqlite3_close)> writer(raw_writer, sqlite3_close);
+        check(sqlite3_exec(writer.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) ==
+              SQLITE_OK);
+        check(Project::read_existing_id(path) == reopened.id());
+        check(sqlite3_exec(writer.get(), "ROLLBACK", nullptr, nullptr, nullptr) == SQLITE_OK);
         check(reopened.latest() == first && reopened.id() == first.project);
         auto prior = reopened.load(first);
         check(prior.policy == input.policy && prior.rows == input.rows &&

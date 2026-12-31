@@ -5,7 +5,9 @@
 #include "mapp/project.hpp"
 #include "mapp/proxy/access.hpp"
 #include "mapp/proxy/ca.hpp"
+#include "mapp/proxy/credential_store.hpp"
 #include "mapp/proxy/listener.hpp"
+#include "mapp/proxy/upstream.hpp"
 
 #include <algorithm>
 #include <array>
@@ -46,8 +48,13 @@ using proxy::ListenerState;
 constexpr std::string_view proxy_usage =
     "Usage: mapp proxy serve --project FILE --bearer-file FILE --http-origin PORT "
     "[--https-origin PORT --origin-ca FILE --ca-store DIR --public-ca FILE] "
-    "[--scope-file FILE] [--intercept-queue-limit N] [--intercept-timeout-ms N]\n"
+    "[--scope-file FILE] [--upstream-file FILE] "
+    "[--intercept-queue-limit N] [--intercept-timeout-ms N]\n"
     "       mapp proxy reopen --project FILE --revision NUMBER\n"
+    "       mapp proxy credential put-upstream --project FILE --ref ID --source-file FILE\n"
+    "       mapp proxy credential put-identity --project FILE --ref ID "
+    "--certificate-file FILE --key-file FILE\n"
+    "       mapp proxy credential erase-upstream|erase-identity --project FILE --ref ID\n"
     "Commands while serving: STATUS, SCOPE, HISTORY, FILTER TEXT, CLEAR, "
     "INTERCEPT ON|OFF|LIST|FORWARD ID|DROP ID|FORWARD ALL|DROP ALL, "
     "STOP, START, FREEZE, QUIT\n"
@@ -62,6 +69,7 @@ struct ServeOptions {
     fs::path ca_store;
     fs::path public_ca;
     fs::path scope_file;
+    fs::path upstream_file;
     std::size_t intercept_queue_limit = 16;
     std::chrono::milliseconds intercept_timeout{30000};
 };
@@ -257,6 +265,7 @@ bool parse_serve(int argc, char** argv, ServeOptions& options) {
         return false;
     bool project = false, bearer = false, http = false;
     bool https = false, origin_ca = false, ca_store = false, public_ca = false, scope_file = false;
+    bool upstream_file = false;
     bool intercept_queue_limit = false, intercept_timeout = false;
     for (int index = 3; index + 1 < argc; index += 2) {
         const std::string_view name(argv[index]);
@@ -293,6 +302,9 @@ bool parse_serve(int argc, char** argv, ServeOptions& options) {
         } else if (name == "--scope-file" && !scope_file) {
             options.scope_file = std::string(value);
             scope_file = true;
+        } else if (name == "--upstream-file" && !upstream_file) {
+            options.upstream_file = std::string(value);
+            upstream_file = true;
         } else if (name == "--intercept-queue-limit" && !intercept_queue_limit) {
             unsigned int parsed = 0;
             const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
@@ -367,7 +379,7 @@ bool safe_public_export_target(const ServeOptions& options) {
         return false;
     auto lock_path = options.project;
     lock_path += ".proxy.lock";
-    const std::array<fs::path, 7> protected_files = {
+    const std::array<fs::path, 8> protected_files = {
         options.project,
         options.bearer_file,
         options.origin_ca,
@@ -375,6 +387,7 @@ bool safe_public_export_target(const ServeOptions& options) {
         options.ca_store / "ca.lock",
         lock_path,
         options.scope_file,
+        options.upstream_file,
     };
     for (const auto& protected_file : protected_files) {
         if (protected_file.empty())
@@ -404,6 +417,29 @@ std::optional<fs::path> private_project_path(const fs::path& supplied) {
     if (error)
         return std::nullopt;
     return normalized;
+}
+
+std::optional<fs::path> private_existing_project_path(const fs::path& supplied) {
+    const auto path = private_project_path(supplied);
+    if (!path)
+        return std::nullopt;
+    std::error_code error;
+    if (!fs::is_regular_file(*path, error) || error)
+        return std::nullopt;
+#ifdef __linux__
+    struct stat parent{};
+    struct stat file{};
+    if (::stat(path->parent_path().c_str(), &parent) != 0 ||
+        ::stat(path->c_str(), &file) != 0 || parent.st_uid != ::geteuid() ||
+        file.st_uid != ::geteuid() || (parent.st_mode & 0077) != 0 ||
+        (file.st_mode & 0077) != 0 || !S_ISDIR(parent.st_mode) ||
+        !S_ISREG(file.st_mode) || file.st_nlink != 1)
+        return std::nullopt;
+#elif defined(_WIN32)
+    if (!private_current_user_acl(path->parent_path()) || !private_current_user_acl(*path))
+        return std::nullopt;
+#endif
+    return path;
 }
 
 std::optional<std::string> read_private_scope_text(const fs::path& path) {
@@ -474,6 +510,55 @@ std::optional<std::string> read_private_scope_text(const fs::path& path) {
     return content;
 }
 
+void wipe_source(std::string& value) noexcept {
+    volatile char* bytes = value.data();
+    for (std::size_t index = 0; index < value.size(); ++index)
+        bytes[index] = 0;
+}
+
+std::optional<proxy::UpstreamCredential> read_upstream_credential_source(const fs::path& path) {
+    auto source = read_private_scope_text(path);
+    if (!source)
+        return std::nullopt;
+    const auto line_end = source->find('\n');
+    std::optional<proxy::UpstreamCredential> answer;
+    if (line_end != std::string::npos) {
+        auto user = source->substr(0, line_end);
+        auto password = source->substr(line_end + 1);
+        if (password.ends_with('\n'))
+            password.pop_back();
+        const auto printable = [](const std::string& value) {
+            return !value.empty() && value.size() <= 255 &&
+                   std::all_of(value.begin(), value.end(), [](unsigned char character) {
+                       return character >= 0x21 && character <= 0x7e;
+                   });
+        };
+        if (printable(user) && user.find(':') == std::string::npos && printable(password))
+            answer.emplace(std::move(user), std::move(password));
+        wipe_source(user);
+        wipe_source(password);
+    }
+    wipe_source(*source);
+    return answer;
+}
+
+std::optional<proxy::OriginClientIdentity> read_client_identity_source(
+    const fs::path& certificate, const fs::path& key) {
+    auto public_pem = read_private_scope_text(certificate);
+    auto private_pem = read_private_scope_text(key);
+    if (!public_pem || !private_pem ||
+        public_pem->find("-----BEGIN CERTIFICATE-----") == std::string::npos ||
+        private_pem->find("-----BEGIN ") == std::string::npos) {
+        if (public_pem) wipe_source(*public_pem);
+        if (private_pem) wipe_source(*private_pem);
+        return std::nullopt;
+    }
+    proxy::OriginClientIdentity answer(std::move(*public_pem), std::move(*private_pem));
+    wipe_source(*public_pem);
+    wipe_source(*private_pem);
+    return answer;
+}
+
 std::optional<proxy::ScopeConfig> read_scope_file(const fs::path& path,
                                                   std::string project_id,
                                                   std::uint64_t generation) {
@@ -537,6 +622,122 @@ std::optional<proxy::ScopeConfig> read_scope_file(const fs::path& path,
     if (!policy.configured())
         return std::nullopt;
     return config;
+}
+
+struct ParsedUpstreamFile {
+    proxy::UpstreamConfig config;
+    std::vector<proxy::HttpHostRule> http_hosts;
+};
+
+bool valid_credential_reference(std::string_view value) {
+    if (value.empty() || value.size() > 64 ||
+        !((value.front() >= 'a' && value.front() <= 'z') ||
+          (value.front() >= '0' && value.front() <= '9')))
+        return false;
+    return std::all_of(value.begin(), value.end(), [](char character) {
+        return (character >= 'a' && character <= 'z') ||
+               (character >= '0' && character <= '9') || character == '.' ||
+               character == '_' || character == '-';
+    });
+}
+
+std::optional<ParsedUpstreamFile> read_upstream_file(const fs::path& path,
+                                                     std::string project_id,
+                                                     std::uint64_t generation) {
+    const auto content = read_private_scope_text(path);
+    if (!content)
+        return std::nullopt;
+    ParsedUpstreamFile parsed;
+    parsed.config.project_id = std::move(project_id);
+    parsed.config.generation = generation;
+    std::istringstream source(*content);
+    std::string line;
+    bool timeout_seen = false;
+    std::size_t entries = 0;
+    while (std::getline(source, line)) {
+        if (line.size() > 2048 || line.find('\0') != std::string::npos)
+            return std::nullopt;
+        std::istringstream fields(line);
+        std::string kind;
+        if (!(fields >> kind) || kind.starts_with('#'))
+            continue;
+        std::string extra;
+        if (++entries > 128)
+            return std::nullopt;
+        if (kind == "route") {
+            std::string origin_address, origin_port, logical_host, mode;
+            std::string proxy_address, proxy_port, credential_id, identity_id;
+            if (!(fields >> origin_address >> origin_port >> logical_host >> mode >>
+                  proxy_address >> proxy_port >> credential_id >> identity_id) ||
+                (fields >> extra))
+                return std::nullopt;
+            const auto selected_port = parse_port(origin_port);
+            if (!selected_port ||
+                (origin_address != "127.0.0.1" && origin_address != "::1"))
+                return std::nullopt;
+            proxy::UpstreamRoute route;
+            route.origin = {origin_address, *selected_port};
+            if (logical_host != "*")
+                route.logical_host = std::move(logical_host);
+            if (mode == "direct") {
+                if (proxy_address != "*" || proxy_port != "*" || credential_id != "*")
+                    return std::nullopt;
+            } else {
+                if (mode == "http-connect")
+                    route.mode = proxy::UpstreamMode::http_connect;
+                else if (mode == "socks5")
+                    route.mode = proxy::UpstreamMode::socks5;
+                else
+                    return std::nullopt;
+                const auto selected_proxy_port = parse_port(proxy_port);
+                if (!selected_proxy_port ||
+                    (proxy_address != "127.0.0.1" && proxy_address != "::1"))
+                    return std::nullopt;
+                route.proxy = {std::move(proxy_address), *selected_proxy_port};
+                if (credential_id != "*") {
+                    if (!valid_credential_reference(credential_id))
+                        return std::nullopt;
+                    route.credential_id = std::move(credential_id);
+                }
+            }
+            if (identity_id != "*") {
+                if (!valid_credential_reference(identity_id))
+                    return std::nullopt;
+                route.client_identity_id = std::move(identity_id);
+            }
+            parsed.config.routes.push_back(std::move(route));
+            if (parsed.config.routes.size() > 64)
+                return std::nullopt;
+        } else if (kind == "http-host") {
+            std::string host, port, pin;
+            if (!(fields >> host >> port >> pin) || (fields >> extra))
+                return std::nullopt;
+            const auto selected_port = parse_port(port);
+            if (!selected_port || (pin != "127.0.0.1" && pin != "::1"))
+                return std::nullopt;
+            parsed.http_hosts.push_back({std::move(host), *selected_port,
+                                         {std::move(pin), *selected_port}});
+            if (parsed.http_hosts.size() > 64)
+                return std::nullopt;
+        } else if (kind == "timeout") {
+            std::string connect_ms, handshake_ms;
+            if (timeout_seen || !(fields >> connect_ms >> handshake_ms) || (fields >> extra))
+                return std::nullopt;
+            const auto connect = parse_port(connect_ms);
+            const auto handshake = parse_port(handshake_ms);
+            if (!connect || !handshake || *connect < 100 || *connect > 30000 ||
+                *handshake < 100 || *handshake > 30000)
+                return std::nullopt;
+            parsed.config.connect_timeout = std::chrono::milliseconds(*connect);
+            parsed.config.handshake_timeout = std::chrono::milliseconds(*handshake);
+            timeout_seen = true;
+        } else {
+            return std::nullopt;
+        }
+    }
+    if (!source.eof() || entries == 0)
+        return std::nullopt;
+    return parsed;
 }
 
 std::string_view scope_source_name(proxy::ScopeDecisionSource source) {
@@ -642,6 +843,22 @@ std::string_view tls_diagnostic_name(proxy::TlsDiagnostic diagnostic) {
     case TlsDiagnostic::origin_handshake_failed: return "origin_handshake_failed";
     case TlsDiagnostic::client_handshake_failed: return "client_handshake_failed";
     case TlsDiagnostic::local_certificate_unavailable: return "local_certificate_unavailable";
+    }
+    return "unknown";
+}
+
+std::string_view upstream_error_name(proxy::UpstreamError error) {
+    using proxy::UpstreamError;
+    switch (error) {
+    case UpstreamError::none: return "none";
+    case UpstreamError::connect_failed: return "connect_failed";
+    case UpstreamError::handshake_failed: return "handshake_failed";
+    case UpstreamError::authentication_failed: return "authentication_failed";
+    case UpstreamError::credential_unavailable: return "credential_unavailable";
+    case UpstreamError::identity_unavailable: return "identity_unavailable";
+    case UpstreamError::identity_invalid: return "identity_invalid";
+    case UpstreamError::timeout: return "timeout";
+    case UpstreamError::loop_detected: return "loop_detected";
     }
     return "unknown";
 }
@@ -822,6 +1039,11 @@ void write_status(const proxy::ListenerStatus& status, const ServeOptions& optio
               << ",\"last_tls_diagnostic\":";
     quote(std::cout, tls_diagnostic_name(status.last_tls_diagnostic));
     std::cout
+              << ",\"upstream_configured\":"
+              << (!options.upstream_file.empty() ? "true" : "false")
+              << ",\"last_upstream_error\":";
+    quote(std::cout, upstream_error_name(status.last_upstream_error));
+    std::cout
               << ",\"capture_enabled\":" << (status.capture_enabled ? "true" : "false")
               << ",\"scope_enabled\":" << (status.scope_enabled ? "true" : "false")
               << ",\"interception_enabled\":"
@@ -998,12 +1220,28 @@ int serve(const ServeOptions& options) {
                                          {"127.0.0.1", options.https_port}});
         export_public_ca(options.public_ca, *config.inspection_ca);
     }
+    if (!options.upstream_file.empty()) {
+        auto selected = read_upstream_file(options.upstream_file, config.project_id,
+                                           config.generation);
+        if (!selected) {
+            std::cerr << "Proxy upstream file is invalid or insecure.\n";
+            return 2;
+        }
+        access.http_hosts = std::move(selected->http_hosts);
+        config.upstream = std::move(selected->config);
+        config.credential_provider = std::make_shared<proxy::SystemCredentialStore>();
+    }
     config.forwarding_access = std::move(access);
     auto history = std::make_shared<LiveHistory>(project, config.generation);
     config.capture = history;
     auto started = listener.start(config);
     if (!started) {
-        std::cerr << "Proxy listener could not start.\n";
+        if (started.error == proxy::StartError::upstream_loop)
+            std::cerr << "Proxy upstream loop is denied.\n";
+        else if (started.error == proxy::StartError::invalid_upstream)
+            std::cerr << "Proxy upstream configuration is invalid.\n";
+        else
+            std::cerr << "Proxy listener could not start.\n";
         return 3;
     }
     const auto requested_restart_port = started.status.port;
@@ -1076,10 +1314,16 @@ int serve(const ServeOptions& options) {
                 config.forwarding_access->generation = next_generation;
                 if (config.scope)
                     config.scope->generation = next_generation;
+                if (config.upstream)
+                    config.upstream->generation = next_generation;
                 config.capture = next_history;
                 started = listener.start(config);
                 if (!started) {
-                    write_error("start-failed");
+                    write_error(started.error == proxy::StartError::upstream_loop
+                                    ? "upstream-loop"
+                                    : started.error == proxy::StartError::invalid_upstream
+                                          ? "invalid-upstream"
+                                          : "start-failed");
                     continue;
                 }
                 history = std::move(next_history);
@@ -1114,6 +1358,62 @@ int reopen(const fs::path& project_file, std::int64_t revision_number) {
     write_snapshot(snapshot, snapshot, "reopened");
     return 0;
 }
+
+int credential_command(int argc, char** argv) {
+    if (argc < 8 || std::string_view(argv[4]) != "--project" ||
+        std::string_view(argv[6]) != "--ref" ||
+        !valid_credential_reference(argv[7])) {
+        std::cerr << proxy_usage;
+        return 2;
+    }
+    const auto project_path = private_existing_project_path(argv[5]);
+    if (!project_path) {
+        std::cerr << "Proxy project path is unsafe.\n";
+        return 2;
+    }
+    // Credential changes may happen while the listener owns the project
+    // writer lease. Resolve its ID without taking a second SQLite write lock.
+    const auto project_id = Project::read_existing_id(*project_path);
+    const std::string_view action(argv[3]);
+    const std::string_view reference(argv[7]);
+    proxy::SystemCredentialStore store;
+    proxy::CredentialStoreError result = proxy::CredentialStoreError::invalid_reference;
+    if (action == "put-upstream" && argc == 10 &&
+        std::string_view(argv[8]) == "--source-file") {
+        auto credential = read_upstream_credential_source(argv[9]);
+        if (!credential) {
+            std::cerr << "Proxy credential source is invalid or insecure.\n";
+            return 2;
+        }
+        result = store.put_upstream(project_id, reference, std::move(*credential));
+    } else if (action == "put-identity" && argc == 12 &&
+               std::string_view(argv[8]) == "--certificate-file" &&
+               std::string_view(argv[10]) == "--key-file") {
+        auto identity = read_client_identity_source(argv[9], argv[11]);
+        if (!identity) {
+            std::cerr << "Proxy client identity source is invalid or insecure.\n";
+            return 2;
+        }
+        result = store.put_identity(project_id, reference, std::move(*identity));
+    } else if (action == "erase-upstream" && argc == 8) {
+        result = store.erase_upstream(project_id, reference);
+    } else if (action == "erase-identity" && argc == 8) {
+        result = store.erase_identity(project_id, reference);
+    } else {
+        std::cerr << proxy_usage;
+        return 2;
+    }
+    if (result != proxy::CredentialStoreError::none) {
+        std::cerr << "Proxy credential store operation failed ("
+                  << static_cast<int>(result) << ").\n";
+        return 3;
+    }
+    std::cout << "{\"event\":\"credential\",\"action\":";
+    quote(std::cout, action);
+    std::cout << ",\"stored\":" << (action.starts_with("put-") ? "true" : "false")
+              << "}\n" << std::flush;
+    return 0;
+}
 } // namespace
 
 int proxy_main(int argc, char** argv) {
@@ -1130,6 +1430,8 @@ int proxy_main(int argc, char** argv) {
             }
             return serve(options);
         }
+        if (std::string_view(argv[2]) == "credential" && argc >= 4)
+            return credential_command(argc, argv);
         if (std::string_view(argv[2]) == "reopen" && argc == 7 &&
             std::string_view(argv[3]) == "--project" &&
             std::string_view(argv[5]) == "--revision") {

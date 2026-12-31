@@ -181,6 +181,35 @@ struct ConnectAuthority {
     return label_end;
 }
 
+[[nodiscard]] bool numeric_like_host(std::string_view host) {
+    return !host.empty() &&
+           std::all_of(host.begin(), host.end(),
+                       [](char c) { return (c >= '0' && c <= '9') || c == '.'; });
+}
+
+struct HttpAuthority {
+    std::string host;
+    std::uint16_t port;
+    bool numeric;
+};
+
+[[nodiscard]] std::optional<HttpAuthority> parse_http_authority(std::string_view authority) {
+    if (const auto numeric = parse_authority(authority))
+        return HttpAuthority{numeric->address, numeric->port, true};
+    if (authority.empty() || authority.front() == '[')
+        return std::nullopt;
+    const auto separator = authority.find(':');
+    const auto host = authority.substr(0, separator);
+    if (!valid_connect_host(host) || numeric_like_host(host))
+        return std::nullopt;
+    const auto port = separator == std::string_view::npos
+                          ? std::optional<std::uint16_t>{80}
+                          : parse_port(authority.substr(separator + 1));
+    if (!port)
+        return std::nullopt;
+    return HttpAuthority{std::string(host), *port, false};
+}
+
 [[nodiscard]] std::optional<ConnectAuthority> parse_connect_authority(std::string_view authority) {
     std::string_view host;
     std::string_view port_text;
@@ -244,7 +273,7 @@ struct ConnectAuthority {
 }
 
 struct ParsedTarget {
-    AllowedOrigin origin;
+    HttpAuthority authority;
     std::string origin_target;
 };
 
@@ -262,8 +291,8 @@ struct ParsedTarget {
     const std::string_view remainder = target.substr(prefix.size());
     const std::size_t separator = remainder.find_first_of("/?");
     const std::string_view authority = remainder.substr(0, separator);
-    const std::optional<AllowedOrigin> origin = parse_authority(authority);
-    if (!origin) {
+    const auto parsed_authority = parse_http_authority(authority);
+    if (!parsed_authority) {
         return std::nullopt;
     }
     std::string origin_form = "/";
@@ -275,7 +304,7 @@ struct ParsedTarget {
             origin_form.append(path);
         }
     }
-    return ParsedTarget{*origin, std::move(origin_form)};
+    return ParsedTarget{*parsed_authority, std::move(origin_form)};
 }
 
 [[nodiscard]] bool same_origin(const AllowedOrigin& left, const AllowedOrigin& right) {
@@ -293,6 +322,12 @@ struct ParsedTarget {
            (!(canonical_ipv4(host) || host == "::1") || host == origin.address);
 }
 
+[[nodiscard]] bool valid_http_host_rule(const HttpHostRule& rule) {
+    return valid_connect_host(rule.host) && !numeric_like_host(rule.host) &&
+           rule.host != "::1" && rule.port != 0 && rule.port == rule.origin.port &&
+           loopback_origin(rule.origin);
+}
+
 } // namespace
 
 struct AccessGate::Impl {
@@ -300,6 +335,7 @@ struct AccessGate::Impl {
     std::uint64_t generation = 0;
     std::string token;
     std::vector<AllowedOrigin> origins;
+    std::vector<HttpHostRule> http_hosts;
     std::vector<TlsPassthroughRule> tls_passthrough;
     std::vector<TlsInspectionRule> tls_inspection;
     bool valid = false;
@@ -319,13 +355,15 @@ AccessGate::AccessGate(const AccessConfig& config) {
     impl->generation = config.generation;
     impl->token = config.bearer_token;
     impl->origins = config.origins;
+    impl->http_hosts = config.http_hosts;
     impl->tls_passthrough = config.tls_passthrough;
     impl->tls_inspection = config.tls_inspection;
     impl->valid = valid_project_id(impl->project_id) && impl->generation != 0 &&
                   valid_token(impl->token) &&
                   (!impl->origins.empty() || !impl->tls_passthrough.empty() ||
                    !impl->tls_inspection.empty()) &&
-                  impl->origins.size() <= 64 && impl->tls_passthrough.size() <= 64 &&
+                  impl->origins.size() <= 64 && impl->http_hosts.size() <= 64 &&
+                  impl->tls_passthrough.size() <= 64 &&
                   impl->tls_inspection.size() <= 64;
     if (impl->valid) {
         for (std::size_t index = 0; index < impl->origins.size(); ++index) {
@@ -335,6 +373,24 @@ AccessGate::AccessGate(const AccessConfig& config) {
             }
             for (std::size_t prior = 0; prior < index; ++prior) {
                 if (same_origin(impl->origins[index], impl->origins[prior])) {
+                    impl->valid = false;
+                    break;
+                }
+            }
+        }
+        for (std::size_t index = 0; index < impl->http_hosts.size(); ++index) {
+            const auto& rule = impl->http_hosts[index];
+            if (!valid_http_host_rule(rule) ||
+                std::none_of(impl->origins.begin(), impl->origins.end(),
+                             [&](const AllowedOrigin& origin) {
+                                 return same_origin(origin, rule.origin);
+                             })) {
+                impl->valid = false;
+                break;
+            }
+            for (std::size_t prior = 0; prior < index; ++prior) {
+                const auto& earlier = impl->http_hosts[prior];
+                if (same_connect_authority(rule.host, rule.port, earlier.host, earlier.port)) {
                     impl->valid = false;
                     break;
                 }
@@ -410,17 +466,32 @@ AccessGate::authorize_http(std::string_view project_id, std::uint64_t generation
     if (!target) {
         return {AccessError::malformed_target, {}, {}};
     }
-    const std::optional<AllowedOrigin> host = parse_authority(host_header);
-    if (!host || !same_origin(*host, target->origin)) {
+    const auto host = parse_http_authority(host_header);
+    if (!host || !same_connect_authority(host->host, host->port, target->authority.host,
+                                         target->authority.port)) {
         return {AccessError::authority_mismatch, {}, {}};
     }
-    const auto match = std::find_if(
-        impl_->origins.begin(), impl_->origins.end(),
-        [&](const AllowedOrigin& origin) { return same_origin(origin, target->origin); });
-    if (match == impl_->origins.end()) {
-        return {AccessError::destination_denied, {}, {}};
+    if (target->authority.numeric) {
+        const auto match = std::find_if(
+            impl_->origins.begin(), impl_->origins.end(), [&](const AllowedOrigin& origin) {
+                return origin.address == target->authority.host &&
+                       origin.port == target->authority.port;
+            });
+        if (match == impl_->origins.end())
+            return {AccessError::destination_denied, {}, {}};
+        return {AccessError::none, target->origin_target, *match, ConnectMode::none, {},
+                target->authority.host};
     }
-    return {AccessError::none, target->origin_target, *match};
+    const auto match = std::find_if(impl_->http_hosts.begin(), impl_->http_hosts.end(),
+                                    [&](const HttpHostRule& rule) {
+                                        return same_connect_authority(
+                                            rule.host, rule.port, target->authority.host,
+                                            target->authority.port);
+                                    });
+    if (match == impl_->http_hosts.end())
+        return {AccessError::destination_denied, {}, {}};
+    return {AccessError::none, target->origin_target, match->origin, ConnectMode::none, {},
+            match->host};
 }
 
 Authorization
@@ -456,7 +527,8 @@ AccessGate::authorize_connect(std::string_view project_id, std::uint64_t generat
                                                                        target->host, target->port);
                                      });
     if (opaque != impl_->tls_passthrough.end()) {
-        return {AccessError::none, {}, opaque->origin, ConnectMode::passthrough, opaque->host};
+        return {AccessError::none, {}, opaque->origin, ConnectMode::passthrough, opaque->host,
+                opaque->host};
     }
     const auto inspect = std::find_if(impl_->tls_inspection.begin(), impl_->tls_inspection.end(),
                                       [&](const TlsInspectionRule& rule) {
@@ -467,7 +539,8 @@ AccessGate::authorize_connect(std::string_view project_id, std::uint64_t generat
         return {AccessError::destination_denied, {}, {}};
     }
     Authorization authorized{
-        AccessError::none, {}, inspect->origin, ConnectMode::inspect, inspect->host};
+        AccessError::none, {}, inspect->origin, ConnectMode::inspect, inspect->host,
+        inspect->host};
     authorized.inspection_grant_ = impl_;
     authorized.inspection_rule_index_ =
         static_cast<std::size_t>(std::distance(impl_->tls_inspection.begin(), inspect));
@@ -502,7 +575,7 @@ Authorization AccessGate::authorize_inspected_http(
         return {AccessError::authority_mismatch, {}, {}};
     }
     return {AccessError::none, std::string(origin_form_target), rule.origin, ConnectMode::inspect,
-            rule.host};
+            rule.host, rule.host};
 }
 
 } // namespace mapp::proxy
