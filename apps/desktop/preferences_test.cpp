@@ -5,11 +5,13 @@ class PreferencesTest : public QObject {
   private slots:
     void matrix();
     void errors();
+    void search();
     void staged();
     void drafts();
 };
 QTEST_MAIN(PreferencesTest)
 #include "preferences_test.moc"
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -37,6 +39,23 @@ QByteArray contents(const QString& path) {
 }
 QTableView* table(Workspace& w) {
     return w.findChild<QTableView*>("history");
+}
+void preferencesDialog(Workspace& w, const std::function<void(QDialog&)>& body) {
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    bool opened = false;
+    QTimer timer;
+    timer.setSingleShot(true);
+    QObject::connect(&timer, &QTimer::timeout, &w, [&] {
+        auto* d = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        QVERIFY(d);
+        opened = true;
+        QTimer::singleShot(2000, d, &QDialog::reject);
+        body(*d);
+    });
+    timer.start(40);
+    QTest::keyClick(table(w), Qt::Key_Comma, Qt::ControlModifier);
+    QVERIFY(opened);
 }
 void change(Workspace& w, Scope scope, int value) {
     w.activateWindow();
@@ -288,6 +307,98 @@ void PreferencesTest::errors() {
     }
 }
 
+void PreferencesTest::search() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path = dir.filePath("preferences.json");
+    Preferences prefs(path);
+    Workspace w(prefs);
+    QVERIFY(w.createProject(dir.filePath("sample")));
+    const auto id = w.windowTitle().right(32).toStdString();
+    QVERIFY(prefs.edit("appearance.high_contrast", Scope::user, "", true).isEmpty());
+    QVERIFY(prefs.edit(visibleRows, Scope::user, "", std::int64_t{60}).isEmpty());
+    // An explicit override counts even when it equals the built-in default.
+    QVERIFY(prefs.edit("project.history_default_rows", Scope::project, id, std::int64_t{1024})
+                .isEmpty());
+    const auto before = contents(path);
+    display(w);
+    preferencesDialog(w, [&](QDialog& d) {
+        auto* search = d.findChild<QLineEdit*>("settingsSearch");
+        auto* scope = d.findChild<QComboBox*>("settingsScope");
+        auto* categories = d.findChild<QComboBox*>("settingsCategory");
+        auto* modified = d.findChild<QCheckBox*>("settingsModified");
+        auto* keys = d.findChild<QComboBox*>("settingsKey");
+        auto* edit = d.findChild<QLineEdit*>("settingsValue");
+        auto* reset = d.findChild<QPushButton*>("settingsReset");
+        QVERIFY(search && scope && categories && modified && keys && edit && reset);
+        QVERIFY(search->hasFocus());
+        QCOMPARE(keys->currentData().toString(), visibleRows);
+        QTest::keyClick(search, Qt::Key_Return);
+        QTest::keyClick(keys, Qt::Key_Home);
+        QCOMPARE(keys->currentData().toString(), "appearance.high_contrast");
+        QTest::keySequence(keys, QKeySequence::Find);
+        QTest::keyClicks(search, "Reduced motion");
+        QCOMPARE(keys->count(), 1);
+        QCOMPARE(keys->currentData().toString(), "appearance.reduced_motion");
+        QVERIFY(keys->currentText().contains("false (Built-in)"));
+        QTest::keyClick(search, Qt::Key_Return);
+        QVERIFY(keys->hasFocus());
+        QTest::keySequence(keys, QKeySequence::Find);
+        QVERIFY(search->hasFocus());
+        QTest::keyClicks(search, " ANIMATION ");
+        QCOMPARE(keys->count(), 1);
+        QCOMPARE(keys->currentData().toString(), "appearance.reduced_motion");
+        QTest::keySequence(search, QKeySequence::SelectAll);
+        QTest::keyClicks(search, "accessibility");
+        QCOMPARE(keys->count(), 2);
+        QTest::keyClick(search, Qt::Key_Return);
+        QTest::keyClick(keys, Qt::Key_End);
+        QCOMPARE(keys->currentData().toString(), "appearance.reduced_motion");
+        QTest::keySequence(keys, QKeySequence::Find);
+        QTest::keyClick(search, Qt::Key_Backspace);
+        QCOMPARE(keys->currentData().toString(), "appearance.high_contrast");
+        QVERIFY(keys->currentText().contains("true (User)"));
+        QTest::keyClick(search, Qt::Key_Tab);
+        QVERIFY(scope->hasFocus());
+        QTest::keyClick(scope, Qt::Key_Down);
+        QCOMPARE(scope->currentText(), "Project");
+        QCOMPARE(keys->currentData().toString(), visibleRows);
+        QVERIFY(keys->currentText().contains("60 (User)"));
+        QVERIFY(categories->findText("Appearance") < 0);
+        QTest::keyClick(scope, Qt::Key_Tab);
+        QVERIFY(categories->hasFocus());
+        QTest::keyClick(categories, Qt::Key_End);
+        QCOMPARE(categories->currentText(), "Tables");
+        QCOMPARE(keys->count(), 2);
+        QTest::keyClick(categories, Qt::Key_Home);
+        QTest::keyClick(categories, Qt::Key_Tab);
+        QVERIFY(modified->hasFocus());
+        QTest::keyClick(modified, Qt::Key_Space);
+        QCOMPARE(keys->count(), 1);
+        QCOMPARE(keys->currentData().toString(), "project.history_default_rows");
+        QVERIFY(keys->currentText().contains("1024 (Project)"));
+        if (qEnvironmentVariableIsSet("MAPP_SHOTS"))
+            QVERIFY(d.grab().save(qEnvironmentVariable("MAPP_SHOTS") + "/preferences.png"));
+        edit->setText("invalid");
+        QVERIFY(!search->isEnabled() && !categories->isEnabled() && !modified->isEnabled());
+        reset->click();
+        QCOMPARE(keys->count(), 0);
+        QVERIFY(edit->text().isEmpty() && !edit->isEnabled() && !reset->isEnabled());
+        QVERIFY(search->isEnabled() && categories->isEnabled() && modified->isEnabled());
+        QTest::keyClick(modified, Qt::Key_Space);
+        QTest::keySequence(modified, QKeySequence::Find);
+        QTest::keyClicks(search, "row density");
+        QCOMPARE(keys->currentData().toString(), visibleRows);
+        edit->setText("70");
+        QVERIFY(keys->currentText().contains("70 (Project)"));
+        QTest::keyClick(modified, Qt::Key_Space);
+        QCOMPARE(keys->count(), 1);
+        QCOMPARE(keys->currentData().toString(), visibleRows);
+        d.reject();
+    });
+    QCOMPARE(contents(path), before);
+}
+
 void PreferencesTest::staged() {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
@@ -312,23 +423,6 @@ void PreferencesTest::staged() {
     check(b, 90, "Project");
     QSignalSpy changes(&prefs, &Preferences::changed);
     QVERIFY(changes.isValid());
-    const auto dialog = [&](Workspace& w, const std::function<void(QDialog&)>& body) {
-        w.activateWindow();
-        QVERIFY(QTest::qWaitForWindowActive(&w));
-        bool opened = false;
-        QTimer timer;
-        timer.setSingleShot(true);
-        QObject::connect(&timer, &QTimer::timeout, &w, [&] {
-            auto* d = qobject_cast<QDialog*>(QApplication::activeModalWidget());
-            QVERIFY(d);
-            opened = true;
-            QTimer::singleShot(1200, d, &QDialog::reject);
-            body(*d);
-        });
-        timer.start(40);
-        QTest::keyClick(table(w), Qt::Key_Comma, Qt::ControlModifier);
-        QVERIFY(opened);
-    };
     const auto choose = [&](QDialog& d, Scope layer, const char* key) {
         auto* scope = d.findChild<QComboBox*>("settingsScope");
         auto* keys = d.findChild<QComboBox*>("settingsKey");
@@ -360,7 +454,7 @@ void PreferencesTest::staged() {
     for (bool apply : {false, true}) {
         const auto before = contents(path);
         const auto changeCount = changes.size();
-        dialog(a, [&](QDialog& d) {
+        preferencesDialog(a, [&](QDialog& d) {
             choose(d, Scope::user, visibleRows);
             auto* edit = d.findChild<QLineEdit*>("settingsValue");
             QVERIFY(edit);
@@ -380,7 +474,7 @@ void PreferencesTest::staged() {
     for (bool apply : {false, true}) {
         const auto before = contents(path);
         const auto changeCount = changes.size();
-        dialog(a, [&](QDialog& d) {
+        preferencesDialog(a, [&](QDialog& d) {
             choose(d, Scope::project, visibleRows);
             auto* reset = d.findChild<QPushButton*>("settingsReset");
             auto* preview = d.findChild<QLabel*>("settingsPreview");
@@ -409,7 +503,7 @@ void PreferencesTest::staged() {
     for (bool apply : {false, true}) {
         const auto before = contents(path);
         const auto changeCount = changes.size();
-        dialog(a, [&](QDialog& d) {
+        preferencesDialog(a, [&](QDialog& d) {
             choose(d, Scope::user, "appearance.theme");
             auto* reset = d.findChild<QPushButton*>("settingsResetCategory");
             auto* preview = d.findChild<QLabel*>("settingsPreview");
@@ -441,7 +535,7 @@ void PreferencesTest::staged() {
     check(b, 90, "Project");
     const auto before = contents(path);
     const auto changeCount = changes.size();
-    dialog(a, [&](QDialog& d) {
+    preferencesDialog(a, [&](QDialog& d) {
         choose(d, Scope::user, visibleRows);
         auto* reset = d.findChild<QPushButton*>("settingsResetCategory");
         auto* preview = d.findChild<QLabel*>("settingsPreview");
@@ -464,7 +558,7 @@ void PreferencesTest::staged() {
     for (bool close : {false, true}) {
         const auto bytes = contents(path);
         const auto count = changes.size();
-        dialog(a, [&](QDialog& d) {
+        preferencesDialog(a, [&](QDialog& d) {
             choose(d, Scope::user, "shortcuts.keymap");
             auto* edit = d.findChild<QLineEdit*>("settingsValue");
             edit->setText("vim");
@@ -488,7 +582,7 @@ void PreferencesTest::staged() {
     {
         const auto bytes = contents(path);
         const auto count = changes.size();
-        dialog(a, [&](QDialog& d) {
+        preferencesDialog(a, [&](QDialog& d) {
             choose(d, Scope::user, "shortcuts.keymap");
             auto* edit = d.findChild<QLineEdit*>("settingsValue");
             edit->setText("vim");
