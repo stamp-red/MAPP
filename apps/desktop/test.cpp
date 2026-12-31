@@ -1,12 +1,18 @@
 #include "mapp/detail/classify.hpp"
+#include "mapp/import_revision.hpp"
 #include "workspace.hpp"
+#include <QAccessible>
+#include <QTableWidget>
 #include <QtTest>
+#include <sstream>
 #include <utility>
 class DesktopTest : public QObject {
     Q_OBJECT
   private slots:
     void keyboard();
     void navigation();
+    void savedFields();
+    void fieldRepresentations();
     void scrolledNavigation_data();
     void scrolledNavigation();
     void profiles();
@@ -435,6 +441,206 @@ void DesktopTest::scrolledNavigation() {
     QVERIFY(!table->currentIndex().isValid());
     QCOMPARE(table->model()->rowCount(), 0);
     QCOMPARE(preview->toPlainText(), "new");
+}
+
+void DesktopTest::savedFields() {
+    using namespace mapp::har;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath("review.db");
+    mapp::Revision revision;
+    {
+        mapp::Project project(QFileInfo(path).filesystemAbsoluteFilePath());
+        std::istringstream input(R"({"log":{"version":"1.2","entries":[
+          {"request":{"method":"GET"},"response":{"status":200},"time":1},
+          {"request":{"method":"GET","url":"OMIT_URL","headers":[
+            {"name":"X-Option","value":"first"},
+            {"name":"X-Ignore","value":"OMIT_SKIPPED"},
+            {"name":"x-OPTION","value":"second\n<local>"},
+            {"name":"X-Option","value":"OMIT_REDACTED"},
+            {"name":"Set-COOKIE","value":"OMIT_PRIVATE"},
+            {"name":"OMIT_MISMATCH","value":"OMIT_WRONG"}]},
+           "response":{"status":200,"headers":[{"name":"X-Option","value":""}],
+                       "content":{"mimeType":"text/plain","text":"example"}},"time":2}
+        ]}})");
+        const FieldChoice keep{"X-Option", FieldPermission::keep};
+        DetailReview details;
+        details[2].request = {{1, keep},         {3, {"x-OPTION", FieldPermission::keep}},
+                              {4, {"X-Option"}}, {5, {"Set-COOKIE", FieldPermission::keep}},
+                              {6, keep},         {8, keep}};
+        details[2].response = {{1, keep}};
+        details[2].evidence = DerivedDisplay{};
+        auto report = mapp::import_revision(
+            project, input,
+            [](size_t n) {
+                return Approval{"GET", n == 1 ? "other" : "delivery", Permission::approve};
+            },
+            {}, details);
+        QVERIFY(std::holds_alternative<mapp::ImportedRevision>(report));
+        revision = std::get<mapp::ImportedRevision>(report).revision;
+    }
+    applyTheme();
+    Workspace w;
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    QVERIFY(w.openProject(path));
+    auto* history = w.findChild<QTableView*>("history");
+    QTRY_VERIFY(history->hasFocus());
+    key(Qt::Key_Down);
+    key(Qt::Key_A, Qt::AltModifier);
+    key(Qt::Key_R, Qt::ControlModifier);
+    QVERIFY(label(w, "details").startsWith("#2 "));
+    auto current = history->currentIndex();
+    key(Qt::Key_I, Qt::ControlModifier);
+    QTRY_VERIFY_WITH_TIMEOUT(QApplication::activeModalWidget(), 1000);
+    QPointer<QWidget> dialog = QApplication::activeModalWidget();
+    auto* table = dialog->findChild<QTableWidget*>("fieldTable");
+    auto* value = dialog->findChild<QPlainTextEdit*>("fieldValue");
+    QVERIFY(table && value && value->isReadOnly());
+    QCOMPARE(table->editTriggers(), QAbstractItemView::NoEditTriggers);
+    QTRY_VERIFY(table->hasFocus());
+    QCOMPARE(table->rowCount(), 7);
+    auto* accessible = QAccessible::queryAccessibleInterface(table);
+    QVERIFY(accessible && accessible->tableInterface());
+    auto* cell = accessible->tableInterface()->cellAt(1, 2);
+    QVERIFY(cell);
+    QCOMPARE(cell->text(QAccessible::Name), QString("x-OPTION"));
+    QVERIFY(label(*dialog, "fieldRecord").contains("#2"));
+    QVERIFY(label(*dialog, "fieldRecord").contains("r1"));
+    QVERIFY(label(*dialog, "fieldRecord").contains("Slot A"));
+    QVERIFY(label(*dialog, "fieldPolicy").contains(QString::fromStdString(revision.project)));
+    QVERIFY(label(*dialog, "fieldPolicy").contains("review-details-v1"));
+    QVERIFY(label(*dialog, "fieldBody").contains("Derived display"));
+    auto safe = [&] {
+        for (auto* widget : dialog->findChildren<QWidget*>()) {
+            for (auto text :
+                 {widget->accessibleName(), widget->accessibleDescription(), widget->toolTip()})
+                if (text.contains("OMIT_"))
+                    return false;
+        }
+        for (auto* text : dialog->findChildren<QLabel*>())
+            if (text->text().contains("OMIT_"))
+                return false;
+        for (int row = 0; row < table->rowCount(); ++row)
+            for (int col = 0; col < table->columnCount(); ++col)
+                for (const auto& v : table->model()->itemData(table->model()->index(row, col)))
+                    if (v.toString().contains("OMIT_"))
+                        return false;
+        return !value->toPlainText().contains("OMIT_");
+    };
+    auto row = [&](QString side, QString position, QString name, QString occurrence,
+                   QString decision) {
+        int col = 0;
+        for (auto& expected : {side, position, name, occurrence, decision}) {
+            auto* item = table->item(table->currentRow(), col++);
+            QVERIFY(item);
+            QCOMPARE(item->text(), expected);
+        }
+        QVERIFY(label(*dialog, "fieldName").endsWith(name));
+        QVERIFY(safe());
+    };
+    key(Qt::Key_Down);
+    row("Request", "3", "x-OPTION", "2", "Kept");
+    QCOMPARE(value->toPlainText(), QString("\"second\\n<local>\""));
+    QVERIFY(label(*dialog, "fieldEvidence").contains("UTF-8"));
+    capture(*dialog, "field-kept");
+    key(Qt::Key_Down);
+    row("Request", "4", "X-Option", "3", "Removed");
+    QVERIFY(label(*dialog, "fieldEvidence").contains("withheld"));
+    QVERIFY(value->toPlainText().isEmpty());
+    key(Qt::Key_Tab);
+    QTRY_VERIFY(value->hasFocus());
+    QVERIFY(!value->isUndoRedoEnabled());
+    key(Qt::Key_Z, Qt::ControlModifier);
+    QVERIFY(value->toPlainText().isEmpty());
+    key(Qt::Key_Backtab, Qt::ShiftModifier);
+    QTRY_VERIFY(table->hasFocus());
+    capture(*dialog, "field-removed");
+    key(Qt::Key_Down);
+    row("Request", "5", "Set-COOKIE", "1", "Removed");
+    QVERIFY(label(*dialog, "fieldEvidence").contains("policy"));
+    QVERIFY(value->toPlainText().isEmpty());
+    key(Qt::Key_Down);
+    row("Request", "6", "X-Option", "4", "Missing");
+    QVERIFY(value->toPlainText().isEmpty());
+    key(Qt::Key_Down);
+    row("Request", "8", "X-Option", "5", "Missing");
+    key(Qt::Key_Down);
+    row("Response", "1", "X-Option", "1", "Kept");
+    QCOMPARE(value->toPlainText(), QString("\"\""));
+    key(Qt::Key_Escape);
+    QTRY_VERIFY(!dialog);
+    QTRY_VERIFY(history->hasFocus());
+    QCOMPARE(history->currentIndex(), current);
+    key(Qt::Key_Down);
+    key(Qt::Key_I, Qt::ControlModifier);
+    QVERIFY(!QApplication::activeModalWidget());
+    QVERIFY(w.statusBar()->currentMessage().contains("No reviewed"));
+    key(Qt::Key_Up);
+    key(Qt::Key_I, Qt::ControlModifier);
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    dialog = QApplication::activeModalWidget();
+    w.closeProject();
+    QTRY_VERIFY(!dialog);
+    mapp::Project reopened(QFileInfo(path).filesystemAbsoluteFilePath(),
+                           mapp::Project::Open::existing);
+    QVERIFY(reopened.latest() == revision);
+    auto saved = reopened.load(revision);
+    QCOMPARE(saved.rows.at(1).request_fields.at(1).value, std::string("second\n<local>"));
+    QVERIFY(saved.rows.at(1).request_fields.at(2).value.empty());
+}
+
+void DesktopTest::fieldRepresentations() {
+    using namespace mapp::har;
+    applyTheme();
+    Workspace w;
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    auto data = synthetic(3);
+    data.policy = "review-details-v1";
+    for (auto& record : data.rows)
+        record.response_fields = {{17, "X-Case", FieldState::present, "\xef\xbb\xbf\t\\n"}};
+    data.rows[0].evidence = PreservedBytes{"OMIT_BYTES"};
+    data.rows[1].response_fields[0].value = "\xc3";
+    data.rows[2].body = BodyState::removed;
+    data.rows[2].text.clear();
+    w.showSource(std::move(data), {"synthetic", 8}, "Reviewed");
+    auto* history = w.findChild<QTableView*>("history");
+    int index = 0;
+    for (auto body : {"Preserved bytes (10)", "Exported text", "Removed"}) {
+        QTRY_VERIFY(history->hasFocus());
+        if (index)
+            key(Qt::Key_Down);
+        key(Qt::Key_B, Qt::AltModifier);
+        key(Qt::Key_I, Qt::ControlModifier);
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        QPointer<QWidget> dialog = QApplication::activeModalWidget();
+        auto* table = dialog->findChild<QTableWidget*>("fieldTable");
+        QVERIFY(table);
+        // A modal widget can exist before the window system moves focus to it.
+        QTRY_VERIFY(table->hasFocus());
+        QVERIFY(label(*dialog, "fieldRecord").contains("Slot B"));
+        QVERIFY(label(*dialog, "fieldBody").contains(body));
+        QVERIFY(!label(*dialog, "fieldBody").contains("OMIT_BYTES"));
+        auto* value = dialog->findChild<QPlainTextEdit*>("fieldValue");
+        QVERIFY(value);
+        if (index == 1) {
+            QVERIFY(label(*dialog, "fieldEvidence").contains("invalid UTF-8"));
+            QVERIFY(value->toPlainText().isEmpty());
+        } else {
+            QCOMPARE(value->toPlainText(), QString("\"\\ufeff\\t\\\\n\""));
+        }
+        key(Qt::Key_Escape);
+        QTRY_VERIFY(!dialog);
+        ++index;
+    }
+    key(Qt::Key_F, Qt::ControlModifier);
+    type("hidden");
+    key(Qt::Key_I, Qt::ControlModifier);
+    QVERIFY(!QApplication::activeModalWidget());
+    QVERIFY(w.statusBar()->currentMessage().contains("visible"));
 }
 
 void DesktopTest::profiles() {
