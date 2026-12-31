@@ -1,17 +1,20 @@
 # Project storage
 
-Open one trusted local SQLite file per project with `mapp::Project`. The library initializes an empty database with application ID MAPP and schema version 5 inside a transaction. Unknown versions are refused. The random 128-bit project ID lives in the database, so moving a file preserves its identity. A copy is a copy of the same project. Use a new file to start an independent project.
+Open one trusted local SQLite file per project with `mapp::Project`. The library initializes an empty database with application ID MAPP and schema version 6 inside a transaction. Unknown versions are refused. The random 128-bit project ID lives in the database, so moving a file preserves its identity. A copy is a copy of the same project. Use a new file to start an independent project.
 
 - Version 2 adds the eviction count with a default of zero.
 - Version 3 adds ordered per-side fields. Older revisions have empty field selections.
 - Version 4 adds a derived-display flag and an optional blob of approved original bytes. Existing text remains exported text without original bytes.
 - Version 5 stores [approved timing](har-v1.md#approved-timing) by revision and source ordinal. Older revisions have no timing details. Loading verifies that the original timestamp and the UTC instant agree.
+- Version 6 adds a separate bounded live proxy journal and frozen live revisions. Upgrading from version 5 preserves saved fields, approved body provenance and timing. A claimed-current database missing live tables or its single nonnegative metadata row is rejected on reopen.
 
 Pass an approved, frozen `har::Snapshot` to `save`. Supply a policy identifier without private details. The writer stores the policy, approved fields and skipped ordinals with reason codes in one transaction. Each successful save returns a fresh project-qualified revision, including when a policy changes. Cancellation before commit returns no revision. Failures throw `ProjectError` without paths or source text. Both leave the last committed revision intact.
 
 Use `latest()` to find the newest revision and `load(revision)` to read a detached copy. Loading rebuilds the route index from saved rows in source order. The API has no update or delete operation for saved observations. Freeze any bounded history before saving. Keep each connection on one thread at a time.
 
 The database and SQLite journal rely on host file permissions. They contain approved content in clear text. This format is for local projects. It provides neither a private export mechanism nor protection from external edits.
+
+The live proxy journal uses `begin_live`, `update_live` and `live_journal` to keep paired exchanges with durable IDs. `save_live` freezes a bounded snapshot, and `load_live` reopens it offline. Live rows and saved HAR observations use separate tables; live body bytes are omitted by the capture policy. The local product demonstration and its authorization, trust and privacy setup are described in [proxy-product-demo.md](proxy-product-demo.md).
 
 Use ordinary filenames. The special name `:memory:` and SQLite `file:` URIs are refused because they can select temporary storage.
 

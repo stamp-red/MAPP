@@ -36,7 +36,7 @@ target_link_libraries(mapp_import PUBLIC mapp_model)
 
 add_library(mapp_history STATIC
     libs/history/src/history.cpp libs/history/src/saved_view.cpp libs/history/src/accounting.cpp
-    libs/history/src/saved_comparison.cpp)
+    libs/history/src/saved_comparison.cpp libs/history/src/live_history.cpp)
 target_include_directories(mapp_history PUBLIC libs/history/include)
 target_link_libraries(mapp_history PUBLIC mapp_import mapp_project)
 
@@ -60,7 +60,7 @@ add_library(mapp_proxy STATIC libs/proxy/src/listener.cpp libs/proxy/src/access.
     libs/proxy/src/ca.cpp)
 target_include_directories(mapp_proxy PUBLIC libs/proxy/include)
 target_link_libraries(mapp_proxy PRIVATE mapp_boost_beast)
-target_link_libraries(mapp_proxy PUBLIC OpenSSL::SSL OpenSSL::Crypto)
+target_link_libraries(mapp_proxy PUBLIC mapp_model OpenSSL::SSL OpenSSL::Crypto)
 add_dependencies(mapp_proxy mapp_openssl_build)
 if(MSVC)
     target_compile_options(mapp_proxy PRIVATE /bigobj)
@@ -68,8 +68,11 @@ if(MSVC)
 endif()
 target_compile_features(mapp_proxy PUBLIC cxx_std_20)
 
-add_executable(mapp apps/cli/main.cpp apps/cli/history.cpp)
-target_link_libraries(mapp PRIVATE mapp_compare mapp_history)
+add_executable(mapp apps/cli/main.cpp apps/cli/history.cpp apps/cli/proxy.cpp)
+target_link_libraries(mapp PRIVATE mapp_compare mapp_proxy mapp_history mapp_project)
+if(MSVC)
+    target_link_libraries(mapp PRIVATE Advapi32)
+endif()
 
 include(CTest)
 if(BUILD_TESTING)
@@ -90,6 +93,15 @@ if(BUILD_TESTING)
 
     add_test(NAME saved_cli COMMAND ${CMAKE_COMMAND}
         "-DMAPP=$<TARGET_FILE:mapp>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/saved-cli.cmake")
+
+    add_executable(test_live_history tests/live-history.cpp)
+    target_link_libraries(test_live_history PRIVATE mapp_history mapp_project)
+    if(MSVC)
+        target_link_libraries(test_live_history PRIVATE winsqlite3)
+    else()
+        target_link_libraries(test_live_history PRIVATE SQLite::SQLite3)
+    endif()
+    add_test(NAME live_history COMMAND test_live_history)
 
     add_executable(test_proxy_ca tests/proxy-ca.cpp)
     target_link_libraries(test_proxy_ca PRIVATE mapp_proxy OpenSSL::SSL OpenSSL::Crypto)
@@ -115,6 +127,8 @@ if(BUILD_TESTING)
     target_link_libraries(proxy_e2e_host PRIVATE mapp_proxy)
     add_test(NAME proxy_e2e_http COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-e2e.py" $<TARGET_FILE:proxy_e2e_host>)
+    add_test(NAME proxy_product_e2e COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-product-e2e.py" $<TARGET_FILE:mapp>)
     add_test(NAME proxy_fixture COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-fixture.py")
 
