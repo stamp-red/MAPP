@@ -55,6 +55,21 @@ check(2 "Usage" compare-saved "${db}" 1 1 1 6x)
 check(0 "revision 2 [|] admitted 0 [|] skipped 6" import "${archive}" ${options})
 check(3 "ordinal unavailable" compare-saved "${db}" 2 6 1 6)
 
+# SQLite can use the resolved project path for its journal.
+set(alias "alias-${id}.db")
+file(CREATE_LINK "${db}" "${alias}" SYMBOLIC RESULT link_result)
+if(link_result STREQUAL "0")
+    file(COPY_FILE "${archive}" "${db}-journal")
+    check(2 "Usage" import "${db}-journal" --policy review-v1 --project "${alias}")
+    file(SHA256 "${db}-journal" journal)
+    if(NOT before STREQUAL journal)
+        message(FATAL_ERROR "The archive in the resolved journal location changed")
+    endif()
+    file(REMOVE "${alias}" "${db}-journal")
+else()
+    message(STATUS "Symbolic links unavailable, skipping resolved journal case")
+endif()
+
 # Preserve a known status difference when the required body is missing.
 file(WRITE "${other}" [=[{"log":{"version":"1.2","entries":[
   {"time":1,"request":{"method":"GET","url":"https://private.invalid/"},"response":{"status":201}},

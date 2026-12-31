@@ -65,11 +65,13 @@ std::optional<int> import_file(int argc, char** argv) {
     }
     const std::filesystem::path file(argv[6]);
     // SQLite can create or replace companion files during a write.
-    for (const auto* suffix : {"", "-journal", "-wal", "-shm"}) {
-        auto output = file;
-        output += suffix;
-        if (std::filesystem::exists(output) && std::filesystem::equivalent(output, argv[2]))
-            return {};
+    for (const auto& base : {file, std::filesystem::weakly_canonical(file)}) {
+        for (const auto* suffix : {"", "-journal", "-wal", "-shm"}) {
+            auto output = base;
+            output += suffix;
+            if (std::filesystem::exists(output) && std::filesystem::equivalent(output, argv[2]))
+                return {};
+        }
     }
     auto parsed =
         har::import_archive(source, [&](std::size_t ordinal) -> std::optional<har::Approval> {
