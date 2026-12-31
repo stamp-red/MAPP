@@ -3,6 +3,7 @@ add_library(desktop_ui STATIC workspace.cpp appearance.cpp reading_view.cpp pref
 target_sources(desktop_ui PRIVATE case_pairing.cpp)
 target_sources(desktop_ui PRIVATE history_filter.cpp)
 set_target_properties(desktop_ui PROPERTIES AUTOMOC ON)
+target_sources(desktop_ui PRIVATE project_tabs.cpp)
 target_link_libraries(desktop_ui PUBLIC Qt6::Widgets mapp_compare mapp_history)
 target_include_directories(desktop_ui PUBLIC .)
 add_executable(mapp_desktop main.cpp)

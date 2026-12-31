@@ -1,3 +1,4 @@
+#include "project_tabs.hpp"
 #include "workspace.hpp"
 #include <QApplication>
 #include <QCloseEvent>
@@ -92,8 +93,11 @@ bool Workspace::openProject(const QString& path) {
         auto file = std::make_unique<Project>(localPath(path), Project::Open::existing, active);
         auto key = latest(*file);
         auto snapshot = read(*file, key);
+        const bool saved = !project || projectTabs->save();
         project = std::move(file);
-        restore(std::move(snapshot), key);
+        projectTabs->open(std::move(snapshot), key);
+        if (!saved)
+            statusBar()->showMessage("Could not save the previous project's workspace.");
         return true;
     } catch (const mapp::ProjectInUse&) {
         statusBar()->showMessage("This project is already open. Close it before opening a copy.");
@@ -106,7 +110,6 @@ bool Workspace::openProject(const QString& path) {
 }
 
 void Workspace::restore(Snapshot snapshot, const mapp::Revision& revision) {
-    setWindowTitle("MAPP   /   " + QString::fromStdString(revision.project));
     showSource(std::move(snapshot), revision,
                revision.number ? QString("Committed r%1").arg(revision.number)
                                : QString("Empty project"));
@@ -134,7 +137,7 @@ void Workspace::commitPair() {
         auto pair = rows.snapshot();
         pair.policy = "desktop-pair-v1";
         if (auto key = project->save(pair))
-            restore(std::move(pair), *key);
+            projectTabs->replace(std::move(pair), *key);
     } catch (const mapp::ProjectError&) {
         statusBar()->showMessage("Commit failed. Check access and free space before retrying.");
     }
@@ -153,7 +156,7 @@ void Workspace::recoverProject() {
             return;
         try {
             auto key = latest(*project);
-            restore(read(*project, key), key);
+            projectTabs->replace(read(*project, key), key);
         } catch (const mapp::ProjectError&) {
             statusBar()->showMessage("Cannot recover. Check the database and retry.");
         }
@@ -166,10 +169,12 @@ void Workspace::closeProject() {
         statusBar()->showMessage("No project is open in this window.");
         return;
     }
+    const bool saved = projectTabs->save();
     project.reset();
     setWindowTitle("MAPP   /   Comparison workspace");
     showSource({}, {"", 0}, "Local workspace");
-    statusBar()->showMessage("Project closed. Use Open project to recover its last commit.");
+    statusBar()->showMessage(saved ? "Project closed. Use Open project to recover its last commit."
+                                   : "Project closed. Could not save the workspace layout.");
 }
 
 void Workspace::closeEvent(QCloseEvent* event) {

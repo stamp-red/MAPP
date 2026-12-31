@@ -586,6 +586,14 @@ std::optional<ResultSelection> Comparison::selection() const {
 }
 
 bool Comparison::preview(const Record& a, const Record& b, const ResultSelection& saved) {
+    if (!replay(a, b, saved))
+        return false;
+    profiles->setEnabled(false);
+    pairing->setEnabled(false);
+    return true;
+}
+
+bool Comparison::replay(const Record& a, const Record& b, const ResultSelection& saved) {
     if (const auto problem =
             check_profile(saved.pin(), Representation::text, Representation::text)) {
         clear(QString::fromUtf8(problem->explanation.data()));
@@ -624,8 +632,6 @@ bool Comparison::preview(const Record& a, const Record& b, const ResultSelection
                                                      QItemSelectionModel::Rows);
         table->scrollTo(table->currentIndex(), QAbstractItemView::PositionAtCenter);
     }
-    profiles->setEnabled(false);
-    pairing->setEnabled(false);
     return selection() == saved;
 }
 

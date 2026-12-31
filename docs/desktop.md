@@ -17,7 +17,7 @@ Use a display or prefix the test command with `xvfb-run -a env` on Linux. Withou
 
 1. Press Ctrl+K, type delivery and press Enter, or use Ctrl+D. Escape closes the command palette and returns focus. Ctrl+O opens two local text files. You can also pass both paths to the executable. Use only fictional inputs. An unreadable file is missing. A readable zero-byte file is available and empty.
 2. In History press Alt+A, Down, Alt+B. The slots keep their own source ordinals. Press Ctrl+Enter to compare using Lines v1. One of the two identical copies of standard has disappeared. Ctrl+J switches between two optimal pairings. Either line 1 or 2 matches line 1 on the right. The express match from line 3 to line 2 is required. Omitted and Added describe the displayed pairing. The control shows two alternatives even when more may exist. Inputs stay intact.
-3. Ctrl+F filters source names, Enter returns to History and Ctrl+R reverses source order. Ctrl+S names a view. Ctrl+Shift+S recalls its filter, order and selected occurrence on the same frozen revision. Views and slots live only in this window and clear on source replacement or exit. A filtered slot stays assigned. Ctrl+H returns to History.
+3. Ctrl+F filters source names, Enter returns to History and Ctrl+R reverses source order. Ctrl+S names a view. Ctrl+Shift+S recalls its filter, order and selected occurrence on the same frozen revision. Named views and uncommitted slots clear on source replacement or exit. [Project comparison tabs](#project-comparison-tabs) remember committed slots. A filtered slot stays assigned. Ctrl+H returns to History.
 4. Use Ctrl+L for the generated Large v1 file or pass `--large build/core-debug/large.har`. Only the exact pinned archive is accepted. Reading and validation run in the background. All 100,000 metadata records and an ordinal index reside in memory. The table initially exposes up to 256 rows, then appends at most 256 per fetch while scrolling or using Ctrl+Page Down. A final fetch adds 160. No text is supplied for these records. Their comparisons are incomplete.
 
 For an independent check, run `build/core-debug/mapp compare fixtures/lines-v1/before.txt fixtures/lines-v1/after.txt --explain`. Expect Different, exit 1, two retained lines and the required and optional pairs above.
@@ -217,11 +217,23 @@ The three additional views accept up to 1 MiB per side. Distinct values uses the
 
 Run the headless `profiles` test and the desktop `test_desktop profiles jsonDifferences` cases on a display. Set `MAPP_SHOTS` to an existing private directory to capture the synthetic comparison views.
 
+## Project comparison tabs
+
+With a committed project open, assign A and B, compare and select a line. Choose **Project → New comparison tab** (Ctrl+Alt+T) to start another comparison at the latest revision. Alternatively, open the notebook (Ctrl+Shift+B) and choose **Open in comparison tab** on a saved result. Changing a comparison in a tab leaves the notebook entry intact.
+
+- Ctrl+Tab cycles through open comparisons. Ctrl+Alt+W closes the active one. Closing the last tab gives you a fresh view of the latest revision. Each project can keep up to 16 tabs.
+- Closing a project or window and switching projects save the active tab, source revisions, selected History and line occurrences, assigned slots, completed comparison profiles and pairings, pane proportions and window placement. When another commit has appeared, it opens in an additional tab if there is space. Opening a session-only source temporarily hides the tabs. Committing or recovering a source replaces the active tab.
+- The workspace file under `preferences.json.workspaces/` uses the project's stable ID. A renamed file keeps its layout. The file contains numeric references and layout data, never project paths, source content, note text, filter queries or session-only inputs. Portable preferences exclude workspace files.
+- If a snapshot is missing, its tab reads **Unavailable** and shows no comparison. Other tabs remain usable. Restoring the matching project copy allows MAPP to retry the reference. If a monitor has disappeared, the window fits the available screen and small displays can scroll the workspace.
+- Use **Project → Reset project workspace** (Ctrl+Shift+0, or search for it with Ctrl+K) to return to one fresh tab, default panes and a centered window. An unreadable layout stays untouched until reset. History column settings, commits and notebook snapshots survive the reset.
+
+Run `build/ui/apps/desktop/test_projects comparisonTabs workspaceReset recovery` to check a process restart, sparse occurrence identities, unavailable snapshots, simulated monitor removal, keyboard reset and project separation.
+
 ## Project recovery
 
 1. Use Ctrl+Shift+N to create a project at a new local file path. Open the delivery example or a fictional text pair. The title marks this as session only. Review both texts before using Ctrl+Alt+S to commit. Cancel is the default. Save includes both full texts even when filtered. This stores approved content in clear text under policy `desktop-pair-v1`. Use a private folder.
 2. Use Ctrl+N for another window. Create a second project with a different file name. Each title bar shows the full project ID. Each window owns its SQLite connection on the UI thread. Large databases can take time to open.
-3. Ctrl+Shift+R replaces the current source with the last committed snapshot. Ctrl+W closes this window's project. Ctrl+Shift+O opens an existing project at its latest revision. These operations discard session-only inputs, views and slots. No automatic save or recovery of unsaved changes is provided.
+3. Ctrl+Shift+R replaces the active tab with the last committed source. Ctrl+W closes this window's project. Ctrl+Shift+O opens an existing project and restores its [local workspace](#project-comparison-tabs). Unsaved inputs and named views remain session-only.
 4. Use trusted [MAPP databases](project.md) only. Opening requires an initialized database, retains version 1 migration and refuses unknown versions. Copies keep their ID. Only one window per ID can open a project in this process. Avoid concurrent edits from other processes.
 
 Run `ctest --test-dir build/ui -R '^desktop_projects$' --no-tests=error -V` on a display for cancellation, isolation, marker controls, reopening in a child process and invalid files.

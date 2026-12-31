@@ -27,6 +27,7 @@ class Comparison final : public QWidget {
     void focusRegion(bool backward);
     const mapp::Occurrence* currentLine(bool a) const;
     std::optional<mapp::ResultSelection> selection() const;
+    bool replay(const Record& a, const Record& b, const mapp::ResultSelection& saved);
     bool preview(const Record& a, const Record& b, const mapp::ResultSelection& saved);
     QTableView* table;
 
