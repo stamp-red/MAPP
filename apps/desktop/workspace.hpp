@@ -84,6 +84,8 @@ class Workspace final : public QMainWindow {
     QString describe(const std::optional<Identity>& id) const;
     void refreshPins();
     void inspectFields();
+    void inspectFieldAt(Identity id, int initialRow, QWidget* origin);
+    void compareFields();
     void showTimeline();
     void saveNote();
     void notebook();

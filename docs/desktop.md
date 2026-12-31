@@ -142,6 +142,16 @@ Use Up and Down to follow the review in source order. Tab moves from the table t
 
 Escape returns to History. Replacing the project dismisses the inspector. To try the synthetic reopen case, run `build/ui/apps/desktop/test_desktop savedFields` on a display. The second reviewed request occurrence is at position 3. The next two values are withheld.
 
+## Compare saved fields
+
+Pin two saved History records with Alt+A and Alt+B. Press Ctrl+Shift+I or choose Compare → Compare saved fields. The dialog uses [HTTP fields v1](http-fields-v1.md) on reviewed positions in the pinned revision, including pins hidden by a History filter.
+
+- Requests and responses are separate. Names ignore ASCII case. Within each name the first reviewed occurrence pairs with the first on the other side, then the second with the second. Values must match exactly, including whitespace. The table shows both original positions. **Not selected** means there is no corresponding reviewed position.
+- Every reviewed position starts as **Required**. Missing, removed or unpaired required values make the result incomplete, even when both were removed. Known differences remain visible. **Ignore this field** excludes every repeat of that name in that section from the conclusion. The list below the table records those choices separately. Press Enter on a list item to return to the group, then use **Require this field** to restore it. An empty required selection is incomplete. Choices last only until the dialog closes.
+- Select a result and press Ctrl+1 for A or Ctrl+2 for B to open the corresponding [inspector row](#inspect-saved-fields). A side with no position has no link. Escape returns to the same result. The table contains only references and decisions. The inspector shows the permitted saved value or the reason for its absence.
+
+Run `build/ui/apps/desktop/test_desktop fieldComparison` on a display. The synthetic project pairs request occurrence 2 of `x-option` at A position 4 and B position 3. A trailing space changes the result. Ignoring `x-ignore` leaves the required policy removal and the known difference visible.
+
 ## Compare preserved bytes
 
 In a trusted saved project, assign two History occurrences with Alt+A and Alt+B. Choose Compare → Compare preserved bytes or press Ctrl+B. This uses the [Preserved bytes v1](preserved-bytes-v1.md) rule and the two pinned records. You can use it independently of Ctrl+Enter. A text comparison can agree even when the approved byte sequences differ.
