@@ -127,7 +127,7 @@ Use a documented subset of [HTTP Archive (HAR)](https://webperfwg.org/specs/HAR/
 - [x] [MAP-032] Distinguish an empty response, an absent body, a removed body, an unsupported encoding and a truncated body. [Comparison fixture](fixtures/har-v1/bodies.har)
 - [x] [MAP-015] Add a lossless-within-policy snapshot mode and an explicitly bounded oldest-first history mode. Make snapshot mode the default. [History modes](docs/retention.md#history-modes)
 - [x] [MAP-033] Explain skipped entries, eviction, retained rows and filtered rows in a single [accounting view](docs/retention.md#accounting-for-a-frozen-history).
-- [ ] [MAP-017] Offer a local import summary and a comparison of two explicitly selected records. Keep all URLs inert.
+- [x] [MAP-017] Offer a local import summary and a [comparison of two explicitly selected records](docs/har-v1.md#compare-saved-records). Keep all URLs inert.
 
 **Exit demonstration** — Forward the local HTTP and HTTPS fixtures through MAPP and reopen their captured history offline. Import a fixture with 100 entries. Reject 4 invalid entries and exclude 6 by policy. In bounded mode evict 15 of the 90 admitted entries. A filter hides 55 of the remaining 75. The view shows 20 and clearing it restores 75. Reopening the snapshot preserves these counts.
 
@@ -808,7 +808,7 @@ Keep stable comparison data separate from run metadata such as machine paths, lo
 
 ### CLI contract
 
-The profile and comparison commands are available in the [headless build](docs/toolchain.md). Import and bundle verification remain planned.
+The profile, comparison and [offline import commands](docs/har-v1.md#compare-saved-records) are available in the [headless build](docs/toolchain.md). Bundle verification remains planned.
 
 ```console
 $ mapp compare before.txt after.txt --profile lines-v1 --explain
@@ -820,7 +820,8 @@ Optional (1,1) (2,1)
 Alternative (2,1) (3,2)
 Forbidding any one required pair reduces the optimum from 2 to 1.
 
-$ mapp import release.har --policy review-v1 --project delivery
+$ mapp import fixtures/har-v1/bodies.har --policy review-v1 --project delivery.db --approve 1 GET delivery approve --approve 6 GET delivery approve
+$ mapp compare-saved delivery.db 1 1 1 6
 $ mapp compare before.txt after.txt --profile lines-v1 --format json
 $ mapp verify delivery.mappbundle
 $ mapp profile describe lines-v1

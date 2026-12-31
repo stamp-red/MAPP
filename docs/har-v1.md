@@ -2,6 +2,22 @@
 
 This is the field policy for a local, offline subset of HAR 1.2. The [historical HAR draft](https://webperfwg.org/specs/HAR/Overview.html) supplies the field names. This policy defines MAPP's own acceptance rules. It does not claim general HAR compatibility. The [checkout archive](../fixtures/har-v1/checkout.har) is entirely fictional.
 
+## Compare saved records
+
+Start with a new project file for this [synthetic example](../fixtures/har-v1/bodies.har). Use the revision number printed by import if the project already contains snapshots.
+
+```sh
+mapp import fixtures/har-v1/bodies.har --policy review-v1 --project delivery.db --approve 1 GET delivery approve --approve 3 GET delivery omit --approve 6 GET delivery approve
+mapp compare-saved delivery.db 1 1 1 6
+mapp compare-saved delivery.db 1 3 1 6
+```
+
+Each `--approve` gives one source ordinal, expected method, local label and body decision for this file. Labels accept 1–128 ASCII letters, digits, dots, underscores or hyphens. Use `approve`, `omit`, `redacted` or `truncated` for the body. Review decisions apply to this invocation only. Without any decisions, all valid entries are excluded. The summary gives the saved revision, admitted and skipped counts, and each skipped ordinal and reason. Protect the local database because it contains approved text.
+
+The four numbers after the database name select the left revision and original ordinal, then the right revision and original ordinal. Both may come from the same revision. The first comparison above finds different bodies at positions 1 and 6. The second reports an incomplete comparison because position 3 has a removed body. The command displays source positions, statuses and body states. It never prints saved text or follows a URL.
+
+Both status and exact saved body text must agree for exit 0. A known difference with complete evidence returns 1. Unavailable selections or required bodies return 3, even if a status differs. Invalid arguments or archives return 2. Storage or read failures return 4. A successful import returns 0 even if some entries were excluded.
+
 ## Before retaining a row
 
 Read UTF-8 JSON with one `log` object, version `1.2` and an `entries` array. Use the original one-based array position as the source ordinal, including rejected and excluded positions. Process in source order. Never open a URL or modify the source. Stop on malformed JSON or an unsupported archive version. Refuse ambiguous duplicate object keys.
