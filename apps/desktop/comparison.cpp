@@ -11,6 +11,7 @@
 #include <QTabBar>
 #include <QTableView>
 #include <QVBoxLayout>
+#include <utility>
 
 namespace desktop {
 using namespace mapp;
@@ -61,6 +62,14 @@ class Evidence final : public QAbstractTableModel {
             return QString::number(n);
         return QString::fromStdString((a ? left : right)->at(n - 1).text);
     }
+    void reset() {
+        beginResetModel();
+        rows.clear();
+        left.reset();
+        right.reset();
+        result = {};
+        endResetModel();
+    }
     void draw(int alternative) {
         beginResetModel();
         rows.clear();
@@ -84,7 +93,8 @@ class Evidence final : public QAbstractTableModel {
     }
 };
 
-Comparison::Comparison(QWidget* parent) : QWidget(parent) {
+Comparison::Comparison(QWidget* parent, Matcher matcher)
+    : QWidget(parent), match(std::move(matcher)) {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     profiles = new QTabBar;
@@ -152,8 +162,10 @@ Comparison::Comparison(QWidget* parent) : QWidget(parent) {
     layout->addWidget(certainty);
     connect(profiles, &QTabBar::currentChanged, this, &Comparison::selectProfile);
     connect(pairing, &QComboBox::currentIndexChanged, this, [this](int n) {
-        if (n >= 0)
+        if (n >= 0) {
+            preferred = n == 1 ? Tie::last : Tie::first;
             evidence->draw(n);
+        }
     });
     clear();
 }
@@ -163,20 +175,22 @@ void Comparison::clear(QString message) {
     profiles->setEnabled(false);
     rawA.clear();
     rawB.clear();
-    lineSummary.clear();
-    lineNote.clear();
-    before->clear();
-    after->clear();
+    preferred = Tie::first;
+    discardResult();
     values->hide();
     table->show();
-    pairing->clear();
-    pairing->hide();
     summary->setText("Lines v1");
     certainty->setText(message);
-    evidence->left.reset();
-    evidence->right.reset();
-    evidence->result = {};
-    evidence->draw(0);
+}
+void Comparison::discardResult() {
+    ++generation;
+    pairing->clear();
+    pairing->hide();
+    before->clear();
+    after->clear();
+    summary->clear();
+    certainty->clear();
+    evidence->reset();
 }
 bool Comparison::flip() {
     if (profiles->currentIndex() != 0 || pairing->count() != 2)
@@ -186,17 +200,14 @@ bool Comparison::flip() {
 }
 
 void Comparison::selectProfile(int index) {
-    if (!profiles->isEnabled())
+    if (!profiles->isEnabledTo(this))
         return;
+    discardResult();
     const bool lines = index == 0;
     table->setVisible(lines);
-    pairing->setVisible(lines && pairing->count() == 2);
     values->setVisible(!lines);
-    before->clear();
-    after->clear();
     if (lines) {
-        summary->setText(lineSummary);
-        certainty->setText(lineNote);
+        ordered();
         return;
     }
 
@@ -266,25 +277,30 @@ void Comparison::compare(const Record& a, const Record& b) {
               ". Both texts are needed.");
         return;
     }
-    ordered(a, b);
-    // Preserve the exact line evidence and current pairing while another profile is open.
     rawA = a.text;
     rawB = b.text;
-    lineSummary = summary->text();
-    lineNote = certainty->text();
     profiles->setEnabled(true);
+    selectProfile(0);
 }
-void Comparison::ordered(const Record& a, const Record& b) {
-    auto l = parse_lines(Side::left, a.text), r = parse_lines(Side::right, b.text);
+void Comparison::ordered() {
+    const auto request = generation;
+    summary->setText("Lines v1");
+    auto l = parse_lines(Side::left, rawA), r = parse_lines(Side::right, rawB);
     if (!std::holds_alternative<Source>(l) || !std::holds_alternative<Source>(r)) {
-        clear("Incomplete  ·  Use valid UTF-8 within the Lines v1 input limits.");
+        certainty->setText("Incomplete  ·  Use valid UTF-8 within the Lines v1 input limits.");
         return;
     }
-    auto result = compare_lines(std::get<Source>(l), std::get<Source>(r));
+    const auto& a = std::get<Source>(l);
+    const auto& b = std::get<Source>(r);
+    auto result = match ? match(a, b) : compare_lines(a, b);
+    // Returning to the same tab does not make an earlier calculation current.
+    if (request != generation)
+        return;
     auto* exact = std::get_if<ExactAlignment>(&result);
     if (!exact) {
-        clear("Incomplete  ·  " +
-              QString::fromUtf8(describe(std::get<Incomplete>(result)).explanation.data()));
+        certainty->setText(
+            "Incomplete  ·  " +
+            QString::fromUtf8(describe(std::get<Incomplete>(result)).explanation.data()));
         return;
     }
     evidence->left = std::move(std::get<Source>(l));
@@ -306,8 +322,11 @@ void Comparison::ordered(const Record& a, const Record& b) {
         auto chosen = evidence->result.choose();
         auto at =
             std::mismatch(chosen.begin(), chosen.end(), other->begin()).first - chosen.begin();
+        // Preserve a tie preference for this assignment, never cached pairs.
+        const QSignalBlocker block(pairing);
         for (auto p : {chosen[at], (*other)[at]})
             pairing->addItem(QString("Match A line %1 with B line %2").arg(p.left).arg(p.right));
+        pairing->setCurrentIndex(preferred == Tie::last ? 1 : 0);
         pairing->show();
         if (deleted == 1 && added == 0 && chosen[at].right == (*other)[at].right)
             note += "\nOne copy is gone. Either original can match here. The texts cannot tell us "
@@ -315,8 +334,10 @@ void Comparison::ordered(const Record& a, const Record& b) {
         else
             note += "\nTwo optimal pairings shown. Optional links can change. Required links hold "
                     "in every optimum.";
-    } else
-        evidence->draw(0);
+    } else {
+        preferred = Tie::first;
+    }
+    evidence->draw(preferred == Tie::last ? 1 : 0);
     certainty->setText(note);
 }
 } // namespace desktop

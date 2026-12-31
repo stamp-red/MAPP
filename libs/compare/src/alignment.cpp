@@ -1,4 +1,5 @@
 #include "mapp/alignment.hpp"
+#include "mapp/detail/classify.hpp"
 #include "mapp/lines.hpp"
 
 #include <algorithm>
@@ -125,6 +126,11 @@ static_assert(!fits_table(largest / 2, 1, largest) && fits_table(largest / 2 - 1
 
 AlignmentResult compare_lines(const Source& left, const Source& right, ComparisonLimits limits,
                               std::stop_token stop) {
+    return detail::classify(left, right, equal_lines, limits, stop);
+}
+
+AlignmentResult detail::classify(const Source& left, const Source& right, Equality& relation,
+                                 ComparisonLimits limits, std::stop_token stop) {
     if (stop.stop_requested()) {
         return Incomplete::cancelled;
     }
@@ -150,7 +156,7 @@ AlignmentResult compare_lines(const Source& left, const Source& right, Compariso
     const auto width = n + 1;
     std::vector<std::size_t> suffix((m + 1) * width);
     auto equal = [&](std::size_t i, std::size_t j) {
-        return equal_lines((*left)[i].text, (*right)[j].text);
+        return relation((*left)[i].text, (*right)[j].text);
     };
     for (auto i = m; i-- > 0;) {
         if (stop.stop_requested()) {

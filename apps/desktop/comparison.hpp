@@ -2,6 +2,7 @@
 #include "history.hpp"
 #include "mapp/input.hpp"
 #include <QWidget>
+#include <functional>
 
 class QLabel;
 class QTableView;
@@ -12,20 +13,24 @@ namespace desktop {
 class Evidence;
 class Comparison final : public QWidget {
   public:
-    explicit Comparison(QWidget* parent = nullptr);
+    using Matcher = std::function<mapp::AlignmentResult(const mapp::Source&, const mapp::Source&)>;
+    explicit Comparison(QWidget* parent = nullptr, Matcher matcher = {});
     void clear(QString message = "Assign two occurrences to compare their text.");
     void compare(const Record& a, const Record& b);
     bool flip();
     QTableView* table;
 
   private:
-    void ordered(const Record& a, const Record& b);
+    void discardResult();
+    void ordered();
     void selectProfile(int index);
     QTabBar* profiles;
     QWidget* values;
     QPlainTextEdit *before, *after;
     std::string rawA, rawB;
-    QString lineSummary, lineNote;
+    Matcher match;
+    quint64 generation = 0;
+    mapp::Tie preferred = mapp::Tie::first;
     QLabel *summary, *certainty;
     QComboBox* pairing;
     Evidence* evidence;

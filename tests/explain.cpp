@@ -1,4 +1,5 @@
 #include "explain.hpp"
+#include "mapp/detail/classify.hpp"
 
 #include <iostream>
 #include <sstream>
@@ -9,6 +10,31 @@ using namespace mapp;
 
 ExactAlignment compare(std::string_view a, std::string_view b) {
     return align_lines(locate_lines(Side::left, a), locate_lines(Side::right, b)).value();
+}
+
+bool switching() {
+    const auto a = locate_lines(Side::left, "a");
+    const auto b = locate_lines(Side::right, "a\nA");
+    const auto original = align_lines(a, b).value();
+    // Test-only relation on this alphabet. Keep original text and ordinals.
+    detail::Equality* folded = [](std::string_view x, std::string_view y) {
+        return x == y || (x == "a" && y == "A") || (x == "A" && y == "a");
+    };
+    const auto loose = std::get<ExactAlignment>(detail::classify(a, b, *folded));
+    const auto restored = align_lines(a, b).value();
+    const Alignment first{{1, 1}}, second{{1, 2}};
+    if (original.forced() != first || !original.optional_pairs().empty() ||
+        original.choices.size() != 1 || loose.choices.size() != 1 || !loose.forced().empty() ||
+        loose.optional_pairs() != Alignment{{1, 1}, {1, 2}} || loose.alternative() != second ||
+        loose.explain({1, 1}).classification != Match::optional ||
+        loose.explain({1, 1}).excluding != second || restored.choices != original.choices ||
+        restored.explain({1, 1}).classification != Match::forced ||
+        restored.explain({1, 2}).classification != Match::excluded || restored.alternative() ||
+        b->at(1).text != "A")
+        return false;
+    std::cout << "Retained 1 throughout. Required (1,1) -> none -> (1,1). "
+                 "Only folded equality allows both (1,1) and (1,2).\n";
+    return true;
 }
 
 bool delivery() {
@@ -40,7 +66,8 @@ bool delivery() {
 
 int main() {
     using namespace mapp;
-    if (!delivery() || compare("", "").alternative() || compare("a", "a").alternative()) {
+    if (!switching() || !delivery() || compare("", "").alternative() ||
+        compare("a", "a").alternative()) {
         std::cerr << "Unexpected delivery, empty or unique explanation\n";
         return 1;
     }
