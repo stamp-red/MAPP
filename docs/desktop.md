@@ -31,6 +31,18 @@ Alt+A and Alt+B pin the selected History occurrence in each slot until you repla
 
 Try the delivery pair. Use Ctrl+J to show the alternative match and select the second standard. Ctrl+1 points to line 2 at bytes `[9, 17)`. After returning, swap twice. Switch back to the first alignment and select the first standard. Ctrl+1 now points to line 1 at `[0, 8)`. Both match B line 1. The revision stays the same.
 
+## Inspect saved fields
+
+Open a trusted project with [reviewed headers](har-v1.md#selected-saved-fields). Select a visible History row and press Ctrl+I or choose History → Inspect saved fields. The heading identifies the project, revision, record's original ordinal, assigned slots and saved policy. The body representation is separate from header values. The inspector can identify a derived display but cannot reconstruct unrecorded steps.
+
+Use Up and Down to follow the review in source order. Tab moves from the table to the read-only value pane and Shift+Tab returns. **Position** is the one-based header index in the original request or response. **Occurrence** counts reviewed positions of the same name on that side, including missing and removed selections. This follows [HTTP fields v1](http-fields-v1.md) and ignores ASCII case for counting. Import still requires an exact name match at the reviewed position.
+
+- **Kept** shows saved UTF-8 text in quotes. An empty string appears as `""`. Backslashes, quotes and controls are escaped for display.
+- **Removed** explains whether the field policy forbids the value or the review withheld it. The value pane clears.
+- **Missing** means the position was absent or its name did not match. The project does not distinguish those cases.
+
+Escape returns to History. Replacing the project dismisses the inspector. To try the synthetic reopen case, run `build/ui/apps/desktop/test_desktop savedFields` on a display. The second reviewed request occurrence is at position 3. The next two values are withheld.
+
 ## Comparison profiles
 
 Compare two available texts with Ctrl+Enter, then use the tabs above the result. Arrow keys move between tabs when the tab bar has focus. Each view starts from the same two assigned texts. The explanation below the result names the active rule. Changing a slot, source or project clears all four views. The CLI still uses Lines v1.
