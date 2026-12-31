@@ -36,6 +36,14 @@ Key the selection by one-based entry ordinal. For each request or response heade
 
 The importer always removes values for `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` and `X-API-Key`, regardless of case. It also removes values for non-token names. A malformed selected name or a non-string value selected for retention rejects the row.
 
+## Approved timing
+
+The default importer omits absolute times and individual phases. For a separately approved saved entry, set `details[ordinal].timing = true` alongside ordinary row approval. This selects only `startedDateTime` and the seven standard phases. Each may be absent.
+
+Use an explicit offset in `YYYY-MM-DDThh:mm:ss[.fraction]Z` or replace `Z` with `±hh:mm`. The importer checks calendar dates, hours 00–23 and minutes and seconds 00–59. It accepts one to nine fractional digits when a fraction is present. It keeps the spelling, precision and offset, and aligns times using UTC seconds and nanoseconds independently of the computer's time zone.
+
+Phase values are in milliseconds. An omitted phase or `-1` means unknown. Zero records a measurement. A malformed selected time, nonnumeric phase or other negative phase rejects the entry. `Timing::phase_total_ms()` sums blocked, DNS, connect, send, wait and receive only when all six are known. SSL is part of connect and remains separately inspectable. The recorded `entry.time` stays independent even if the phase total is unknown or differs. Run `ctest --preset core-debug -R '^saved_timing$'` for the offline acceptance test.
+
 ## Field matrix
 
 `entry` abbreviates one member of `log.entries`. A container decision applies to all descendants unless a more specific row overrides it. The table covers the [example](../fixtures/har-v1/checkout.har) and the remaining standard fields. Unlisted fields are unsupported at every depth. Unsupported values never enter the saved record.
@@ -53,7 +61,7 @@ The importer always removes values for `Authorization`, `Proxy-Authorization`, `
 | `entry.response.content.text` | Conditional | Use the body rules below. Store only explicitly approved, supported, complete text. |
 | `entry.response.content.encoding` | Unsupported | Any explicit encoding, including base64, prevents text retention. Do not decode. |
 | `entry.response.content.size`, `entry.response.content.compression` | Omit | Size metadata cannot prove that the text is present or complete. |
-| `entry.startedDateTime` | Omit | Absolute times require separate approval in a future timing profile. |
+| `entry.startedDateTime` | Omit | Absolute times require separate [timing approval](#approved-timing). |
 | `entry.pageref`, `entry.serverIPAddress`, `entry.connection`, `entry.cache`, `entry.timings` | Omit | Drop page and connection links, addresses, cache data and individual timing phases. |
 | `entry.request.httpVersion`, `entry.response.httpVersion`, `entry.response.statusText`, `entry.response.redirectURL` | Omit | No protocol labels, reason phrases or redirect targets. |
 | `entry.request.headers`, `entry.response.headers`, `entry.request.cookies`, `entry.response.cookies` | Omit | Drop every name, value and attribute, including repeated values. |

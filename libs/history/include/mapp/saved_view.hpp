@@ -29,6 +29,8 @@ class SavedView {
     // Without a time map every selection returns to source order.
     [[nodiscard]] SavedRows select(const History::Filter& filter = {},
                                    const ViewTimes* times = nullptr) const;
+    // Order by the separately approved start times, without rounding to milliseconds.
+    [[nodiscard]] SavedRows timeline(const History::Filter& filter = {}) const;
 
   private:
     Revision key;

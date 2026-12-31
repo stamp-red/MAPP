@@ -153,6 +153,18 @@ bool migrate(sqlite3* db, Project::Open mode) {
                     "ALTER TABLE entry ADD COLUMN original BLOB;"
                     "PRAGMA user_version=4;");
     }
+    if (version < 5) {
+        execute(db, R"sql(
+            CREATE TABLE saved_timing(
+                rev INTEGER NOT NULL, ordinal INTEGER NOT NULL,
+                started TEXT, utc_seconds INTEGER, nanos INTEGER,
+                blocked REAL, dns REAL, connect_ms REAL, ssl REAL, send_ms REAL, wait_ms REAL, receive REAL,
+                PRIMARY KEY(rev,ordinal),
+                FOREIGN KEY(rev,ordinal) REFERENCES entry(rev,ordinal)
+            );
+            PRAGMA user_version=5;
+        )sql");
+    }
     return version > 0 && version < Project::schema_version;
 }
 
@@ -186,19 +198,75 @@ void save_fields(Statement& insert, std::int64_t revision, std::size_t ordinal, 
     }
 }
 
+har::Record& saved_row(har::Snapshot& snapshot, std::int64_t source) {
+    require(std::in_range<std::size_t>(source));
+    const auto ordinal = static_cast<std::size_t>(source);
+    auto it = std::ranges::lower_bound(snapshot.rows, ordinal, {}, &har::Record::ordinal);
+    require(it != snapshot.rows.end() && it->ordinal == ordinal);
+    return *it;
+}
+
+void save_timing(Statement& insert, std::int64_t revision, const har::Record& row) {
+    if (!row.timing)
+        return;
+    insert.number(1, revision);
+    insert.number(2, static_cast<std::int64_t>(row.ordinal));
+    if (const auto& start = row.timing->start) {
+        require(har::parse_start_time(start->source) == start);
+        insert.text(3, start->source);
+        insert.number(4, start->utc.unix_seconds);
+        insert.number(5, start->utc.nanoseconds);
+    }
+    int column = 6;
+    for (auto ms : row.timing->phases_ms) {
+        if (ms) {
+            require(std::isfinite(*ms) && *ms >= 0);
+            insert.real(column, *ms);
+        }
+        ++column;
+    }
+    insert.write();
+}
+
+constexpr auto timing_select =
+    "SELECT ordinal,started,utc_seconds,nanos,blocked,dns,connect_ms,ssl,"
+    "send_ms,wait_ms,receive FROM saved_timing WHERE rev=? ORDER BY ordinal";
+
+void load_timings(sqlite3* db, std::int64_t revision, har::Snapshot& snapshot) {
+    Statement query(db, timing_select);
+    query.number(1, revision);
+    while (query.next()) {
+        auto& row = saved_row(snapshot, query.integer(0));
+        require(!row.timing);
+        auto& timing = row.timing.emplace();
+        if (query.is_null(1)) {
+            require(query.is_null(2) && query.is_null(3));
+        } else {
+            timing.start = har::parse_start_time(query.string(1));
+            require(timing.start && timing.start->utc.unix_seconds == query.integer(2) &&
+                    timing.start->utc.nanoseconds == query.integer(3));
+        }
+        int column = 4;
+        for (auto& ms : timing.phases_ms) {
+            if (!query.is_null(column)) {
+                ms = query.duration(column);
+                require(std::isfinite(*ms) && *ms >= 0);
+            }
+            ++column;
+        }
+    }
+}
+
 void load_fields(sqlite3* db, std::int64_t revision, har::Snapshot& snapshot) {
     Statement query(db, "SELECT ordinal,side,position,name,state,value FROM saved_field "
                         "WHERE rev=? ORDER BY ordinal,side,position");
     query.number(1, revision);
     while (query.next()) {
-        require(std::in_range<std::size_t>(query.integer(0)) &&
-                std::in_range<std::size_t>(query.integer(2)));
-        const auto ordinal = static_cast<std::size_t>(query.integer(0));
-        auto it = std::ranges::lower_bound(snapshot.rows, ordinal, {}, &har::Record::ordinal);
-        require(it != snapshot.rows.end() && it->ordinal == ordinal);
+        require(std::in_range<std::size_t>(query.integer(2)));
+        auto& row = saved_row(snapshot, query.integer(0));
         const auto side = query.integer(1);
         require(side == 0 || side == 1);
-        auto& fields = side == 0 ? it->request_fields : it->response_fields;
+        auto& fields = side == 0 ? row.request_fields : row.response_fields;
         har::Field field{static_cast<std::size_t>(query.integer(2)), query.string(3),
                          tag(query.integer(4), har::FieldState::present), query.string(5)};
         validate_field(field);
@@ -257,6 +325,7 @@ Project::Project(const std::filesystem::path& file, Open mode, std::span<const s
                               "derived,original FROM "
                               "entry LIMIT 0");
         Statement revisions(db, "SELECT id,policy,evicted FROM revision LIMIT 0");
+        Statement times(db, timing_select);
         Statement fields(
             db, "SELECT rev,ordinal,side,position,name,state,value FROM saved_field LIMIT 0");
         if (auto key = latest(); upgraded && key)
@@ -289,6 +358,7 @@ std::optional<Revision> Project::save(const har::Snapshot& snapshot, std::stop_t
     Statement entry(db, "INSERT INTO entry(rev,ordinal,reason,method,route,status,duration,"
                         "media,body,content,derived,original) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
     Statement field(db, "INSERT INTO saved_field VALUES(?,?,?,?,?,?,?)");
+    Statement timing(db, "INSERT INTO saved_timing VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
     std::size_t previous = 0;
     for (const auto& row : snapshot.rows) {
         if (stop.stop_requested())
@@ -312,6 +382,7 @@ std::optional<Revision> Project::save(const har::Snapshot& snapshot, std::stop_t
         entry.write();
         save_fields(field, key.number, row.ordinal, 0, row.request_fields);
         save_fields(field, key.number, row.ordinal, 1, row.response_fields);
+        save_timing(timing, key.number, row);
     }
     previous = 0;
     for (auto skipped : snapshot.skipped) {
@@ -378,6 +449,7 @@ har::Snapshot Project::load(const Revision& revision) const {
         result.rows.push_back(std::move(row));
     }
     load_fields(db, revision.number, result);
+    load_timings(db, revision.number, result);
     return result;
 }
 } // namespace mapp

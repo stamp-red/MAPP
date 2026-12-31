@@ -30,7 +30,7 @@ target_link_libraries(mapp_compare PUBLIC mapp_model)
 target_include_directories(mapp_compare PUBLIC libs/compare/include)
 target_compile_features(mapp_compare PUBLIC cxx_std_20)
 
-add_library(mapp_import STATIC libs/import/src/har.cpp)
+add_library(mapp_import STATIC libs/import/src/har.cpp libs/import/src/timing.cpp)
 target_include_directories(mapp_import PUBLIC libs/import/include)
 target_link_libraries(mapp_import PUBLIC mapp_model)
 
@@ -73,6 +73,10 @@ target_link_libraries(mapp PRIVATE mapp_compare mapp_history)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(test_saved_timing tests/saved-timing.cpp)
+    target_link_libraries(test_saved_timing PRIVATE mapp_history)
+    add_test(NAME saved_timing COMMAND test_saved_timing)
+
     add_executable(test_body_source tests/body-source.cpp)
     target_link_libraries(test_body_source PRIVATE mapp_history)
     if(NOT MSVC)

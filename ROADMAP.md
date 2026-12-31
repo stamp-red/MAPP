@@ -324,7 +324,7 @@ Record the reference version, test data, platforms, expected result and observed
 - [ ] [MAP-104] **M2** · Keep the selected example ID separate from the source ordinal and record its originating field and import policy version.
 - [x] [MAP-105] **M2** · Preserve per-side field names, value occurrences, source positions and absence reasons for [permitted request and response data](docs/har-v1.md#selected-saved-fields).
 - [x] [MAP-106] **M2** · Record whether [approved content](docs/har-v1.md#body-representation) came from preserved bytes, exported text or a derived display transformation.
-- [ ] [MAP-107] **M2** · Store original timing precision, offset and phase availability alongside a normalized local timeline for saved entries.
+- [x] [MAP-107] **M2** · Store original timing precision, offset and phase availability alongside a [normalized local timeline](docs/har-v1.md#approved-timing) for saved entries.
 - [ ] [MAP-108] **M2** · Implement a versioned comparison for selected saved fields with explicit name matching, value ordering and missing-value rules.
 - [ ] [MAP-109] **M2** · Compare approved byte sequences by offset and expose changed spans, length differences and unavailable ranges without inferring original wire data.
 - [ ] [MAP-110] **M2** · Build a deterministic one-to-one pairing table for named cases with separate missing, duplicate and unexpected groups.

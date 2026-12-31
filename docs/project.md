@@ -1,6 +1,11 @@
 # Project storage
 
-Open one trusted local SQLite file per project with `mapp::Project`. The library initializes an empty database with application ID MAPP and schema version 4 inside a transaction. Opening a version 1 database adds the eviction count with a default of zero. Version 3 adds ordered per-side fields. Older revisions have empty field selections. Version 4 adds a derived-display flag and an optional blob of approved original bytes. Existing text remains exported text without original bytes. Unknown versions are refused. The random 128-bit project ID lives in the database, so moving a file preserves its identity. A copy is a copy of the same project. Use a new file to start an independent project.
+Open one trusted local SQLite file per project with `mapp::Project`. The library initializes an empty database with application ID MAPP and schema version 5 inside a transaction. Unknown versions are refused. The random 128-bit project ID lives in the database, so moving a file preserves its identity. A copy is a copy of the same project. Use a new file to start an independent project.
+
+- Version 2 adds the eviction count with a default of zero.
+- Version 3 adds ordered per-side fields. Older revisions have empty field selections.
+- Version 4 adds a derived-display flag and an optional blob of approved original bytes. Existing text remains exported text without original bytes.
+- Version 5 stores [approved timing](har-v1.md#approved-timing) by revision and source ordinal. Older revisions have no timing details. Loading verifies that the original timestamp and the UTC instant agree.
 
 Pass an approved, frozen `har::Snapshot` to `save`. Supply a policy identifier without private details. The writer stores the policy, approved fields and skipped ordinals with reason codes in one transaction. Each successful save returns a fresh project-qualified revision, including when a policy changes. Cancellation before commit returns no revision. Failures throw `ProjectError` without paths or source text. Both leave the last committed revision intact.
 
@@ -29,3 +34,5 @@ For example, an invalid second entry gives `ordinal 2 | entry.invalid`. Open a c
 `SavedView(project, revision).select()` returns a project-qualified revision and the original ordinals of its admitted rows. An excluded position leaves a gap. A predicate can hide rows without renumbering them.
 
 For oldest-first order, pass a `ViewTimes` map for this exact revision as the second argument. Equal times retain source order. Rows without a timestamp come last in source order. These optional, separately approved times stay in memory. The review-v1 importer still omits absolute times. Omit the map to restore source order and omit the predicate to reveal every saved row.
+
+Call `SavedView::timeline()` to order the view by saved start time with nanosecond precision. It applies the same tie and missing-time rules, and accepts an optional row filter. `select()` still returns source order.
