@@ -13,6 +13,7 @@ struct Effective {
 };
 QString sourceName(Source source);
 inline constexpr auto visibleRows = "tables.visible_rows";
+inline constexpr auto historyLayout = "tables.history_layout";
 
 class Preferences final : public QObject {
     Q_OBJECT

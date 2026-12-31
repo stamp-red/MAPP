@@ -7,8 +7,11 @@ The C++20 `mapp::SettingsRegistry` in [`mapp_model`](../libs/model/include/mapp/
 | `appearance.high_contrast` | Appearance | Boolean `false` | User | Boolean |
 | `appearance.theme` | Appearance | Text `system` | User | `system`, `light`, `dark` |
 | `shortcuts.keymap` | Shortcuts | Text `standard` | User | `standard`, `vim` |
+| `tables.history_layout` | Table layouts | Text, versioned canonical layout | User or project | Known column IDs, bounded widths, visibility/pin flags and distinct ordered sort keys |
 | `tables.visible_rows` | Table layouts | Integer `50` | User or project | 10 through 500, inclusive |
 | `project.default_history_rows` | Project defaults | Integer `1000` | Project | 1 through 100000, inclusive |
+
+The history layout value is a bounded ASCII v1 preference with stable column IDs, widths (24–1200 pixels), visibility, pins and ordered ascending/descending sort keys. It contains neither Qt state blobs nor any project identity, path or source material. The source number remains visible and at least one visible column stays unpinned. Pinned columns occupy the left group; order is retained within each group. Existing version 1 stores without the additive key retain the built-in layout.
 
 The keys are API identifiers, independent of visible names. A definition's default and rule are **metadata**; a submitted `SettingValue` is checked against them and the requested `SettingScope`. Unknown keys, illegal scopes, wrong types, out-of-range integers and invalid choices have distinct deterministic codes. Diagnostics include a known registry key when applicable, but never echo a submitted value or unknown key. The registry has no Qt, filesystem or database dependency. Effective-value resolution, editing, import, persistence, migration and the GUI are separate work.
 

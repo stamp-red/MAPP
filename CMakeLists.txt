@@ -20,7 +20,7 @@ else()
     add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
 
-add_library(mapp_model STATIC libs/model/src/result.cpp libs/model/src/outcome.cpp libs/model/src/settings.cpp)
+add_library(mapp_model STATIC libs/model/src/result.cpp libs/model/src/outcome.cpp libs/model/src/settings.cpp libs/model/src/history_layout.cpp)
 target_include_directories(mapp_model PUBLIC libs/model/include)
 target_compile_features(mapp_model PUBLIC cxx_std_20)
 

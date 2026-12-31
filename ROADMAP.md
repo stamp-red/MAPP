@@ -384,7 +384,7 @@ Record the reference version, test data, platforms, expected result and observed
 
 ### Workspace and review notes
 
-- [ ] [MAP-130] **M3** · Let users choose history columns and persistent multi-column sorting with deterministic tie handling and a reset to the default layout.
+- [x] [MAP-130] **M3** · Let users choose history columns and persistent multi-column sorting with deterministic tie handling and a reset to the default layout.
 - [ ] [MAP-131] **M3** · Restore project-specific tabs, pane proportions, selected occurrences and window placement with a keyboard-accessible reset.
 - [ ] [MAP-132] **M3** · Detect a second writer, offer a read-only session and describe how to recover from an abandoned project lock.
 - [ ] [MAP-133] **M3** · Use a shared command registry for menus, shortcuts and the command palette with contextual availability and conflict resolution.
