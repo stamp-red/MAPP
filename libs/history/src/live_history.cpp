@@ -89,6 +89,14 @@ void LiveHistory::response_delivered(std::uint64_t id, LiveResponse response) {
     row = project_.update_live(proposed);
 }
 
+void LiveHistory::mark_response_capture_excluded(std::uint64_t id) {
+    std::lock_guard guard{mutex_};
+    auto& row = find_open(id);
+    auto proposed = row;
+    proposed.response_capture_excluded = true;
+    row = project_.update_live(proposed);
+}
+
 void LiveHistory::finish(std::uint64_t id, LiveOutcome outcome,
                          std::optional<double> duration_ms) {
     std::lock_guard guard{mutex_};

@@ -23,6 +23,7 @@ class LiveHistory final : public LiveCapture {
     void request_transmitted(std::uint64_t id, LiveRequest request) override;
     void response_received(std::uint64_t id, LiveResponse response) override;
     void response_delivered(std::uint64_t id, LiveResponse response) override;
+    void mark_response_capture_excluded(std::uint64_t id) override;
     void finish(std::uint64_t id, LiveOutcome outcome,
                 std::optional<double> duration_ms) override;
 

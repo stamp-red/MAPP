@@ -78,6 +78,9 @@ struct LiveExchange {
     std::optional<LiveRequest> transmitted_request;
     std::optional<LiveResponse> received_response;
     std::optional<LiveResponse> delivered_response;
+    // Response-phase capture exclusion preserves paired status/timing while
+    // withholding both origin and delivered response headers from the journal.
+    bool response_capture_excluded = false;
     LiveOutcome outcome = LiveOutcome::in_flight;
     std::optional<double> duration_ms; // Unknown is distinct from zero.
     bool operator==(const LiveExchange&) const = default;
@@ -109,6 +112,7 @@ class LiveCapture {
     virtual void request_transmitted(std::uint64_t id, LiveRequest request) = 0;
     virtual void response_received(std::uint64_t id, LiveResponse response) = 0;
     virtual void response_delivered(std::uint64_t id, LiveResponse response) = 0;
+    virtual void mark_response_capture_excluded(std::uint64_t id) = 0;
     virtual void finish(std::uint64_t id, LiveOutcome outcome,
                         std::optional<double> duration_ms) = 0;
 };
