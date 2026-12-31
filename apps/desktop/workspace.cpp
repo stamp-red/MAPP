@@ -18,8 +18,10 @@
 #include <QPointer>
 #include <QPromise>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSplitter>
 #include <QStatusBar>
+#include <QStringDecoder>
 #include <QStyleHints>
 #include <QTableView>
 #include <QThreadPool>
@@ -240,6 +242,15 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     button(actions, add(compareMenu, "Assign B", "Alt+B", [this] { assign(false); }), "Set B");
     button(actions, add(compareMenu, "Compare texts", "Ctrl+Return", [this] { compare(); }),
            "Compare   Ctrl+Enter");
+    auto* navigation = new QHBoxLayout;
+    panel->addLayout(navigation);
+    button(navigation, add(compareMenu, "Swap A and B", "Ctrl+Shift+X", [this] { swapSides(); }),
+           "Swap A / B");
+    button(navigation, add(compareMenu, "Jump to source A", "Ctrl+1", [this] { jump(true); }),
+           "Source A");
+    button(navigation, add(compareMenu, "Jump to source B", "Ctrl+2", [this] { jump(false); }),
+           "Source B");
+    navigation->addStretch();
     add(compareMenu, "Switch pairing", "Ctrl+J", [this] {
         if (diff->table->isVisible() && !diff->flip())
             statusBar()->showMessage("Ctrl+J switches between available pairings in Ordered lines.",
@@ -378,19 +389,22 @@ void Workspace::showSource(Snapshot data, mapp::Revision revision, QString name)
     history->setFocus();
     refresh();
 }
-void Workspace::refresh() {
-    auto describe = [&](const std::optional<Identity>& id) -> QString {
-        if (!id)
-            return "Unassigned";
-        auto* r = rows.lookup(*id);
-        if (!r)
-            return "Missing occurrence";
-        return QString("#%1  %2  ·  %3%4")
-            .arg(id->ordinal)
-            .arg(QString::fromStdString(r->route), availability(*r),
-                 rows.position(*id) < 0 ? "  (hidden)" : "");
-    };
+QString Workspace::describe(const std::optional<Identity>& id) const {
+    if (!id)
+        return "Unassigned";
+    auto* r = rows.lookup(*id);
+    if (!r)
+        return "Missing occurrence";
+    return QString("#%1  %2  ·  %3%4")
+        .arg(id->ordinal)
+        .arg(QString::fromStdString(r->route), availability(*r),
+             rows.position(*id) < 0 ? "  (hidden)" : "");
+}
+void Workspace::refreshPins() {
     slotInfo->setText("A   " + describe(slotA) + "      /      B   " + describe(slotB));
+}
+void Workspace::refresh() {
+    refreshPins();
     auto* r = chosen ? rows.lookup(*chosen) : nullptr;
     details->setText(r ? describe(chosen) : "No occurrence selected");
     preview->setPlainText(r && r->body == mapp::har::BodyState::present
@@ -431,7 +445,93 @@ void Workspace::compare() {
         return;
     }
     diff->compare(*a, *b);
+    if (diff->table->model()->rowCount()) {
+        diff->table->setCurrentIndex(diff->table->model()->index(0, 1));
+        diff->table->setFocus();
+    }
 }
+void Workspace::swapSides() {
+    if (!slotA || !slotB) {
+        statusBar()->showMessage("Set both A and B before swapping.", 3000);
+        return;
+    }
+    std::swap(slotA, slotB);
+    refreshPins();
+    if (!diff->swapSides())
+        compare();
+}
+
+void Workspace::jump(bool a) {
+    const auto& id = a ? slotA : slotB;
+    const auto* record = id ? rows.lookup(*id) : nullptr;
+    const auto* line = diff->currentLine(a);
+    if (!line || !record || record->body != mapp::har::BodyState::present) {
+        statusBar()->showMessage("Select an Ordered lines row with text on that side.", 3000);
+        return;
+    }
+
+    // Open the pinned source directly. Do not replace the user's History
+    // selection or clear a filter just to reach an occurrence outside it.
+    auto* dialog = new QDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle("Source occurrence");
+    dialog->resize(680, 430);
+    auto* layout = new QVBoxLayout(dialog);
+    const auto anchor = QString("Line %1  ·  UTF-8 bytes [%2, %3)  ·  r%4")
+                            .arg(line->id.ordinal)
+                            .arg(line->begin)
+                            .arg(line->end)
+                            .arg(id->revision.number);
+    const auto heading = QString(a ? "A" : "B") + "  ·  " + describe(id) + "\n" + anchor + "  ·  " +
+                         QString::fromStdString(id->revision.project);
+    layout->addWidget(label(heading, "sourceLocation"));
+    auto* text = new QPlainTextEdit;
+    text->setObjectName("sourceText");
+    text->setAccessibleName(heading);
+    text->setReadOnly(true);
+    text->setLineWrapMode(QPlainTextEdit::NoWrap);
+    text->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    text->setTabChangesFocus(true);
+    layout->addWidget(text);
+
+    // Split on validated byte boundaries, then measure the actual document
+    // positions. UTF-16 cursor offsets and normalized CRLF are not byte offsets.
+    const auto& bytes = record->text;
+    QTextCursor cursor(text->document());
+    QStringDecoder decode(QStringDecoder::Utf8, QStringConverter::Flag::ConvertInitialBom);
+    auto append = [&](size_t from, size_t to) {
+        cursor.insertText(decode(QByteArrayView(bytes.data() + from, qsizetype(to - from))));
+    };
+    append(0, line->begin);
+    const int start = cursor.position();
+    append(line->begin, line->end);
+    const int end = cursor.position();
+    append(line->end, bytes.size());
+    cursor.setPosition(start);
+    cursor.setPosition(end, QTextCursor::KeepAnchor);
+    text->setTextCursor(cursor);
+    auto* back = new QPushButton("Back to comparison");
+    layout->addWidget(back);
+    connect(back, &QPushButton::clicked, dialog, &QDialog::accept);
+    auto* table = diff->table;
+    connect(table->model(), &QAbstractItemModel::modelAboutToBeReset, dialog, &QDialog::reject);
+    const QPersistentModelIndex selected(table->currentIndex());
+    const int y = table->verticalScrollBar()->value();
+    const int x = table->horizontalScrollBar()->value();
+    connect(dialog, &QDialog::finished, this, [table, selected, y, x] {
+        if (!selected.isValid())
+            return;
+        table->window()->activateWindow();
+        table->setFocus();
+        table->verticalScrollBar()->setValue(y);
+        table->horizontalScrollBar()->setValue(x);
+    });
+    dialog->open();
+    dialog->activateWindow();
+    text->setFocus();
+    text->centerCursor();
+}
+
 void Workspace::saveView() {
     if (!chosen || rows.position(*chosen) < 0) {
         statusBar()->showMessage("Select a visible row to save a view.");

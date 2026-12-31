@@ -21,6 +21,16 @@ Use a display or prefix the test command with `xvfb-run -a env` on Linux. Withou
 
 For an independent check, run `build/core-debug/mapp compare fixtures/lines-v1/before.txt fixtures/lines-v1/after.txt --explain`. Expect Different, exit 1, two retained lines and the required and optional pairs above.
 
+## Follow a line to its source
+
+Alt+A and Alt+B pin the selected History occurrence in each slot until you replace it or change source. Ctrl+Enter compares the pins and moves to the first result row when available. In Ordered lines, choose a row with the arrow keys.
+
+- **Source A** (Ctrl+1) or **Source B** (Ctrl+2) opens the corresponding assigned text read-only. The heading identifies the record, revision, one-based line and zero-based UTF-8 byte range. The end offset excludes the line ending. The preview displays text and can normalize line breaks. The offsets refer to the assigned bytes.
+- **Back to comparison** or Escape returns to the same row and column. The History filter, order, selection and scroll position stay in place, even if the filter hides the pinned record. A gap or missing input has no source on that side.
+- **Swap A / B** (Ctrl+Shift+X) exchanges the pins. The selected occurrence moves to the opposite side. The alignment and row order stay fixed, with additions and omissions reversed. Swap again to restore the original sides. Other profiles compare the exchanged texts using the active rule.
+
+Try the delivery pair. Use Ctrl+J to show the alternative match and select the second standard. Ctrl+1 points to line 2 at bytes `[9, 17)`. After returning, swap twice. Switch back to the first alignment and select the first standard. Ctrl+1 now points to line 1 at `[0, 8)`. Both match B line 1. The revision stays the same.
+
 ## Comparison profiles
 
 Compare two available texts with Ctrl+Enter, then use the tabs above the result. Arrow keys move between tabs when the tab bar has focus. Each view starts from the same two assigned texts. The explanation below the result names the active rule. Changing a slot, source or project clears all four views. The CLI still uses Lines v1.

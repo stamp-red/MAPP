@@ -6,6 +6,8 @@ class DesktopTest : public QObject {
     Q_OBJECT
   private slots:
     void keyboard();
+    void navigation();
+    void scrolledNavigation();
     void profiles();
     void recompute();
     void jsonDifferences();
@@ -21,6 +23,7 @@ QTEST_MAIN(DesktopTest)
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
+#include <QScrollBar>
 #include <QStatusBar>
 #include <QTabBar>
 #include <QTableView>
@@ -138,6 +141,251 @@ void DesktopTest::keyboard() {
     QVERIFY(label(w, "slots").contains("Unassigned"));
     QCOMPARE(result->rowCount(), 0);
 }
+void DesktopTest::navigation() {
+    Workspace w;
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    auto* history = w.findChild<QTableView*>("history");
+    auto* table = w.findChild<QTableView*>("comparison");
+    auto* filter = w.findChild<QLineEdit*>("filter");
+    auto* pairing = w.findChild<QComboBox*>("pairing");
+    auto* tabs = w.findChild<QTabBar*>("profiles");
+    QVERIFY(history && table && filter && pairing && tabs);
+    auto compare = [&] {
+        key(Qt::Key_A, Qt::AltModifier);
+        key(Qt::Key_Down);
+        key(Qt::Key_B, Qt::AltModifier);
+        key(Qt::Key_Return, Qt::ControlModifier);
+    };
+    auto swap = [&] { key(Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier); };
+    auto jump = [&](bool a) { key(a ? Qt::Key_1 : Qt::Key_2, Qt::ControlModifier); };
+    auto checkSource = [&](bool a, int record, int line, int start, int end, QString expected,
+                           QString shot = {}) {
+        auto selected = table->currentIndex();
+        const auto scroll = table->verticalScrollBar()->value();
+        jump(a);
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        auto* dialog = QApplication::activeModalWidget();
+        auto* source = dialog->findChild<QPlainTextEdit*>("sourceText");
+        QVERIFY(source && source->isReadOnly());
+        const auto description = label(*dialog, "sourceLocation");
+        QVERIFY(description.contains(QString("%1  ·  #%2").arg(a ? "A" : "B").arg(record)));
+        QVERIFY(description.contains(QString("Line %1").arg(line)));
+        QVERIFY(description.contains(QString("[%1, %2)").arg(start).arg(end)));
+        QCOMPARE(source->textCursor().selectedText(), expected);
+        QCOMPARE(source->textCursor().blockNumber(), line - 1);
+        if (!shot.isEmpty())
+            capture(*dialog, shot);
+        key(Qt::Key_End, Qt::ControlModifier);
+        key(Qt::Key_Escape);
+        QTRY_VERIFY(table->hasFocus());
+        QCOMPARE(table->currentIndex(), selected);
+        QCOMPARE(table->verticalScrollBar()->value(), scroll);
+    };
+    key(Qt::Key_D, Qt::ControlModifier);
+    key(Qt::Key_A, Qt::AltModifier);
+    key(Qt::Key_Down);
+    key(Qt::Key_B, Qt::AltModifier);
+    swap();
+    QVERIFY(label(w, "slots").startsWith("A   #2"));
+    swap();
+    QCOMPARE(table->model()->rowCount(), 0);
+    QVERIFY(!tabs->isEnabled());
+    key(Qt::Key_Return, Qt::ControlModifier);
+    const auto pins = label(w, "slots");
+    const auto revision = label(w, "title");
+    key(Qt::Key_R, Qt::ControlModifier);
+    key(Qt::Key_F, Qt::ControlModifier);
+    type("after");
+    key(Qt::Key_Return);
+    const auto filtered = label(w, "slots");
+    QVERIFY(filtered.contains("hidden"));
+    for (int choice : {1, 0}) {
+        key(Qt::Key_J, Qt::ControlModifier);
+        QCOMPARE(pairing->currentIndex(), choice);
+        table->setFocus();
+        key(Qt::Key_Home, Qt::ControlModifier);
+        if (choice)
+            key(Qt::Key_Down);
+        key(Qt::Key_Right);
+        QCOMPARE(table->currentIndex(), table->model()->index(choice, 1));
+        checkSource(true, 1, choice + 1, choice * 9, choice * 9 + 8, "standard",
+                    choice ? "second-source" : "first-source");
+        checkSource(false, 2, 1, 0, 8, "standard");
+        QCOMPARE(history->currentIndex().data().toString(), "2");
+        QCOMPARE(filter->text(), "after");
+        QCOMPARE(label(w, "title"), revision);
+        QCOMPARE(label(w, "slots"), filtered);
+        swap();
+        QVERIFY(label(w, "slots").startsWith("A   #2"));
+        QVERIFY(label(w, "summary").contains("1 addition"));
+        QCOMPARE(table->currentIndex(), table->model()->index(choice, 4));
+        QCOMPARE(table->model()->index(choice, 3).data().toInt(), choice + 1);
+        QCOMPARE(table->model()->index(1 - choice, 2).data().toString(), "+ Added");
+        checkSource(false, 1, choice + 1, choice * 9, choice * 9 + 8, "standard");
+        if (choice)
+            capture(w, "swapped");
+        swap();
+        QCOMPARE(table->currentIndex(), table->model()->index(choice, 1));
+        QCOMPARE(pairing->currentIndex(), choice);
+        QCOMPARE(table->model()->index(choice, 2).data().toString(), "○ Optional");
+        QCOMPARE(table->model()->index(2, 2).data().toString(), "● Required");
+        QCOMPARE(label(w, "slots"), filtered);
+        QCOMPARE(filter->text(), "after");
+        QCOMPARE(label(w, "title"), revision);
+        if (choice)
+            capture(w, "returned");
+        table->selectRow(1 - choice);
+        jump(false);
+        QVERIFY(!QApplication::activeModalWidget());
+    }
+    filter->clear();
+    QCOMPARE(label(w, "slots"), pins);
+    tabs->setCurrentIndex(2);
+    swap();
+    QCOMPARE(tabs->currentIndex(), 2);
+    QVERIFY(w.findChild<QPlainTextEdit*>("profileB")->toPlainText().contains("standard × 2"));
+    jump(true);
+    QVERIFY(!QApplication::activeModalWidget());
+    swap();
+    QCOMPARE(label(w, "slots"), pins);
+    // With crossing candidates, simply applying the original tie rule to the
+    // reversed pair would silently choose the other value.
+    w.showSource(texts("a\nb", "b\na"), {"crossing", 2}, "Crossing");
+    compare();
+    const auto link = table->model()->index(1, 1);
+    table->setCurrentIndex(link);
+    QCOMPARE(link.data().toString(), "a");
+    swap();
+    QCOMPARE(table->currentIndex().column(), 4);
+    QCOMPARE(table->currentIndex().data().toString(), "a");
+    QCOMPARE(table->model()->index(1, 0).data().toInt(), 2);
+    QCOMPARE(table->model()->index(1, 3).data().toInt(), 1);
+    swap();
+    QCOMPARE(table->currentIndex(), link);
+    w.showSource(texts("x", std::nullopt), {"missing", 1}, "Unavailable");
+    compare();
+    swap();
+    QVERIFY(label(w, "certainty").contains("A Missing"));
+    jump(true);
+    QVERIFY(!QApplication::activeModalWidget());
+}
+
+void DesktopTest::scrolledNavigation() {
+    Workspace w;
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    auto* history = w.findChild<QTableView*>("history");
+    auto* table = w.findChild<QTableView*>("comparison");
+    auto* filter = w.findChild<QLineEdit*>("filter");
+    auto* pairing = w.findChild<QComboBox*>("pairing");
+    auto* preview = w.findChild<QPlainTextEdit*>("sourcePreview");
+    QVERIFY(history && table && filter && pairing && preview);
+
+    auto data = synthetic(600);
+    std::string prefix, suffix;
+    for (int n = 0; n < 75; ++n) {
+        prefix += "\U0001F680 " + std::to_string(n) + "\r\n";
+        suffix += "tail " + std::to_string(n) + "\n";
+    }
+    data.rows[300].route = "hidden";
+    data.rows[300].text = prefix + "standard\nstandard\nexpress\n" + suffix;
+    data.rows[301].text = prefix + "standard\nexpress\n" + suffix;
+    w.showSource(std::move(data), {"navigation", 7}, "Repeated lines");
+    key(Qt::Key_PageDown, Qt::ControlModifier);
+    history->setCurrentIndex(history->model()->index(300, 0));
+    key(Qt::Key_A, Qt::AltModifier);
+    key(Qt::Key_Down);
+    key(Qt::Key_B, Qt::AltModifier);
+    key(Qt::Key_R, Qt::ControlModifier);
+    filter->setText("same");
+    key(Qt::Key_Return, Qt::ControlModifier);
+    QVERIFY(table->hasFocus());
+    QCOMPARE(history->currentIndex().data().toInt(), 302);
+    QVERIFY(label(w, "slots").contains("#301  hidden"));
+    const auto pins = label(w, "slots");
+    const auto details = label(w, "details");
+    const auto revision = label(w, "title");
+    QVERIFY(revision.contains("r7"));
+    const auto page = history->model()->rowCount();
+    QVERIFY(page > Rows::page);
+    history->verticalScrollBar()->setValue(290);
+    preview->verticalScrollBar()->setValue(25);
+    const auto historyY = history->verticalScrollBar()->value();
+    const auto previewY = preview->verticalScrollBar()->value();
+    QVERIFY(historyY > 0 && previewY > 0);
+    for (int choice : {1, 0}) {
+        key(Qt::Key_J, Qt::ControlModifier);
+        const auto cell = table->model()->index(75 + choice, 1);
+        table->setCurrentIndex(cell);
+        table->scrollTo(cell, QAbstractItemView::PositionAtCenter);
+        const auto y = table->verticalScrollBar()->value();
+        QVERIFY(y > 0);
+        const auto anchor = prefix.size() + 9 * choice;
+        auto trace = [&](const char* phase) {
+            qInfo() << "Navigation" << phase << "navigation r7 A#301 line"
+                    << cell.siblingAtColumn(0).data().toInt() << "bytes" << anchor << anchor + 8
+                    << "B#302 line" << cell.siblingAtColumn(3).data().toInt() << "filter"
+                    << filter->text() << "scroll" << history->verticalScrollBar()->value()
+                    << preview->verticalScrollBar()->value() << table->verticalScrollBar()->value();
+        };
+        trace("before");
+        auto restored = [&] {
+            QCOMPARE(table->verticalScrollBar()->value(), y);
+            QCOMPARE(history->verticalScrollBar()->value(), historyY);
+            QCOMPARE(preview->verticalScrollBar()->value(), previewY);
+            QCOMPARE(history->model()->rowCount(), page);
+            QCOMPARE(history->currentIndex().data().toInt(), 302);
+            QCOMPARE(filter->text(), "same");
+            QCOMPARE(label(w, "title"), revision);
+            QCOMPARE(label(w, "details"), details);
+            QCOMPARE(label(w, "slots"), pins);
+            QCOMPARE(table->currentIndex(), cell);
+            QCOMPARE(pairing->currentIndex(), choice);
+        };
+        key(Qt::Key_1, Qt::ControlModifier);
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        auto* dialog = QApplication::activeModalWidget();
+        auto* source = dialog->findChild<QPlainTextEdit*>("sourceText");
+        QVERIFY(source);
+        const auto where = label(*dialog, "sourceLocation");
+        QVERIFY(where.contains("A  ·  #301"));
+        QVERIFY(where.contains(QString("Line %1  ·  UTF-8 bytes [%2, %3)  ·  r7  ·  navigation")
+                                   .arg(76 + choice)
+                                   .arg(anchor)
+                                   .arg(anchor + 8)));
+        QCOMPARE(source->textCursor().blockNumber(), 75 + choice);
+        QCOMPARE(source->textCursor().selectedText(), "standard");
+        if (choice)
+            capture(*dialog, "scrolled-source");
+        key(Qt::Key_Home, Qt::ControlModifier);
+        key(Qt::Key_Escape);
+        QTRY_VERIFY(table->hasFocus());
+        restored();
+        trace("back");
+        key(Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
+        QCOMPARE(table->currentIndex().column(), 4);
+        QCOMPARE(table->currentIndex().data().toString(), "standard");
+        key(Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
+        restored();
+        trace("twice");
+        if (choice)
+            capture(w, "scrolled-return");
+    }
+    // A new snapshot must close any open source and must not restore its cell.
+    key(Qt::Key_1, Qt::ControlModifier);
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    w.showSource(texts("new", "replacement"), {"navigation", 8}, "Replacement");
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    QVERIFY(label(w, "title").contains("r8"));
+    QVERIFY(label(w, "slots").contains("Unassigned"));
+    QVERIFY(!table->currentIndex().isValid());
+    QCOMPARE(table->model()->rowCount(), 0);
+    QCOMPARE(preview->toPlainText(), "new");
+}
+
 void DesktopTest::profiles() {
     applyTheme();
     Workspace w;

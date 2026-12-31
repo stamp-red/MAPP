@@ -62,6 +62,10 @@ class Workspace final : public QMainWindow {
     QList<QAction*> commands;
     void paletteDialog();
     void refresh();
+    QString describe(const std::optional<Identity>& id) const;
+    void refreshPins();
+    void swapSides();
+    void jump(bool a);
     void reorder();
     void assign(bool a);
     void saveView();
