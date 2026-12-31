@@ -37,7 +37,8 @@ target_link_libraries(mapp_import PUBLIC mapp_model)
 
 add_library(mapp_history STATIC
     libs/history/src/history.cpp libs/history/src/saved_view.cpp libs/history/src/accounting.cpp
-    libs/history/src/saved_comparison.cpp libs/history/src/live_history.cpp)
+    libs/history/src/saved_comparison.cpp libs/history/src/live_history.cpp
+    libs/history/src/case_pairing.cpp)
 target_include_directories(mapp_history PUBLIC libs/history/include)
 target_link_libraries(mapp_history PUBLIC mapp_import mapp_project)
 
@@ -181,6 +182,12 @@ if(BUILD_TESTING)
     add_test(NAME saved_case_ids COMMAND test_saved_case_ids
         "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/delivery-v1")
     set_tests_properties(saved_case_ids PROPERTIES FIXTURES_REQUIRED delivery_inputs)
+
+    add_executable(test_case_pairing tests/case-pairing.cpp)
+    target_link_libraries(test_case_pairing PRIVATE mapp_history)
+    add_test(NAME case_pairing COMMAND test_case_pairing
+        "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/delivery-v1")
+    set_tests_properties(case_pairing PROPERTIES FIXTURES_REQUIRED delivery_inputs)
 
     add_executable(proxy_e2e_host tests/proxy-e2e-host.cpp)
     target_link_libraries(proxy_e2e_host PRIVATE mapp_proxy)

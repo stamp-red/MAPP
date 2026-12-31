@@ -61,6 +61,7 @@ using DetailReview = std::map<std::size_t, DetailApproval>;
 // Correspondence evidence only. Revision and ordinal still identify the occurrence.
 struct CaseId {
     std::string value, field, policy;
+    [[nodiscard]] static bool valid_value(std::string_view value) noexcept;
     [[nodiscard]] bool valid() const noexcept;
     bool operator==(const CaseId&) const = default;
 };
