@@ -5,6 +5,7 @@
 #include <iostream>
 #include <iterator>
 #include <sstream>
+#include <stop_token>
 #include <string_view>
 
 namespace {
@@ -118,10 +119,41 @@ bool syntax() {
            std::get<ArchiveError>(parse(R"({"log":{"version":"1.1","entries":[]}})")) ==
                ArchiveError::unsupported_version;
 }
+
+bool cancellation() {
+    const std::string row =
+        R"({"time":1,"request":{"method":"GET"},"response":{"status":200,"content":{"text":"synthetic"}}})";
+    std::string archive = R"({"log":{"version":"1.2","entries":[)";
+    for (int index = 0; index < 128; ++index) {
+        if (index != 0)
+            archive += ',';
+        archive += row;
+    }
+    archive += "]}}";
+    std::stop_source stopped;
+    stopped.request_stop();
+    std::istringstream untouched(archive);
+    const auto early = import_archive(untouched, {}, {}, {}, stopped.get_token());
+    if (std::get<ArchiveError>(early) != ArchiveError::cancelled || untouched.tellg() != 0)
+        return false;
+
+    std::stop_source during;
+    std::istringstream source(archive);
+    const auto result = import_archive(
+        source,
+        [&during](std::size_t ordinal) -> std::optional<Approval> {
+            if (ordinal == 1)
+                during.request_stop();
+            return Approval{"GET", "delivery", Permission::omit};
+        },
+        {}, {}, during.get_token());
+    return std::get<ArchiveError>(result) == ArchiveError::cancelled;
+}
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 2 || !accounting(argv[1]) || !boundaries() || !media_states() || !syntax()) {
+    if (argc != 2 || !accounting(argv[1]) || !boundaries() || !media_states() || !syntax() ||
+        !cancellation()) {
         std::cerr << "Unexpected archive, projection, rejection or limit result\n";
         return 1;
     }

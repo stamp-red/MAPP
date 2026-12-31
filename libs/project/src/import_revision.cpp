@@ -26,6 +26,8 @@ std::string_view reason_code(har::ArchiveError error) noexcept {
         return "archive.limit";
     case har::ArchiveError::read_failure:
         return "archive.read_failure";
+    case har::ArchiveError::cancelled:
+        return "archive.cancelled";
     }
     return "archive.unknown";
 }

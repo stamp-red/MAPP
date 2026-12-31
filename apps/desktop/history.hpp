@@ -1,6 +1,7 @@
 #pragma once
 #include "mapp/saved_view.hpp"
 #include <QAbstractTableModel>
+#include <stop_token>
 
 namespace desktop {
 using Snapshot = mapp::har::Snapshot;
@@ -46,6 +47,6 @@ class Rows final : public QAbstractTableModel {
     bool inserting = false;
 };
 Snapshot texts(const std::optional<std::string>& a, const std::optional<std::string>& b);
-std::optional<Snapshot> loadLarge(const QString& filename);
+std::optional<Snapshot> loadLarge(const QString& filename, std::stop_token stop = {});
 QString availability(const Record&);
 } // namespace desktop

@@ -31,14 +31,22 @@ QString Workspace::context() const {
 }
 
 void Workspace::chooseProject(bool create) {
+    const bool stoppedImport = largeInFlight;
+    cancelLarge();
     const auto ticket = generation;
     // Do not add project paths to a persistent recent-files list.
     const auto path = QInputDialog::getText(this, create ? "Create project" : "Open project",
                                             create ? "New local file path (existing files are kept)"
                                                    : "Existing local MAPP file path");
     activateWindow();
-    if (ticket != generation || path.isEmpty())
+    if (ticket != generation)
         return;
+    if (path.isEmpty()) {
+        statusBar()->showMessage(stoppedImport
+                                     ? "Project selection cancelled; pending Large import stopped."
+                                     : "Project selection cancelled.");
+        return;
+    }
     if (create)
         createProject(path);
     else
@@ -46,6 +54,7 @@ void Workspace::chooseProject(bool create) {
 }
 
 bool Workspace::createProject(const QString& path) {
+    cancelLarge();
     if (path.isEmpty())
         return false;
     // Initialize privately next to the destination. rename refuses an existing target.
@@ -68,6 +77,7 @@ bool Workspace::createProject(const QString& path) {
 }
 
 bool Workspace::openProject(const QString& path) {
+    cancelLarge();
     if (!QFileInfo(path).isFile()) {
         statusBar()->showMessage("Project file missing. Check the path or use Create project.");
         return false;
@@ -135,7 +145,8 @@ void Workspace::recoverProject() {
         statusBar()->showMessage("Open a project to recover its last commit.");
         return;
     }
-    const auto ticket = ++generation;
+    cancelLarge();
+    const auto ticket = generation;
     const auto revision = rows.revision();
     QTimer::singleShot(0, this, [this, ticket, revision] {
         if (!project || generation != ticket || rows.revision() != revision)
@@ -150,6 +161,7 @@ void Workspace::recoverProject() {
 }
 
 void Workspace::closeProject() {
+    cancelLarge();
     if (!project) {
         statusBar()->showMessage("No project is open in this window.");
         return;
@@ -161,7 +173,7 @@ void Workspace::closeProject() {
 }
 
 void Workspace::closeEvent(QCloseEvent* event) {
-    ++generation;
+    cancelLarge();
     if (project)
         closeProject();
     QMainWindow::closeEvent(event);

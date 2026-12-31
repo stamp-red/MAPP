@@ -5,6 +5,7 @@
 
 #include <istream>
 #include <set>
+#include <stop_token>
 #include <string_view>
 
 namespace mapp::har::detail {
@@ -14,6 +15,7 @@ class Json {
     std::size_t limit;
     std::size_t consumed = 0;
     unsigned depth = 0;
+    std::stop_token stop;
 
     static constexpr int eof = std::char_traits<char>::eof();
     [[noreturn]] static void invalid() {
@@ -21,6 +23,9 @@ class Json {
     }
 
     int peek() {
+        if ((consumed & 4095u) == 0 && stop.stop_requested()) {
+            throw ArchiveError::cancelled;
+        }
         const auto c = in.peek();
         if (in.bad() || (in.fail() && !in.eof())) {
             throw ArchiveError::read_failure;
@@ -117,7 +122,8 @@ class Json {
     }
 
   public:
-    Json(std::istream& stream, std::size_t bytes) : in(stream), limit(bytes) {}
+    Json(std::istream& stream, std::size_t bytes, std::stop_token cancellation = {})
+        : in(stream), limit(bytes), stop(cancellation) {}
     std::size_t position() const {
         return consumed;
     }
