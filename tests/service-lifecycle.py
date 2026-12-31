@@ -16,14 +16,18 @@ import time
 
 
 def assert_exit(binary, environment, expected):
-    run = subprocess.run([binary], env=environment, capture_output=True, text=True,
+    run = subprocess.run([binary, "--lifecycle-only"], env=environment,
+                         capture_output=True, text=True,
                          timeout=5, check=False)
     assert run.returncode == 1, (run.returncode, run.stdout, run.stderr)
     assert expected in run.stderr, run.stderr
 
 
 def start(binary, environment, probe=False):
-    arguments = [binary, "--lifecycle-probe"] if probe else [binary]
+    # The installed normal mode now opens an authenticated Unix admin socket.
+    # Keep this nonroot process/schema test isolated from system account setup;
+    # installed normal-mode acceptance runs in a clean Debian VM.
+    arguments = [binary, "--lifecycle-probe"] if probe else [binary, "--lifecycle-only"]
     process = subprocess.Popen(arguments, env=environment, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, text=True, bufsize=1)
     selector = selectors.DefaultSelector()

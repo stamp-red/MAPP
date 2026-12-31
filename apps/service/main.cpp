@@ -1,3 +1,4 @@
+#include "admin.hpp"
 #include "mapp/proxy/listener.hpp"
 
 #include <cerrno>
@@ -7,7 +8,11 @@
 #include <cstring>
 #include <fcntl.h>
 #include <iostream>
+#include <memory>
 #include <pthread.h>
+#include <grp.h>
+#include <pwd.h>
+#include <string>
 #include <string_view>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -60,7 +65,34 @@ class File {
     int descriptor_;
 };
 
-File directory_from_environment(const char* variable, mode_t expected_mode,
+class RuntimeGroupReset {
+  public:
+    RuntimeGroupReset(int directory, gid_t original) : directory_(directory), original_(original) {}
+    ~RuntimeGroupReset() {
+        (void)restore();
+    }
+    void arm() noexcept {
+        changed_ = true;
+    }
+    [[nodiscard]] bool restore() noexcept {
+        if (!changed_)
+            return true;
+        if (::fchown(directory_, static_cast<uid_t>(-1), original_) != 0)
+            return false;
+        struct stat restored{};
+        if (::fstat(directory_, &restored) != 0 || restored.st_gid != original_)
+            return false;
+        changed_ = false;
+        return true;
+    }
+
+  private:
+    int directory_;
+    gid_t original_;
+    bool changed_ = false;
+};
+
+File directory_from_environment(const char* variable, mode_t expected_mode, gid_t expected_group,
                                 const char* error_code) {
     const char* path = ::getenv(variable);
     if (!path || path[0] != '/' || std::strchr(path, ':'))
@@ -71,7 +103,7 @@ File directory_from_environment(const char* variable, mode_t expected_mode,
     struct stat info{};
     if (::fstat(directory.get(), &info) != 0)
         fail(error_code);
-    if (!S_ISDIR(info.st_mode) || info.st_uid != ::geteuid() || info.st_gid != ::getegid() ||
+    if (!S_ISDIR(info.st_mode) || info.st_uid != ::geteuid() || info.st_gid != expected_group ||
         (info.st_mode & 07777) != expected_mode)
         throw Failure{error_code, 0};
     return directory;
@@ -138,11 +170,11 @@ int main(int argc, char** argv) {
                   << " schema=" << MAPP_SERVICE_WRITE_SCHEMA << '\n';
         return 0;
     }
-    // A separately invoked, loopback-only lifecycle probe can exercise the
-    // real listener's drain and port release before MAP-206 supplies the
-    // authenticated admin Start contract. It never enables forwarding.
+    // Explicit test modes preserve the nonroot lifecycle fixtures. The
+    // installed systemd unit passes no flag and always starts local admin.
     const bool lifecycle_probe = argc == 2 && std::string_view(argv[1]) == "--lifecycle-probe";
-    if (argc != 1 && !lifecycle_probe) {
+    const bool lifecycle_only = argc == 2 && std::string_view(argv[1]) == "--lifecycle-only";
+    if (argc != 1 && !lifecycle_probe && !lifecycle_only) {
         std::cerr << "MAPP_SERVICE_ERROR E_ARGUMENT\n";
         return 2;
     }
@@ -159,9 +191,39 @@ int main(int argc, char** argv) {
         if (::pthread_sigmask(SIG_BLOCK, &signals, nullptr) != 0)
             throw Failure{"E_SIGNAL", 0};
 
-        auto state = directory_from_environment("STATE_DIRECTORY", 0700, "E_STATE_DIR");
-        auto runtime = directory_from_environment("RUNTIME_DIRECTORY", 0750, "E_RUNTIME_DIR");
-        (void)runtime;
+        const bool installed_mode = !lifecycle_probe && !lifecycle_only;
+        gid_t admin_group_id = 0;
+        if (installed_mode) {
+            const auto* runtime_name = ::getenv("RUNTIME_DIRECTORY");
+            if (!runtime_name || std::string_view(runtime_name) != "/run/mapp")
+                throw Failure{"E_ADMIN_RUNTIME", 0};
+            const auto* group = ::getgrnam("mapp-admin");
+            if (!group)
+                throw Failure{"E_ADMIN_IDENTITY", 0};
+            admin_group_id = group->gr_gid;
+            const auto* account = ::getpwnam("mapp");
+            if (!account || admin_group_id == 0 || admin_group_id == account->pw_gid ||
+                account->pw_uid != ::geteuid() || account->pw_gid != ::getegid())
+                throw Failure{"E_ADMIN_IDENTITY", 0};
+        }
+        auto state = directory_from_environment("STATE_DIRECTORY", 0700, ::getegid(),
+                                                "E_STATE_DIR");
+        auto runtime = directory_from_environment("RUNTIME_DIRECTORY", 0750, ::getegid(),
+                                                  "E_RUNTIME_DIR");
+        RuntimeGroupReset runtime_group(runtime.get(), ::getegid());
+        if (installed_mode) {
+            // systemd owns StateDirectory under the stable primary mapp group.
+            // Change only the runtime directory after systemd has finished
+            // preparing it, using the process's admin supplementary group.
+            if (::fchown(runtime.get(), static_cast<uid_t>(-1), admin_group_id) != 0)
+                fail("E_ADMIN_RUNTIME_GROUP");
+            runtime_group.arm();
+            struct stat admin_runtime{};
+            if (::fstat(runtime.get(), &admin_runtime) != 0 ||
+                admin_runtime.st_gid != admin_group_id)
+                throw Failure{"E_ADMIN_RUNTIME_GROUP", 0};
+        }
+        const std::string runtime_path(::getenv("RUNTIME_DIRECTORY"));
         File lock(
             ::openat(state.get(), "service.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600));
         if (lock.get() < 0)
@@ -177,6 +239,17 @@ int main(int argc, char** argv) {
         mapp::proxy::Listener listener;
         if (listener.status().state != mapp::proxy::ListenerState::stopped)
             throw Failure{"E_LISTENER_STATE", 0};
+        std::unique_ptr<mapp::service::AdminServer> admin;
+        if (installed_mode) {
+            // The installed service uses only its reviewed systemd runtime
+            // directory and account. Its primary group remains mapp so
+            // systemd leaves private StateDirectory ownership unchanged.
+            admin = std::make_unique<mapp::service::AdminServer>(runtime.get(), runtime_path,
+                                                                  admin_group_id, "mapp-admin");
+            const auto error = admin->start();
+            if (error != mapp::service::AdminStartError::none)
+                throw Failure{mapp::service::admin_error_code(error), 0};
+        }
         if (lifecycle_probe) {
             mapp::proxy::ListenerConfig config;
             config.project_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -191,13 +264,19 @@ int main(int argc, char** argv) {
                       << " listener=probe port=" << started.status.port << '\n'
                       << std::flush;
         } else {
-            std::cout << "MAPP_SERVICE_READY schema=" << schema << " listener=stopped\n"
-                      << std::flush;
+            std::cout << "MAPP_SERVICE_READY schema=" << schema << " listener=stopped";
+            if (admin)
+                std::cout << " admin=ready";
+            std::cout << '\n' << std::flush;
         }
 
         int signal = 0;
         if (::sigwait(&signals, &signal) != 0)
             throw Failure{"E_SIGNAL", 0};
+        if (admin)
+            admin->stop();
+        if (!runtime_group.restore())
+            fail("E_ADMIN_RUNTIME_GROUP_RESTORE");
         const auto outcome = listener.stop(std::chrono::milliseconds(1500));
         if (outcome == mapp::proxy::StopOutcome::forced) {
             std::cerr << "MAPP_SERVICE_ERROR E_DRAIN_FORCED\n";
