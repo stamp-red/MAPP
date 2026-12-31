@@ -640,7 +640,7 @@ Previous change    Next change    Show another alignment    Rules
 - [ ] [MAP-046] Give the change list, the before/after panes and the explanation pane distinct keyboard regions. Restore focus after a dialog closes.
 - [ ] [MAP-045] Keep line numbers stable when folding unchanged text. Provide a linear reading mode for narrow windows and screen readers.
 - [ ] [MAP-047] Include a text label and shape for each state. Never require red/green discrimination or hovering to understand a change.
-- [ ] [MAP-048] Let users pin A and B, swap sides, jump to a source occurrence and return to the same difference.
+- [x] [MAP-048] Let users pin A and B, swap sides, jump to a source occurrence and return to the same difference. [Follow a line](docs/desktop.md#follow-a-line-to-its-source)
 - [ ] [MAP-043] Preserve alternate alignments when saving a note. Mark the note as referring to an older result if the profile changes.
 - [ ] [MAP-049] Explain empty views with specific recovery actions such as clearing a filter, selecting a different profile or reviewing import exclusions.
 
@@ -1330,3 +1330,13 @@ Protect the proxy, the exact CLI, the privacy boundary, count reconciliation and
 [MAP-202]: https://github.com/stamp-red/MAPP/issues/262
 [MAP-203]: https://github.com/stamp-red/MAPP/issues/263
 [MAP-204]: https://github.com/stamp-red/MAPP/issues/264
+[MAP-205]: https://github.com/stamp-red/MAPP/issues/290
+[MAP-206]: https://github.com/stamp-red/MAPP/issues/291
+[MAP-207]: https://github.com/stamp-red/MAPP/issues/292
+[MAP-208]: https://github.com/stamp-red/MAPP/issues/293
+[MAP-209]: https://github.com/stamp-red/MAPP/issues/294
+[MAP-210]: https://github.com/stamp-red/MAPP/issues/295
+[MAP-211]: https://github.com/stamp-red/MAPP/issues/296
+[MAP-212]: https://github.com/stamp-red/MAPP/issues/297
+[MAP-213]: https://github.com/stamp-red/MAPP/issues/298
+[MAP-214]: https://github.com/stamp-red/MAPP/issues/299
