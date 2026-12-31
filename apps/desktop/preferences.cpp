@@ -133,6 +133,12 @@ Preferences::Preferences(QString filename) : path(std::move(filename)) {
         }
     }
 }
+QString Preferences::retentionPath(const std::string& project) const {
+    if (path.isEmpty() || !projectId(project))
+        return {};
+    return path + ".retention/" + QString::fromStdString(project) + ".json";
+}
+
 QString Preferences::workspacePath(const std::string& project) const {
     if (path.isEmpty() || !projectId(project))
         return {};
@@ -150,6 +156,12 @@ bool Preferences::isStoragePath(const QString& candidate) const {
     for (const auto& file : {path, path + ".lock", shortcutPath(), shortcutPath() + ".lock"}) {
         const auto reserved = resolvedPath(file);
         if (!reserved || normalized->compare(*reserved, sensitivity) == 0)
+            return true;
+    }
+    for (const auto& directory : {path + ".retention", path + ".workspaces"}) {
+        const auto reserved = resolvedPath(directory);
+        if (!reserved || normalized->compare(*reserved, sensitivity) == 0 ||
+            normalized->startsWith(*reserved + "/", sensitivity))
             return true;
     }
     return false;

@@ -17,11 +17,13 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScreen>
+#include <QSpinBox>
 #include <QSplitter>
 #include <QStatusBar>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTableView>
+#include <QTableWidget>
 #include <QThreadPool>
 #include <QTreeWidget>
 #include <QtTest>
@@ -31,6 +33,7 @@
 #include <iostream>
 #include <latch>
 #include <mutex>
+#include <sstream>
 #include <stop_token>
 #ifdef _MSC_VER
 #include <winsqlite/winsqlite3.h>
@@ -146,6 +149,8 @@ class ProjectTest : public QObject {
     void casePairing();
     void historyFilter();
     void textSearch();
+    void storageRetention();
+    void inaccessibleRetention();
     void staleLargeImportDoesNotCrossProjects_data();
     void staleLargeImportDoesNotCrossProjects();
 };
@@ -763,6 +768,193 @@ void ProjectTest::historyFilter() {
     QVERIFY(reopened.load(revision).rows == saved.rows);
 }
 
+void ProjectTest::storageRetention() {
+    applyTheme();
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto child = qEnvironmentVariable("MAPP_STORAGE_REOPEN");
+    const auto root = child.isEmpty() ? directory.path() : child;
+    const auto source = root + "/private-original.har";
+    const auto file = root + "/storage.db";
+    const auto settings = root + "/preferences.json";
+    const QByteArray row = R"({"time":1,"request":{"method":"GET"},"response":{"status":200}})";
+    const QByteArray archive = R"({"log":{"version":"1.2","entries":[)" + row + ",{}," + row + "," +
+                               row + "," + row + "]}}";
+    if (child.isEmpty())
+        writeFile(source, archive);
+    QCOMPARE(contents(source), archive);
+    std::istringstream input(archive.toStdString());
+    auto data = mapp::har::import_archive(
+        input, [](size_t) { return mapp::har::Approval{"GET", "delivery"}; });
+    const auto snapshot = std::get<Snapshot>(data);
+    QCOMPARE(snapshot.rows.size(), 4u);
+    if (child.isEmpty()) {
+        mapp::Project project(QFile(file).filesystemFileName());
+        QVERIFY(project.save(snapshot));
+    }
+    Preferences prefs(settings);
+    Workspace w(prefs, [snapshot](const QString&, std::stop_token) { return snapshot; });
+    focus(w);
+    QVERIFY(w.openProject(file));
+    const auto policy = prefs.retentionPath(model(w).revision().project);
+    QVERIFY(prefs.isStoragePath(policy));
+    QVERIFY(prefs.isStoragePath(prefs.workspacePath(model(w).revision().project)));
+    QVERIFY(prefs.isStoragePath(prefs.shortcutPath()));
+    const auto original = model(w).revision();
+    auto open = [&] {
+        for (auto* action : w.findChildren<QAction*>())
+            if (action->text() == "Storage and retention…")
+                action->trigger();
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        QCOMPARE(QApplication::activeModalWidget()->objectName(), "storage");
+    };
+    if (!child.isEmpty()) {
+        open();
+        auto* dialog = QApplication::activeModalWidget();
+        auto* limit = dialog->findChild<QSpinBox*>("retentionRows");
+        QVERIFY(limit);
+        QCOMPARE(limit->value(), 2);
+        QTest::keyClick(dialog, Qt::Key_Escape);
+        w.openLarge(source);
+        QTRY_COMPARE(model(w).rowCount(), 2);
+        const auto& bounded = model(w).snapshot();
+        QCOMPARE(bounded.evicted, 2u);
+        QCOMPARE(bounded.skipped, snapshot.skipped);
+        QCOMPARE(bounded.rows.front().ordinal, 4u);
+        QCOMPARE(bounded.rows.back().ordinal, 5u);
+        QCOMPARE(bounded.route_ordinals.at("delivery"), (std::vector<size_t>{4, 5}));
+        QVERIFY(w.createProject(root + "/other.db"));
+        w.openLarge(source);
+        QTRY_COMPARE(model(w).rowCount(), 4);
+        QCOMPARE(model(w).snapshot().evicted, 0u);
+        return;
+    }
+    w.findChild<QLineEdit*>("filter")->setText("no match");
+    QCOMPARE(model(w).rowCount(), 0);
+    for (bool cancel : {true, false}) {
+        open();
+        auto* dialog = QApplication::activeModalWidget();
+        auto* table = dialog->findChild<QTableWidget*>("storageInventory");
+        auto* limit = dialog->findChild<QSpinBox*>("retentionRows");
+        auto* preview = dialog->findChild<QPushButton*>("previewRetention");
+        auto* message = dialog->findChild<QLabel*>("retentionImpact");
+        auto* apply = dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Apply);
+        QVERIFY(table && limit && preview && message && apply);
+        auto cell = [&](QString name, int col) {
+            for (int i = 0; i < table->rowCount(); ++i)
+                if (table->item(i, 0)->text() == name)
+                    return table->item(i, col)->text();
+            return QString{};
+        };
+        QCOMPARE(cell("Project database", 1), QString::number(QFileInfo(file).size()) + " B");
+        QVERIFY(cell("Project database", 2).contains(QFileInfo(file).canonicalFilePath()));
+        QCOMPARE(cell("Search cache", 1), "0 B");
+        QCOMPARE(cell("Project workspace", 2), prefs.workspacePath(original.project));
+        QCOMPARE(cell("Keyboard shortcuts", 2), prefs.shortcutPath());
+        QCOMPARE(cell("Managed backups", 1), "0 B");
+        QCOMPARE(cell("External sources", 1), "Outside MAPP");
+        QVERIFY(table->findItems("private-original.har", Qt::MatchContains).isEmpty());
+        QCOMPARE(limit->value(), 0);
+        limit->setValue(1);
+        QVERIFY(!apply->isEnabled());
+        preview->click();
+        QVERIFY(apply->isEnabled());
+        limit->setValue(2);
+        QVERIFY(!apply->isEnabled());
+        QTest::keyClick(preview, Qt::Key_Space);
+        QVERIFY(message->text().contains("keep 2 and evict 2"));
+        QVERIFY(message->text().contains("#1, #3"));
+        QVERIFY(!QFile::exists(policy));
+        if (cancel) {
+            if (auto folder = qEnvironmentVariable("MAPP_SHOTS"); !folder.isEmpty()) {
+                QTest::qWait(60);
+                QVERIFY(dialog->grab().save(folder + "/storage.png"));
+            }
+            QTest::keyClick(dialog, Qt::Key_Escape);
+            QVERIFY(!QFile::exists(policy));
+        } else {
+            apply->click();
+            QCOMPARE(contents(policy), QByteArray("[1,2]"));
+        }
+        QTRY_VERIFY(!QApplication::activeModalWidget());
+        QCOMPARE(model(w).revision(), original);
+        QVERIFY(model(w).snapshot().rows == snapshot.rows);
+    }
+    w.closeProject();
+    QProcess restart;
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert("MAPP_STORAGE_REOPEN", root);
+    restart.setProcessEnvironment(env);
+    restart.start(QCoreApplication::applicationFilePath(), {"storageRetention"});
+    QVERIFY(restart.waitForFinished());
+    QCOMPARE(restart.exitStatus(), QProcess::NormalExit);
+    QVERIFY2(restart.exitCode() == 0, restart.readAllStandardOutput().constData());
+    QCOMPARE(contents(source), archive);
+    QVERIFY(w.openProject(file));
+    QCOMPARE(model(w).revision(), original);
+    QVERIFY(model(w).snapshot().rows == snapshot.rows);
+    open();
+    auto* stale = QApplication::activeModalWidget();
+    stale->findChild<QSpinBox*>("retentionRows")->setValue(3);
+    stale->findChild<QPushButton*>("previewRetention")->click();
+    writeFile(policy, "[1,4]");
+    stale->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Apply)->click();
+    QVERIFY(stale->isVisible());
+    QCOMPARE(contents(policy), QByteArray("[1,4]"));
+    QTest::keyClick(stale, Qt::Key_Escape);
+    writeFile(policy, "[99,1]");
+    w.openLarge(source);
+    QVERIFY(w.statusBar()->currentMessage().contains("Cannot read"));
+    open();
+    auto* dialog = QApplication::activeModalWidget();
+    QVERIFY(!dialog->findChild<QSpinBox*>("retentionRows")->isEnabled());
+    QTest::keyClick(dialog, Qt::Key_Escape);
+    QCOMPARE(contents(policy), QByteArray("[99,1]"));
+    // A project switch invalidates even a preview with Apply already enabled.
+    writeFile(policy, "[1,2]");
+    open();
+    dialog = QApplication::activeModalWidget();
+    dialog->findChild<QSpinBox*>("retentionRows")->setValue(1);
+    dialog->findChild<QPushButton*>("previewRetention")->click();
+    auto* apply = dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Apply);
+    QVERIFY(apply->isEnabled());
+    w.closeProject();
+    QVERIFY(!QApplication::activeModalWidget());
+    QCOMPARE(contents(policy), QByteArray("[1,2]"));
+}
+
+void ProjectTest::inaccessibleRetention() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto settings = root.filePath("preferences.json");
+    Preferences prefs(settings);
+    Workspace w(prefs);
+    QVERIFY(w.createProject(root.filePath("test.db")));
+    const auto policy = prefs.retentionPath(model(w).revision().project);
+    const auto directory = QFileInfo(policy).absolutePath();
+    // A non-directory component is a storage error on every platform.
+    writeFile(directory, "unrelated");
+    w.openLarge(root.filePath("unused.har"));
+    QVERIFY(w.statusBar()->currentMessage().contains("Cannot read"));
+    QCOMPARE(contents(directory), QByteArray("unrelated"));
+#ifdef Q_OS_UNIX
+    QVERIFY(QFile::rename(directory, root.filePath("kept")));
+    QVERIFY(QDir().mkpath(directory));
+    writeFile(policy, "[1,2]");
+    const auto before = QFile::permissions(directory);
+    QVERIFY(QFile::setPermissions(directory, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+    // A readable directory without search permission hides the existing limit.
+    // Restore it before any assertion, even if the lookup unexpectedly succeeded.
+    const bool hidden = !QFileInfo::exists(policy);
+    w.openLarge(root.filePath("unused.har"));
+    const auto message = w.statusBar()->currentMessage();
+    QVERIFY(QFile::setPermissions(directory, before));
+    QCOMPARE(contents(policy), QByteArray("[1,2]"));
+    if (hidden) // A privileged test process can still traverse this directory.
+        QVERIFY2(message.contains("Cannot read"), qPrintable(message));
+#endif
+}
+
 void ProjectTest::staleLargeImportDoesNotCrossProjects_data() {
     QTest::addColumn<bool>("returnToA");
     QTest::newRow("switch-to-B") << false;
@@ -1230,6 +1422,17 @@ void ProjectTest::secondWriter() {
         QTest::keyClick(history(viewer), Qt::Key_B, Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_VERIFY(viewer.statusBar()->currentMessage().contains("No snapshots"));
         QVERIFY(!viewer.statusBar()->currentMessage().contains("Ctrl+Alt+N"));
+        for (auto* action : viewer.findChildren<QAction*>())
+            if (action->text() == "Storage and retention…")
+                action->trigger();
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        auto* storage = QApplication::activeModalWidget();
+        QCOMPARE(storage->objectName(), "storage");
+        QVERIFY(!storage->findChild<QSpinBox*>("retentionRows")->isEnabled());
+        QVERIFY(!storage->findChild<QPushButton*>("previewRetention")->isEnabled());
+        QVERIFY(storage->findChild<QLabel*>("retentionImpact")->text().contains("Read-only"));
+        QTest::keyClick(storage, Qt::Key_Escape);
+        QVERIFY(!QFile::exists(prefs.retentionPath(first.project)));
         auto writable = [&](bool allowed) {
             int found = 0;
             for (auto* command : viewer.findChildren<QAction*>())
