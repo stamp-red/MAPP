@@ -18,8 +18,8 @@ QTEST_MAIN(PreferencesTest)
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSignalSpy>
-#include <functional>
 #include <QTableView>
+#include <functional>
 using namespace desktop;
 
 #include "../../fixtures/har-v1/privacy-markers.hpp"
@@ -45,7 +45,8 @@ void change(Workspace& w, Scope scope, int value) {
         QVERIFY(dialog);
         opened = true;
         QTimer::singleShot(1200, dialog, &QDialog::reject);
-        dialog->findChild<QComboBox*>("settingsScope")->setCurrentIndex(scope == Scope::user ? 0 : 1);
+        dialog->findChild<QComboBox*>("settingsScope")
+            ->setCurrentIndex(scope == Scope::user ? 0 : 1);
         if (value) {
             auto* edit = dialog->findChild<QLineEdit*>("settingsValue");
             edit->setText(QString::number(value));
@@ -271,8 +272,8 @@ void PreferencesTest::staged() {
     QVERIFY(prefs.edit(visibleRows, Scope::project, idB, std::int64_t{90}).isEmpty());
     QVERIFY(prefs.edit("appearance.theme", Scope::user, "", std::string("dark")).isEmpty());
     QVERIFY(prefs.edit("appearance.high_contrast", Scope::user, "", true).isEmpty());
-    QVERIFY(prefs.edit("project.default_history_rows", Scope::project, idB,
-                       std::int64_t{777}).isEmpty());
+    QVERIFY(prefs.edit("project.default_history_rows", Scope::project, idB, std::int64_t{777})
+                .isEmpty());
     display(a);
     display(b);
     check(a, 80, "Project");
@@ -389,7 +390,8 @@ void PreferencesTest::staged() {
             QVERIFY(preview->text().contains("true", Qt::CaseInsensitive));
             QVERIFY(preview->text().contains("false", Qt::CaseInsensitive));
             unchanged(before, changeCount);
-            QVERIFY(prefs.stored("appearance.theme", Scope::user, "") == Value{std::string("dark")});
+            QVERIFY(prefs.stored("appearance.theme", Scope::user, "") ==
+                    Value{std::string("dark")});
             QVERIFY(prefs.stored("appearance.high_contrast", Scope::user, "") == Value{true});
             finish(d, apply);
         });
@@ -425,12 +427,58 @@ void PreferencesTest::staged() {
     QCOMPARE(changes.size(), changeCount + 1);
     check(a, 50, "Built-in");
     check(b, 90, "Project");
+    // Several staged edits survive scope switches; Escape and close discard
+    // the entire draft rather than persisting the valid earlier edits.
+    for (bool close : {false, true}) {
+        const auto bytes = contents(path);
+        const auto count = changes.size();
+        dialog(a, [&](QDialog& d) {
+            choose(d, Scope::user, "shortcuts.keymap");
+            auto* edit = d.findChild<QLineEdit*>("settingsValue");
+            edit->setText("vim");
+            choose(d, Scope::project, "project.default_history_rows");
+            edit->setText("500");
+            choose(d, Scope::user, "shortcuts.keymap");
+            QCOMPARE(edit->text(), "vim");
+            auto* preview = d.findChild<QLabel*>("settingsPreview");
+            QVERIFY(preview->text().contains("vim"));
+            QVERIFY(preview->text().contains("500"));
+            unchanged(bytes, count);
+            if (close)
+                d.close();
+            else
+                QTest::keyClick(&d, Qt::Key_Escape);
+        });
+        unchanged(bytes, count);
+        QVERIFY(!prefs.stored("shortcuts.keymap", Scope::user, ""));
+        QVERIFY(!prefs.stored("project.default_history_rows", Scope::project, idA));
+    }
+    {
+        const auto bytes = contents(path);
+        const auto count = changes.size();
+        dialog(a, [&](QDialog& d) {
+            choose(d, Scope::user, "shortcuts.keymap");
+            auto* edit = d.findChild<QLineEdit*>("settingsValue");
+            edit->setText("vim");
+            choose(d, Scope::project, "project.default_history_rows");
+            edit->setText("500");
+            unchanged(bytes, count);
+            finish(d, true);
+        });
+        QCOMPARE(changes.size(), count + 1);
+        QVERIFY(prefs.stored("shortcuts.keymap", Scope::user, "") == Value{std::string("vim")});
+        QVERIFY(prefs.stored("project.default_history_rows", Scope::project, idA) ==
+                Value{std::int64_t{500}});
+    }
     Preferences reopened(path);
     QVERIFY(reopened.warning().isEmpty());
     QVERIFY(!reopened.stored(visibleRows, Scope::user, ""));
     QVERIFY(!reopened.stored(visibleRows, Scope::project, idA));
     QVERIFY(!reopened.stored("appearance.theme", Scope::user, ""));
     QVERIFY(!reopened.stored("appearance.high_contrast", Scope::user, ""));
+    QVERIFY(reopened.stored("shortcuts.keymap", Scope::user, "") == Value{std::string("vim")});
+    QVERIFY(reopened.stored("project.default_history_rows", Scope::project, idA) ==
+            Value{std::int64_t{500}});
     QVERIFY(reopened.stored(visibleRows, Scope::project, idB) == Value{std::int64_t{90}});
     QVERIFY(reopened.stored("project.default_history_rows", Scope::project, idB) ==
             Value{std::int64_t{777}});
@@ -456,7 +504,8 @@ void PreferencesTest::drafts() {
     QVERIFY(prefs.stage(draft, visibleRows, Scope::user, std::int64_t{80}).isEmpty());
     QVERIFY(prefs.stage(draft, visibleRows, Scope::project, std::int64_t{80}).isEmpty());
     QVERIFY(prefs.stage(draft, "appearance.theme", Scope::user, std::string("dark")).isEmpty());
-    QVERIFY(!prefs.stage(draft, "appearance.theme", Scope::project, std::string("light")).isEmpty());
+    QVERIFY(
+        !prefs.stage(draft, "appearance.theme", Scope::project, std::string("light")).isEmpty());
     QCOMPARE(prefs.resolve(draft, visibleRows, Scope::project).source, Source::project);
     QVERIFY(!QFile::exists(path));
     QVERIFY(prefs.apply(draft).isEmpty());

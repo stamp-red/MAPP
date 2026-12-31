@@ -86,8 +86,8 @@ Preferences::Preferences(QString filename) : path(std::move(filename)) {
         }
     }
 }
-std::optional<Value> Preferences::storedIn(const Store& store, const std::string& key,
-                                           Scope scope, const std::string& project) {
+std::optional<Value> Preferences::storedIn(const Store& store, const std::string& key, Scope scope,
+                                           const std::string& project) {
     if (scope == Scope::project && !projectId(project))
         return {};
     auto layer = store.find(scope == Scope::user ? user : project);
@@ -132,7 +132,7 @@ std::optional<Value> Preferences::stored(const Draft& draft, const std::string& 
     return storedIn(before ? draft.before : draft.next, key, scope, draft.project);
 }
 Effective Preferences::resolve(const Draft& draft, const std::string& key, Scope scope,
-                              bool before) const {
+                               bool before) const {
     if (draft.owner != this)
         throw std::invalid_argument("Foreign preferences draft");
     return resolveIn(before ? draft.before : draft.next, key,
@@ -159,7 +159,8 @@ QString Preferences::stage(Draft& draft, const std::string& key, Scope scope,
     }
     return {};
 }
-QString Preferences::resetCategory(Draft& draft, mapp::SettingCategory category, Scope scope) const {
+QString Preferences::resetCategory(Draft& draft, mapp::SettingCategory category,
+                                   Scope scope) const {
     auto next = draft;
     bool found = false;
     for (const auto& def : registry.definitions()) {

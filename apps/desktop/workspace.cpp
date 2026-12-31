@@ -20,9 +20,9 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
-#include <QStringList>
 #include <QSplitter>
 #include <QStatusBar>
+#include <QStringList>
 #include <QStyleHints>
 #include <QTableView>
 #include <QThreadPool>
@@ -626,19 +626,19 @@ void Workspace::settingsDialog() {
             if (beforeUser != afterUser) {
                 details.append("User stored: " + displayStored(beforeUser) + " → " +
                                displayStored(afterUser));
-                details.append("User effective: " +
-                               displayEffective(preferences.resolve(draft, def.key, Scope::user, true)) +
-                               " → " +
-                               displayEffective(preferences.resolve(draft, def.key, Scope::user)));
+                details.append(
+                    "User effective: " +
+                    displayEffective(preferences.resolve(draft, def.key, Scope::user, true)) +
+                    " → " + displayEffective(preferences.resolve(draft, def.key, Scope::user)));
             }
             if (beforeProject != afterProject)
                 details.append("Project stored: " + displayStored(beforeProject) + " → " +
                                displayStored(afterProject));
             if (!id.empty()) {
-                details.append("Open project effective: " +
-                               displayEffective(preferences.resolve(draft, def.key, Scope::project, true)) +
-                               " → " +
-                               displayEffective(preferences.resolve(draft, def.key, Scope::project)));
+                details.append(
+                    "Open project effective: " +
+                    displayEffective(preferences.resolve(draft, def.key, Scope::project, true)) +
+                    " → " + displayEffective(preferences.resolve(draft, def.key, Scope::project)));
             }
             changes.append(settingName(def) + ": " + details.join("; "));
         }
@@ -647,7 +647,8 @@ void Workspace::settingsDialog() {
         bool editable = preferences.warning().isEmpty() && def;
         value->setEnabled(editable);
         apply->setEnabled(preferences.warning().isEmpty());
-        reset->setEnabled(editable && (invalid || preferences.stored(draft, def->key, selected()).has_value()));
+        reset->setEnabled(editable &&
+                          (invalid || preferences.stored(draft, def->key, selected()).has_value()));
         bool hasCategory = false;
         if (editable) {
             for (const auto& item : registry.definitions()) {
@@ -668,7 +669,9 @@ void Workspace::settingsDialog() {
         value->setText(displayValue(preferences.resolve(draft, def->key, selected()).value));
         QString hint;
         if (auto bounds = std::get_if<mapp::IntegerRange>(&def->rule))
-            hint = QString("Enter a whole number from %1 to %2.").arg(bounds->minimum).arg(bounds->maximum);
+            hint = QString("Enter a whole number from %1 to %2.")
+                       .arg(bounds->minimum)
+                       .arg(bounds->maximum);
         else if (auto choices = std::get_if<mapp::TextChoices>(&def->rule)) {
             QStringList names;
             for (const auto& name : choices->allowed)
@@ -678,7 +681,8 @@ void Workspace::settingsDialog() {
             hint = "Enter true or false.";
         value->setPlaceholderText(hint);
         if (def->key == visibleRows)
-            hint += " Target rows in History when space permits. Smaller windows scroll. All rows stay available.";
+            hint += " Target rows in History when space permits. Smaller windows scroll. All rows "
+                    "stay available.";
         else
             hint += " Stored preference; its runtime behavior is not implemented here.";
         help->setText(hint);
@@ -686,7 +690,7 @@ void Workspace::settingsDialog() {
         invalid = false;
         refreshPreview();
     };
-    auto loadKeys = [&] (const std::string& preferred) {
+    auto loadKeys = [&](const std::string& preferred) {
         QSignalBlocker block(keys);
         keys->clear();
         for (const auto& def : registry.definitions())

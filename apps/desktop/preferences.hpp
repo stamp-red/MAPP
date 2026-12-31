@@ -57,8 +57,8 @@ class Preferences final : public QObject {
   private:
     Store values;
     std::uint64_t revision = 0;
-    static std::optional<Value> storedIn(const Store& store, const std::string& key,
-                                         Scope scope, const std::string& project);
+    static std::optional<Value> storedIn(const Store& store, const std::string& key, Scope scope,
+                                         const std::string& project);
     Effective resolveIn(const Store& store, const std::string& key,
                         const std::string& project) const;
     QString path, problem;
