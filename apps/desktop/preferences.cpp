@@ -86,54 +86,116 @@ Preferences::Preferences(QString filename) : path(std::move(filename)) {
         }
     }
 }
-std::optional<Value> Preferences::stored(const std::string& key, Scope scope,
-                                         const std::string& project) const {
+std::optional<Value> Preferences::storedIn(const Store& store, const std::string& key, Scope scope,
+                                           const std::string& project) {
     if (scope == Scope::project && !projectId(project))
         return {};
-    auto layer = values.find(scope == Scope::user ? user : project);
-    if (layer == values.end())
+    auto layer = store.find(scope == Scope::user ? user : project);
+    if (layer == store.end())
         return {};
     auto entry = layer->second.find(key);
     if (entry == layer->second.end())
         return {};
     return entry->second;
 }
-Effective Preferences::resolve(const std::string& key, const std::string& project) const {
-    if (auto value = stored(key, Scope::project, project))
+std::optional<Value> Preferences::stored(const std::string& key, Scope scope,
+                                         const std::string& project) const {
+    return storedIn(values, key, scope, project);
+}
+Effective Preferences::resolveIn(const Store& store, const std::string& key,
+                                 const std::string& project) const {
+    if (auto value = storedIn(store, key, Scope::project, project))
         return {*value, Source::project};
-    if (auto value = stored(key, Scope::user, project))
+    if (auto value = storedIn(store, key, Scope::user, project))
         return {*value, Source::user};
     auto* def = registry.find(key);
     if (!def)
         throw std::invalid_argument("Unknown preference");
     return {def->default_value, Source::builtin};
 }
-QString Preferences::edit(const std::string& key, Scope scope, const std::string& project,
-                          std::optional<Value> value) {
+Effective Preferences::resolve(const std::string& key, const std::string& project) const {
+    return resolveIn(values, key, project);
+}
+Preferences::Draft Preferences::begin(const std::string& project) const {
+    Draft result;
+    result.owner = this;
+    result.project = project;
+    result.revision = revision;
+    result.before = values;
+    result.next = values;
+    return result;
+}
+std::optional<Value> Preferences::stored(const Draft& draft, const std::string& key, Scope scope,
+                                         bool before) const {
+    if (draft.owner != this)
+        throw std::invalid_argument("Foreign preferences draft");
+    return storedIn(before ? draft.before : draft.next, key, scope, draft.project);
+}
+Effective Preferences::resolve(const Draft& draft, const std::string& key, Scope scope,
+                               bool before) const {
+    if (draft.owner != this)
+        throw std::invalid_argument("Foreign preferences draft");
+    return resolveIn(before ? draft.before : draft.next, key,
+                     scope == Scope::user ? "" : draft.project);
+}
+QString Preferences::stage(Draft& draft, const std::string& key, Scope scope,
+                           std::optional<Value> value) const {
     if (!problem.isEmpty())
         return problem;
+    if (draft.owner != this || draft.revision != revision)
+        return "Preferences changed while editing. Cancel and reopen Preferences.";
     auto* def = registry.find(key);
     if (!def || registry.validate(key, scope, value.value_or(def->default_value)))
         return "Check the preference value and scope.";
-    if (scope == Scope::project && !projectId(project))
+    if (scope == Scope::project && !projectId(draft.project))
         return "Open a project first.";
-    auto next = values;
-    const std::string id = scope == Scope::user ? user : project;
+    const std::string id = scope == Scope::user ? user : draft.project;
     if (value)
-        next[id][key] = *value;
-    else {
-        next[id].erase(key);
-        if (next[id].empty())
-            next.erase(id);
+        draft.next[id][key] = *value;
+    else if (auto layer = draft.next.find(id); layer != draft.next.end()) {
+        layer->second.erase(key);
+        if (layer->second.empty())
+            draft.next.erase(layer);
     }
-    if (next == values)
+    return {};
+}
+QString Preferences::resetCategory(Draft& draft, mapp::SettingCategory category,
+                                   Scope scope) const {
+    auto next = draft;
+    bool found = false;
+    for (const auto& def : registry.definitions()) {
+        if (def.category != category || registry.validate(def.key, scope, def.default_value))
+            continue;
+        found = true;
+        if (auto error = stage(next, def.key, scope, {}); !error.isEmpty())
+            return error;
+    }
+    if (!found)
+        return "Check the preference category and scope.";
+    draft = std::move(next);
+    return {};
+}
+QString Preferences::apply(Draft draft) {
+    if (!problem.isEmpty())
+        return problem;
+    if (draft.owner != this || draft.revision != revision)
+        return "Preferences changed while editing. Cancel and reopen Preferences.";
+    if (draft.next == values)
         return {};
-    auto error = save(next);
+    auto error = save(draft.next);
     if (error.isEmpty()) {
-        values = std::move(next);
+        values = std::move(draft.next);
+        ++revision;
         emit changed();
     }
     return error;
+}
+QString Preferences::edit(const std::string& key, Scope scope, const std::string& project,
+                          std::optional<Value> value) {
+    auto draft = begin(project);
+    if (auto error = stage(draft, key, scope, std::move(value)); !error.isEmpty())
+        return error;
+    return apply(std::move(draft));
 }
 QString Preferences::save(const Store& next) {
     QJsonObject layers;
