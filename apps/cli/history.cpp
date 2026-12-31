@@ -112,13 +112,22 @@ std::string_view verdict(const Outcome& outcome) {
     }
 }
 
+Project open_for_comparison(const std::filesystem::path& file) {
+    try {
+        // Retain automatic upgrades when no other session owns the writer.
+        return Project(file, Project::Open::existing);
+    } catch (const ProjectWriterBusy&) {
+        return Project(file, Project::Open::read_only);
+    }
+}
+
 std::optional<int> compare_rows(int argc, char** argv) {
     SavedPosition a{}, b{};
     if (argc != 7 || !local_name(argv[2]) || !positive(argv[3], a.revision.number) ||
         !positive(argv[4], a.ordinal) || !positive(argv[5], b.revision.number) ||
         !positive(argv[6], b.ordinal))
         return {};
-    Project project(argv[2], Project::Open::existing);
+    const auto project = open_for_comparison(argv[2]);
     a.revision.project = b.revision.project = project.id();
     auto comparison = compare_saved(project, a, b);
     if (!comparison) {

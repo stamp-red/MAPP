@@ -58,6 +58,7 @@ struct ProjectError : std::runtime_error {
 };
 
 struct ProjectInUse : ProjectError {};
+struct ProjectWriterBusy : ProjectInUse {};
 
 struct EventRevision {
     std::string project;
@@ -74,7 +75,9 @@ struct LiveAdmission {
 // One local SQLite file per project. Use a connection from one thread at a time.
 class Project {
   public:
-    enum class Open { initialize, existing };
+    // Both writer modes hold the local file's lease until close. On ProjectWriterBusy,
+    // callers may explicitly reopen a current-schema project for inspection.
+    enum class Open { initialize, existing, read_only };
     static constexpr int schema_version = 9;
     // Refuse an active ID before committing any migration, including copies of an open file.
     explicit Project(const std::filesystem::path& file, Open mode = Open::initialize,
@@ -83,6 +86,7 @@ class Project {
     // Read an existing project's identity without acquiring a writer or migrating it.
     [[nodiscard]] static std::string read_existing_id(const std::filesystem::path& file);
     [[nodiscard]] const std::string& id() const noexcept;
+    [[nodiscard]] bool read_only() const noexcept;
     [[nodiscard]] std::optional<Revision> latest() const;
     // Committed HTTP snapshots in source order, independent of the current History view.
     [[nodiscard]] std::vector<Revision> revisions() const;

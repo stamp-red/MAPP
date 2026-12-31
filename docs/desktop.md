@@ -234,9 +234,17 @@ Run `build/ui/apps/desktop/test_projects comparisonTabs workspaceReset recovery`
 1. Use Ctrl+Shift+N to create a project at a new local file path. Open the delivery example or a fictional text pair. The title marks this as session only. Review both texts before using Ctrl+Alt+S to commit. Cancel is the default. Save includes both full texts even when filtered. This stores approved content in clear text under policy `desktop-pair-v1`. Use a private folder.
 2. Use Ctrl+N for another window. Create a second project with a different file name. Each title bar shows the full project ID. Each window owns its SQLite connection on the UI thread. Large databases can take time to open.
 3. Ctrl+Shift+R replaces the active tab with the last committed source. Ctrl+W closes this window's project. Ctrl+Shift+O opens an existing project and restores its [local workspace](#project-comparison-tabs). Unsaved inputs and named views remain session-only.
-4. Use trusted [MAPP databases](project.md) only. Opening requires an initialized database, retains version 1 migration and refuses unknown versions. Copies keep their ID. Only one window per ID can open a project in this process. Avoid concurrent edits from other processes.
+4. Use trusted [MAPP databases](project.md) only. Opening for editing upgrades supported older databases and refuses unknown versions. Copies keep their ID. Close all windows on the original project before opening a separate copy in this process.
 
 Run `ctest --test-dir build/ui -R '^desktop_projects$' --no-tests=error -V` on a display for cancellation, isolation, marker controls, reopening in a child process and invalid files.
+
+### When another window or process is editing
+
+Open the same local project with Ctrl+Shift+O. **Cancel** keeps your current project. **Open read-only** displays the committed history and notebook. The title marks the session read-only. You can compare records and use Ctrl+Shift+R to load the latest commit or Ctrl+Alt+T to open it in a new tab. Commit text pair and Save comparison snapshot stay disabled. A read-only session leaves the saved workspace layout untouched. Preferences remain separate local settings.
+
+To edit, close the writer, close the read-only view with Ctrl+W and reopen the project. If the writer stopped unexpectedly, the system releases its [writer lock](project.md#one-local-writer). Leave the database, journal and lock directory in place. Reopen for editing so SQLite can recover the last commit. If the prompt returns, check other MAPP windows and processes before retrying. Never delete a lock to force access.
+
+Run `build/ui/apps/desktop/test_projects secondWriter` to exercise normal close and a process interruption during a third revision. Both paths recover the first two commits.
 
 For the interrupted import check, run `ctest --preset core-debug -R '^import_revision$' -V`. A torn archive leaves the prior commit intact. The next complete archive retains ordinals 1 and 3 and rejects 2. A new three-row candidate builds a different route index. The test requests a stop before saving it, then separately forces a failed write after inserting three records. Reopening must recover revision 2, both retained identities, the single rejection and exactly the original route index. Retrying the complete input creates revision 3.
 

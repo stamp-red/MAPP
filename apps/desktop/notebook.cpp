@@ -192,7 +192,9 @@ void Workspace::notebook() {
     }
     if (notes.empty()) {
         statusBar()->showMessage(
-            "No snapshots in this project. Save a comparison with Ctrl+Alt+N.");
+            project->read_only()
+                ? "No snapshots in this read-only project."
+                : "No snapshots in this project. Save a comparison with Ctrl+Alt+N.");
         return;
     }
     auto* dialog = projectDialog(*this, "notebook", "Project notebook");

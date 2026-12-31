@@ -1,4 +1,5 @@
 #include "mapp/project.hpp"
+#include "history.hpp"
 #include "mapp/pinned.hpp"
 
 #ifdef _MSC_VER
@@ -140,6 +141,49 @@ void text_index(const std::filesystem::path& path, const std::filesystem::path& 
         check(reopened.find_text(terms[i]) == expected[i]);
 }
 
+void check_writer(const std::filesystem::path& path) {
+    rejected([&] { Project missing(path, Project::Open::read_only); });
+    check(!std::filesystem::exists(path));
+    auto writer = std::make_unique<Project>(path);
+    check(!writer->read_only());
+    har::Snapshot input;
+    input.rows = {
+        {1, "GET", "a", 200, 1, har::MediaType::text_plain, har::BodyState::present, "a"},
+        {2, "GET", "b", 200, 2, har::MediaType::text_plain, har::BodyState::present, "b"}};
+    const auto first = writer->save(input).value();
+    const ComparisonNote note{first, 1, 2, {}, "First", "Reader", "", ""};
+    check(writer->save_note(note) == 1);
+    // The CLI can inspect a project even while a desktop writer holds its lease.
+    std::string name = path.string();
+    char program[] = "mapp", command[] = "compare-saved", one[] = "1", two[] = "2";
+    char* argv[] = {program, command, name.data(), one, one, one, two, nullptr};
+    check(cli::history(7, argv) == 1);
+    for (auto mode : {Project::Open::initialize, Project::Open::existing}) {
+        try {
+            Project duplicate(path.parent_path() / "." / path.filename(), mode);
+            check(false);
+        } catch (const ProjectWriterBusy&) {
+        }
+    }
+
+    Project reader(path, Project::Open::read_only);
+    check(reader.read_only() && reader.id() == writer->id() && reader.latest() == first);
+    check(reader.load(first).rows == input.rows && reader.notes().front().source == first);
+    rejected([&] { (void)reader.save(input); });
+    rejected([&] { (void)reader.save_note(note); });
+    rejected([&] { (void)reader.reserve_live_generation(); });
+    check(writer->latest() == first && writer->notes().size() == 1);
+    check(writer->reserve_live_generation() == 1);
+    input.rows.front().text = "updated";
+    const auto second = writer->save(input).value();
+    check(reader.latest() == second && reader.load(second).rows == input.rows);
+    writer.reset();
+    rejected([&] { (void)reader.save(input); });
+    Project reopened(path, Project::Open::existing);
+    check(!reopened.read_only() && reopened.latest() == second &&
+          reopened.load(first).rows.front().text == "a");
+}
+
 void replay_profiles(const std::filesystem::path& path) {
     auto defaults = SavedProfile::distinct_v1;
     auto compare = [](ProfilePin pin, const har::Snapshot& source) {
@@ -204,6 +248,8 @@ int main() {
     check(fs::create_directory(dir));
     text_index(dir / "search.db", dir / "separate.db");
     check(fs::remove(dir / "search.db") && fs::remove(dir / "separate.db"));
+    check_writer(dir / "writer.db");
+    check(fs::remove(dir / "writer.db"));
     replay_profiles(dir / "pins.db");
     check(fs::remove(dir / "pins.db"));
     const auto path = dir / "example.db";
@@ -280,6 +326,7 @@ int main() {
         rejected([&] { Project invalid(metadata, Project::Open::existing); });
         check(sqlite3_exec(db.get(), "PRAGMA user_version=8", nullptr, nullptr, nullptr) ==
               SQLITE_OK);
+        rejected([&] { Project outdated(metadata, Project::Open::read_only); });
         Project upgraded(metadata, Project::Open::existing);
         check(upgraded.notes().empty() && upgraded.latest() == first &&
               upgraded.load(first).rows == input.rows);

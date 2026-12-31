@@ -37,6 +37,16 @@ Each open `Project` builds its own index in memory on the first nonempty lookup.
 
 Run `ctest --preset core-debug -R '^project$' --output-on-failure` to compare incremental lookups, a rebuild and a reopened project against a direct scan of repeated rows, accented text and edited notes.
 
+## One local writer
+
+`Project::Open::initialize` and `Project::Open::existing` acquire an exclusive writer lock on the local project before schema changes. The lock lasts through connection close. Another writer receives `ProjectWriterBusy`, a subtype of `ProjectInUse`. The [desktop](desktop.md#when-another-window-or-process-is-editing) offers to retry with `Project::Open::read_only`. This opens a current-schema database with SQLite read-only access. It cannot create or migrate a file. Every write transaction rejects a read-only connection, including note saves and imports. `read_only()` stays true after the writer exits. A new read can see further commits.
+
+`mapp compare-saved` can inspect committed revisions while another session owns the writer. With no competing writer it retains the existing upgrade behavior. SQLite can wait up to one second for a transient read or commit lock. A second writer receives the session conflict immediately.
+
+Windows holds a byte-range lock beyond SQLite's database and locking ranges. Linux and macOS lock an empty sibling directory named `.mapp-writer-<inode>` to avoid disturbing SQLite's own locks. Normal close removes the directory if this session created it. The operating system releases the lock on process exit, including an interruption. A leftover directory can be reused safely. Leave it and SQLite's journal in place and reopen for writing to recover committed data. There is no age-based takeover.
+
+Use one trusted local folder with working file locks. Keep the project in place while open and avoid hard links. This coordination covers MAPP writers using the same file. It cannot coordinate separate copies, older builds, other SQLite tools or synchronized folders.
+
 ## Pinned comparison profiles
 
 The [profile registry](../libs/model/include/mapp/profile.hpp) gives each comparison rule an immutable numeric ID. It resolves to a name, version, input representation and canonical options in key order. All equality options are fixed for these versions. Changing an option requires a new ID. Alignment choice, display direction, selected occurrences and the input revision are stored alongside the ID.

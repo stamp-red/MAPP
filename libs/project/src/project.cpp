@@ -1,6 +1,7 @@
 #include "mapp/project.hpp"
 #include "live_codec.hpp"
 #include "text_index.hpp"
+#include "writer_lease.hpp"
 
 #ifdef _MSC_VER
 #include <winsqlite/winsqlite3.h>
@@ -39,8 +40,9 @@ void execute(sqlite3* db, const char* sql) {
 
 struct Transaction {
     sqlite3* db;
-    explicit Transaction(sqlite3* handle) : db(handle) {
-        execute(db, "BEGIN IMMEDIATE");
+    explicit Transaction(sqlite3* handle, bool inspect = false) : db(handle) {
+        require(sqlite3_db_readonly(db, "main") == (inspect ? 1 : 0));
+        execute(db, inspect ? "BEGIN" : "BEGIN IMMEDIATE");
     }
     void commit() {
         execute(db, "COMMIT");
@@ -469,6 +471,8 @@ bool can_refine(const std::optional<LiveResponse>& before,
 } // namespace
 
 struct Project::Storage {
+    // Keep ownership through sqlite3_close, including on constructor failure.
+    detail::WriterLease writer;
     sqlite3* db = nullptr;
     std::string id;
     project_detail::TextIndex text_index;
@@ -485,13 +489,22 @@ Project::Project(const std::filesystem::path& file, Open mode, std::span<const s
     require(!name.empty() && name != u8":memory:" && !name.starts_with(u8"file:") &&
             name.find(u8'\0') == name.npos);
     auto& db = storage->db;
-    require(
-        sqlite3_open_v2(reinterpret_cast<const char*>(name.c_str()), &db,
-                        SQLITE_OPEN_READWRITE | (mode == Open::initialize ? SQLITE_OPEN_CREATE : 0),
-                        nullptr) == SQLITE_OK);
+    const bool inspect = mode == Open::read_only;
+    const int flags = inspect ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE;
+    require(sqlite3_open_v2(reinterpret_cast<const char*>(name.c_str()), &db,
+                            flags | (mode == Open::initialize ? SQLITE_OPEN_CREATE : 0),
+                            nullptr) == SQLITE_OK);
+    if (!inspect)
+        storage->writer.acquire(file);
+    // Let a short read finish while committing, or a commit finish while refreshing.
+    // The session lease itself remains nonblocking.
+    require(sqlite3_busy_timeout(db, 1000) == SQLITE_OK);
     execute(db, "PRAGMA foreign_keys=ON");
-    Transaction tx(db);
-    const bool upgraded = migrate(db, mode);
+    Transaction tx(db, inspect);
+    if (inspect)
+        require(scalar(db, "PRAGMA user_version") == schema_version &&
+                scalar(db, "PRAGMA application_id") == 0x4D415050);
+    const bool upgraded = !inspect && migrate(db, mode);
     Statement query(db, "SELECT id FROM project");
     require(query.next());
     storage->id = query.string(0);
@@ -499,7 +512,7 @@ Project::Project(const std::filesystem::path& file, Open mode, std::span<const s
     for (const auto& other : active)
         if (id() == other)
             throw ProjectInUse{};
-    if (mode == Open::existing || upgraded) {
+    if (mode != Open::initialize || upgraded) {
         // Validate even an empty project before accepting the file.
         Statement entries(db, "SELECT "
                               "rev,ordinal,reason,method,route,status,duration,media,body,content,"
@@ -551,6 +564,10 @@ std::string Project::read_existing_id(const std::filesystem::path& file) {
 
 const std::string& Project::id() const noexcept {
     return storage->id;
+}
+
+bool Project::read_only() const noexcept {
+    return sqlite3_db_readonly(storage->db, "main") == 1;
 }
 
 std::variant<har::ArchiveError, EventRevision> Project::import_events(std::istream& source,
