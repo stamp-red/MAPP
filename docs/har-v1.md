@@ -75,6 +75,14 @@ Only present text participates in a required body comparison. Any other state le
 
 The [six-row comparison fixture](../fixtures/har-v1/bodies.har) uses the minimal review-v1 subset. Its local review approves GET and the label `delivery-options` on all six rows. Withhold text on row 3, mark row 5 truncated and approve text elsewhere. The expected results in order are present empty, unavailable, removed, unsupported, truncated and present `express`. The two present values differ. Each agrees with itself. All 32 other ordered pairs are incomplete. `compare_body_text` tests exact saved text without normalizing line endings.
 
+## Body representation
+
+`Record::representation()` describes the source of approved text. The usual HAR import gives `exported_text`. Code that reviews a separate byte-preserving export may supply its independently approved octets in `details[ordinal].evidence = PreservedBytes{bytes}`. Bind both inputs to the exact same saved entry. Use `DerivedDisplay{}` when the export contains a transformed display string. These decisions come from the trusted caller. No archive member grants them.
+
+`compare_body_text` still compares just the printed strings. Only `preserved_bytes` provides a borrowed view through `original_bytes()`. A zero-length view means the source supplied an empty body. An absent view means no original bytes are available. Never reconstruct bytes from text. Missing, removed, unsupported and truncated bodies discard all supplied evidence. Explicit encoding in the HAR remains unsupported.
+
+The per-entry and whole-archive byte ceilings also bound the supplied byte evidence separately. An oversized original excludes that row. Exceeding the aggregate evidence budget rejects the import. Run `ctest --preset core-debug -R '^body_source$'` to exercise these rules after reopening a project.
+
 ## Hand-checked example
 
 For this exact fixture the local reviewer approves all four rows with the label `delivery-options`, and body text on rows 1, 3 and 4 only. Each retained row has method GET, status 200, duration 12 ms and media type text/plain. The source ordinals distinguish otherwise identical metadata.

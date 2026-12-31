@@ -323,7 +323,7 @@ Record the reference version, test data, platforms, expected result and observed
 - [x] [MAP-103] **M2** · Separate whole-file rejection from recoverable entry exclusions and offer a [corrected-file retry](docs/project.md#importing-a-corrected-file) as a new revision.
 - [ ] [MAP-104] **M2** · Keep the selected example ID separate from the source ordinal and record its originating field and import policy version.
 - [x] [MAP-105] **M2** · Preserve per-side field names, value occurrences, source positions and absence reasons for [permitted request and response data](docs/har-v1.md#selected-saved-fields).
-- [ ] [MAP-106] **M2** · Record whether approved content came from preserved bytes, exported text or a derived display transformation.
+- [x] [MAP-106] **M2** · Record whether [approved content](docs/har-v1.md#body-representation) came from preserved bytes, exported text or a derived display transformation.
 - [ ] [MAP-107] **M2** · Store original timing precision, offset and phase availability alongside a normalized local timeline for saved entries.
 - [ ] [MAP-108] **M2** · Implement a versioned comparison for selected saved fields with explicit name matching, value ordering and missing-value rules.
 - [ ] [MAP-109] **M2** · Compare approved byte sequences by offset and expose changed spans, length differences and unavailable ranges without inferring original wire data.

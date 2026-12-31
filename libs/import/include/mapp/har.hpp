@@ -26,7 +26,18 @@ struct Approval {
 // Caller supplies decisions bound to this exact input, keyed by one-based source ordinal.
 using Review = std::function<std::optional<Approval>(std::size_t)>;
 
-// Optional local decisions bound to an archive, source row and one-based header position.
+// Only independently approved, byte-preserving sources can supply original octets.
+struct PreservedBytes {
+    std::string octets;
+    bool operator==(const PreservedBytes&) const = default;
+};
+struct DerivedDisplay {
+    bool operator==(const DerivedDisplay&) const = default;
+};
+using BodyEvidence = std::variant<std::monostate, PreservedBytes, DerivedDisplay>;
+enum class BodyRepresentation { unavailable, exported_text, preserved_bytes, derived_display };
+
+// Optional local decisions bound to an archive and source row.
 enum class FieldPermission { redact, keep };
 struct FieldChoice {
     std::string name;
@@ -35,6 +46,7 @@ struct FieldChoice {
 using FieldChoices = std::map<std::size_t, FieldChoice>;
 struct DetailApproval {
     FieldChoices request{}, response{};
+    BodyEvidence evidence{};
 };
 using DetailReview = std::map<std::size_t, DetailApproval>;
 
@@ -59,6 +71,9 @@ struct Record {
     BodyState body;
     std::string text; // Populated only for present text.
     std::vector<Field> request_fields{}, response_fields{};
+    BodyEvidence evidence{};
+    [[nodiscard]] BodyRepresentation representation() const noexcept;
+    [[nodiscard]] std::optional<std::string_view> original_bytes() const noexcept;
     bool operator==(const Record&) const = default;
 };
 

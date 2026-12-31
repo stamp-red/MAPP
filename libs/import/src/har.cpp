@@ -171,7 +171,8 @@ MediaType media_type(std::string_view raw) {
     return normalized == "application/json" ? MediaType::application_json : MediaType::unsupported;
 }
 
-void admit(Snapshot& snapshot, Entry& entry, std::size_t ordinal, const Review& review) {
+void admit(Snapshot& snapshot, Entry& entry, std::size_t ordinal, const Review& review,
+           const BodyEvidence& evidence, Limits& remaining) {
     const auto approved = review ? review(ordinal) : std::nullopt;
     const auto& method = entry.method;
     if (!approved || approved->method != method || approved->route.empty() ||
@@ -198,8 +199,18 @@ void admit(Snapshot& snapshot, Entry& entry, std::size_t ordinal, const Review& 
         } else if (approved->body == Permission::truncated) {
             row.body = BodyState::truncated;
         } else if (approved->body == Permission::approve) {
+            if (const auto* bytes = std::get_if<PreservedBytes>(&evidence)) {
+                if (bytes->octets.size() > remaining.entry_bytes) {
+                    snapshot.skipped.push_back({ordinal, Reason::oversize});
+                    return;
+                }
+                if (bytes->octets.size() > remaining.archive_bytes)
+                    throw ArchiveError::limit;
+                remaining.archive_bytes -= bytes->octets.size();
+            }
             row.body = BodyState::present;
             row.text = std::move(*entry.text);
+            row.evidence = evidence;
         }
     }
     row.request_fields = std::move(entry.request_fields);
@@ -220,17 +231,35 @@ void entries(Json& reader, Snapshot& snapshot, const Review& review, Limits limi
         const auto start = reader.position();
         Entry entry;
         const auto choice = details.find(ordinal);
-        entry.read(reader, choice == details.end() ? none : choice->second);
+        const auto& detail = choice == details.end() ? none : choice->second;
+        entry.read(reader, detail);
         if (reader.position() - start > limits.entry_bytes) {
             snapshot.skipped.push_back({ordinal, Reason::oversize});
         } else if (!entry.valid) {
             snapshot.skipped.push_back({ordinal, Reason::invalid});
         } else {
-            admit(snapshot, entry, ordinal, review);
+            admit(snapshot, entry, ordinal, review, detail.evidence, limits);
         }
     });
 }
 } // namespace
+
+BodyRepresentation Record::representation() const noexcept {
+    if (body != BodyState::present || media_type == MediaType::unavailable ||
+        media_type == MediaType::unsupported)
+        return BodyRepresentation::unavailable;
+    if (std::holds_alternative<PreservedBytes>(evidence))
+        return BodyRepresentation::preserved_bytes;
+    if (std::holds_alternative<DerivedDisplay>(evidence))
+        return BodyRepresentation::derived_display;
+    return BodyRepresentation::exported_text;
+}
+
+std::optional<std::string_view> Record::original_bytes() const noexcept {
+    if (representation() != BodyRepresentation::preserved_bytes)
+        return std::nullopt;
+    return std::get<PreservedBytes>(evidence).octets;
+}
 
 bool may_save_field_value(std::string_view name) {
     std::string lower(name);
