@@ -5,6 +5,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPainter>
 #include <QPalette>
 #include <QPlainTextEdit>
 #include <QScrollBar>
@@ -21,6 +22,25 @@ using namespace mapp;
 namespace {
 constexpr std::array savedProfiles{SavedProfile::lines_v1, SavedProfile::preserved_v1,
                                    SavedProfile::distinct_v1, SavedProfile::json_v1};
+
+class RegionLabel final : public QLabel {
+  public:
+    RegionLabel() {
+        setTextInteractionFlags(Qt::TextSelectableByKeyboard | Qt::TextSelectableByMouse);
+        setFocusPolicy(Qt::StrongFocus);
+        setMargin(4);
+    }
+
+  protected:
+    void paintEvent(QPaintEvent* event) override {
+        QLabel::paintEvent(event);
+        if (hasFocus()) {
+            QPainter painter(this);
+            painter.setPen(QPen(palette().windowText(), 2));
+            painter.drawRect(rect().adjusted(1, 1, -1, -1));
+        }
+    }
+};
 }
 class Evidence final : public QAbstractTableModel {
     struct Row {
@@ -150,22 +170,25 @@ Comparison::Comparison(QWidget* parent, Matcher matcher)
     values = new QWidget;
     auto* columns = new QHBoxLayout(values);
     columns->setContentsMargins(0, 0, 0, 0);
-    auto pane = [&](QString name, QString id) {
+    auto pane = [&](QString name, QString id, QLabel*& heading) {
         auto* column = new QVBoxLayout;
-        column->addWidget(new QLabel(name));
+        heading = new QLabel(name);
+        column->addWidget(heading);
         auto* text = new QPlainTextEdit;
         text->setObjectName(id);
         text->setAccessibleName(name);
         text->setReadOnly(true);
+        text->setTabChangesFocus(true);
         text->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
         text->setLineWrapMode(QPlainTextEdit::NoWrap);
         column->addWidget(text);
         columns->addLayout(column);
         return text;
     };
-    before = pane("A  ·  Before", "profileA");
-    after = pane("B  ·  After", "profileB");
-    summary = new QLabel;
+    before = pane("A  ·  Before", "profileA", beforeHeading);
+    after = pane("B  ·  After", "profileB", afterHeading);
+    summary = new RegionLabel;
+    summary->setAccessibleDescription("Comparison summary");
     summary->setObjectName("summary");
     auto font = summary->font();
     font.setPointSize(15);
@@ -179,6 +202,7 @@ Comparison::Comparison(QWidget* parent, Matcher matcher)
     table->setAccessibleName("Lines v1 comparison");
     evidence = new Evidence(table);
     table->setModel(evidence);
+    table->setTabKeyNavigation(false);
     table->setShowGrid(false);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->verticalHeader()->hide();
@@ -189,7 +213,8 @@ Comparison::Comparison(QWidget* parent, Matcher matcher)
     for (int i : {0, 3})
         table->setColumnWidth(i, 55);
     table->setColumnWidth(2, table->fontMetrics().horizontalAdvance("● Required") + 40);
-    certainty = new QLabel;
+    certainty = new RegionLabel;
+    certainty->setAccessibleDescription("Comparison explanation");
     certainty->setObjectName("certainty");
     for (auto* l : {summary, certainty}) {
         l->setTextFormat(Qt::PlainText);
@@ -202,6 +227,13 @@ Comparison::Comparison(QWidget* parent, Matcher matcher)
     layout->addWidget(table, 1);
     layout->addWidget(values, 1);
     layout->addWidget(certainty);
+    setTabOrder(table, before);
+    setTabOrder(before, after);
+    setTabOrder(after, certainty);
+    connect(table->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
+            &Comparison::updateLinePanes);
+    connect(evidence, &QAbstractItemModel::modelReset, this, &Comparison::updateLinePanes);
+    connect(evidence, &QAbstractItemModel::dataChanged, this, &Comparison::updateLinePanes);
     connect(profiles, &QTabBar::currentChanged, this, &Comparison::selectProfile);
     connect(pairing, &QComboBox::currentIndexChanged, this, [this](int n) {
         if (n >= 0) {
@@ -214,6 +246,47 @@ Comparison::Comparison(QWidget* parent, Matcher matcher)
     });
     clear();
 }
+void Comparison::focusRegion(bool backward) {
+    QList<QWidget*> regions;
+    if (table->isVisible() && evidence->rowCount())
+        regions << table;
+    else
+        regions << summary;
+    if (values->isVisible() && complete)
+        regions << before << after;
+    regions << certainty;
+    auto i = regions.indexOf(window()->focusWidget());
+    if (i < 0)
+        i = backward ? regions.size() - 1 : 0;
+    else
+        i = (i + (backward ? -1 : 1) + regions.size()) % regions.size();
+    regions[i]->setFocus(Qt::ShortcutFocusReason);
+}
+
+void Comparison::updateLinePanes() {
+    if (profiles->currentIndex() != 0)
+        return;
+    values->setVisible(evidence->rowCount() > 0);
+    if (!evidence->rowCount())
+        return;
+    auto show = [&](bool left, QLabel* heading, QPlainTextEdit* editor) {
+        const auto* line = currentLine(left);
+        auto title = QString(left ? "A  ·  Before" : "B  ·  After");
+        if (line)
+            title += QString("  ·  Line %1").arg(line->id.ordinal);
+        else if (table->currentIndex().isValid())
+            title += "  ·  Gap";
+        heading->setText(title);
+        editor->setAccessibleName(title);
+        editor->setPlainText(line ? QString::fromStdString(line->text) : QString());
+        editor->setPlaceholderText(!table->currentIndex().isValid() ? "Select a change"
+                                   : line                           ? "Empty line"
+                                                                    : "No line on this side");
+    };
+    show(true, beforeHeading, before);
+    show(false, afterHeading, after);
+}
+
 void Comparison::zoom(int percent) {
     auto fixed = QFontDatabase::systemFont(QFontDatabase::FixedFont);
     fixed.setPointSizeF(QFontInfo(fixed).pointSizeF() * percent / 100.0);
@@ -252,6 +325,12 @@ void Comparison::discardResult() {
     pairing->hide();
     before->clear();
     after->clear();
+    beforeHeading->setText("A  ·  Before");
+    afterHeading->setText("B  ·  After");
+    before->setAccessibleName(beforeHeading->text());
+    after->setAccessibleName(afterHeading->text());
+    before->setPlaceholderText({});
+    after->setPlaceholderText({});
     summary->clear();
     certainty->clear();
     evidence->reset();
@@ -298,6 +377,7 @@ void Comparison::selectProfile(int index) {
     const bool lines = index == 0;
     table->setVisible(lines);
     values->setVisible(!lines);
+    values->setMaximumHeight(lines ? 100 : QWIDGETSIZE_MAX);
     if (lines) {
         ordered();
         return;

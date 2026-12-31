@@ -73,6 +73,7 @@ class Workspace final : public QMainWindow {
     QAction* reverse;
     QList<QAction*> commands;
     void paletteDialog();
+    void restoreFocusOnClose(QDialog* dialog);
     void refresh();
     QString describe(const std::optional<Identity>& id) const;
     void refreshPins();

@@ -11,6 +11,7 @@ class DesktopTest : public QObject {
     Q_OBJECT
   private slots:
     void keyboard();
+    void regions();
     void readingView();
     void navigation();
     void savedFields();
@@ -316,6 +317,93 @@ void DesktopTest::readingView() {
     QVERIFY(!dialog->findChild<QCheckBox*>("foldLines")->isVisible());
     w.showSource(texts("new", "source"), {"new", 1}, "Replacement");
     QTRY_VERIFY(!QApplication::activeModalWidget());
+}
+
+void DesktopTest::regions() {
+    applyTheme();
+    QTemporaryDir root;
+    Preferences prefs(root.filePath("regions.json"));
+    Workspace w(prefs);
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    auto* list = w.findChild<QTableView*>("comparison");
+    auto* left = w.findChild<QPlainTextEdit*>("profileA");
+    auto* right = w.findChild<QPlainTextEdit*>("profileB");
+    auto* explanation = w.findChild<QLabel*>("certainty");
+    auto* summary = w.findChild<QLabel*>("summary");
+    const auto ctrl = Qt::ControlModifier;
+    key(Qt::Key_D, ctrl);
+    key(Qt::Key_A, Qt::AltModifier);
+    key(Qt::Key_Down);
+    key(Qt::Key_B, Qt::AltModifier);
+    key(Qt::Key_Return, ctrl);
+    key(Qt::Key_J, ctrl);
+    QTRY_VERIFY(list->hasFocus());
+    QCOMPARE(list->currentIndex().row(), 1);
+    QCOMPARE(left->toPlainText(), "standard");
+    QCOMPARE(right->toPlainText(), "standard");
+    QVERIFY(left->accessibleName().contains("Line 2"));
+    QVERIFY(right->accessibleName().contains("Line 1"));
+    auto cycle = [&](QWidget* start) {
+        for (auto* region : QList<QWidget*>{left, right, explanation, start}) {
+            key(Qt::Key_F6);
+            QTRY_VERIFY(region->hasFocus());
+        }
+        for (auto* region : QList<QWidget*>{explanation, right, left, start}) {
+            key(Qt::Key_F6, Qt::ShiftModifier);
+            QTRY_VERIFY(region->hasFocus());
+        }
+    };
+    cycle(list);
+    const auto cell = list->currentIndex();
+    auto closeDialog = [&](QWidget* prior, Qt::Key command) {
+        key(command, ctrl);
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        key(Qt::Key_Escape);
+        QTRY_VERIFY(prior->hasFocus());
+        QCOMPARE(list->currentIndex(), cell);
+        QCOMPARE(w.findChild<QComboBox*>("pairing")->currentIndex(), 1);
+    };
+    key(Qt::Key_F6);
+    key(Qt::Key_A, ctrl);
+    const auto selected = left->textCursor().selectedText();
+    QCOMPARE(selected, "standard");
+    closeDialog(left, Qt::Key_1);
+    QCOMPARE(left->textCursor().selectedText(), selected);
+    key(Qt::Key_Tab);
+    QTRY_VERIFY(right->hasFocus());
+    closeDialog(right, Qt::Key_2);
+    key(Qt::Key_F6);
+    QTRY_VERIFY(explanation->hasFocus());
+    capture(w, "keyboard-regions");
+    closeDialog(explanation, Qt::Key_T);
+    modal("", Qt::Key_Escape);
+    key(Qt::Key_Comma, ctrl);
+    QTRY_VERIFY(explanation->hasFocus());
+    QCOMPARE(list->currentIndex(), cell);
+    key(Qt::Key_F6);
+    key(Qt::Key_Up);
+    QVERIFY(right->accessibleName().contains("Gap"));
+    QVERIFY(right->toPlainText().isEmpty());
+    key(Qt::Key_X, ctrl | Qt::ShiftModifier);
+    QVERIFY(left->accessibleName().contains("Gap"));
+    QCOMPARE(right->toPlainText(), "standard");
+    modal("Focus history");
+    key(Qt::Key_K, ctrl);
+    QTRY_VERIFY(w.findChild<QTableView*>("history")->hasFocus());
+    key(Qt::Key_F6);
+    QTRY_VERIFY(list->hasFocus());
+    // Reach the tab strip by keyboard and change the profile.
+    for (int i = 0; i < 10 && !w.findChild<QTabBar*>("profiles")->hasFocus(); ++i)
+        key(Qt::Key_Backtab, Qt::ShiftModifier);
+    QVERIFY(w.findChild<QTabBar*>("profiles")->hasFocus());
+    key(Qt::Key_Right);
+    key(Qt::Key_F6);
+    QTRY_VERIFY(summary->hasFocus());
+    cycle(summary);
+    QVERIFY(!right->accessibleName().contains("Line"));
+    QVERIFY(!left->accessibleName().contains("Gap"));
 }
 
 void DesktopTest::keyboard() {

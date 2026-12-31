@@ -8,6 +8,7 @@
 #include <QListWidget>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QShortcut>
 #include <QStatusBar>
 #include <QTableView>
 #include <QVBoxLayout>
@@ -248,6 +249,13 @@ void Workspace::notebook() {
     panel->addWidget(details);
     auto* result = new Comparison;
     result->setObjectName("savedComparison");
+    for (bool reverse : {false, true}) {
+        auto* shortcut = new QShortcut(QKeySequence(reverse ? "Shift+F6" : "F6"), dialog);
+        connect(shortcut, &QShortcut::activated, result, [result, reverse] {
+            if (result->isVisible())
+                result->focusRegion(reverse);
+        });
+    }
     panel->addWidget(result, 1);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close);
     layout->addWidget(buttons);
