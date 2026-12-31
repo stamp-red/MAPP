@@ -216,6 +216,17 @@ bool migrate(sqlite3* db, Project::Open mode) {
             PRAGMA user_version=6;
         )sql");
     }
+    if (version < 7) {
+        execute(db, R"sql(
+            CREATE TABLE saved_case_id(
+                rev INTEGER NOT NULL, ordinal INTEGER NOT NULL,
+                value TEXT NOT NULL, field TEXT NOT NULL,
+                PRIMARY KEY(rev,ordinal),
+                FOREIGN KEY(rev,ordinal) REFERENCES entry(rev,ordinal)
+            );
+            PRAGMA user_version=7;
+        )sql");
+    }
     return version > 0 && version < Project::schema_version;
 }
 
@@ -305,6 +316,20 @@ void load_timings(sqlite3* db, std::int64_t revision, har::Snapshot& snapshot) {
             }
             ++column;
         }
+    }
+}
+
+constexpr auto case_select =
+    "SELECT ordinal,value,field FROM saved_case_id WHERE rev=? ORDER BY ordinal";
+
+void load_case_ids(sqlite3* db, std::int64_t revision, har::Snapshot& snapshot) {
+    Statement query(db, case_select);
+    query.number(1, revision);
+    while (query.next()) {
+        auto& row = saved_row(snapshot, query.integer(0));
+        require(!row.case_id);
+        row.case_id = har::CaseId{query.string(1), query.string(2), snapshot.policy};
+        require(row.case_id->valid());
     }
 }
 
@@ -417,6 +442,7 @@ Project::Project(const std::filesystem::path& file, Open mode, std::span<const s
                               "entry LIMIT 0");
         Statement revisions(db, "SELECT id,policy,evicted FROM revision LIMIT 0");
         Statement times(db, timing_select);
+        Statement cases(db, case_select);
         Statement fields(
             db, "SELECT rev,ordinal,side,position,name,state,value FROM saved_field LIMIT 0");
         Statement live_metadata(db, "SELECT id,evicted,generation FROM live_meta");
@@ -480,6 +506,7 @@ std::optional<Revision> Project::save(const har::Snapshot& snapshot, std::stop_t
                         "media,body,content,derived,original) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
     Statement field(db, "INSERT INTO saved_field VALUES(?,?,?,?,?,?,?)");
     Statement timing(db, "INSERT INTO saved_timing VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
+    Statement cases(db, "INSERT INTO saved_case_id(rev,ordinal,value,field) VALUES(?,?,?,?)");
     std::size_t previous = 0;
     for (const auto& row : snapshot.rows) {
         if (stop.stop_requested())
@@ -504,6 +531,14 @@ std::optional<Revision> Project::save(const har::Snapshot& snapshot, std::stop_t
         save_fields(field, key.number, row.ordinal, 0, row.request_fields);
         save_fields(field, key.number, row.ordinal, 1, row.response_fields);
         save_timing(timing, key.number, row);
+        if (const auto& id = row.case_id) {
+            require(id->valid() && id->policy == snapshot.policy);
+            cases.number(1, key.number);
+            cases.number(2, static_cast<std::int64_t>(row.ordinal));
+            cases.text(3, id->value);
+            cases.text(4, id->field);
+            cases.write();
+        }
     }
     previous = 0;
     for (auto skipped : snapshot.skipped) {
@@ -571,6 +606,7 @@ har::Snapshot Project::load(const Revision& revision) const {
     }
     load_fields(db, revision.number, result);
     load_timings(db, revision.number, result);
+    load_case_ids(db, revision.number, result);
     return result;
 }
 

@@ -10,6 +10,8 @@
 namespace mapp::har {
 namespace {
 using detail::Json;
+constexpr auto detail_policy = "review-details-v1";
+constexpr auto case_field = "entry._mappCaseId";
 
 // Transient fields from one source entry. This type never reaches the snapshot.
 struct Entry {
@@ -22,6 +24,7 @@ struct Entry {
     bool encoded = false;
     std::vector<Field> request_fields, response_fields;
     std::optional<Timing> timing;
+    std::optional<CaseId> case_id;
 
     void headers(Json& reader, const FieldChoices& choices, std::vector<Field>& fields) {
         if (fields.empty())
@@ -147,6 +150,12 @@ struct Entry {
         reader.object([&](std::string_view key) {
             if (key == "time") {
                 numeric(reader, duration);
+            } else if (approval.case_id && key == "_mappCaseId") {
+                if (reader.next() != '"')
+                    return reject_value(reader);
+                case_id = CaseId{reader.string(), case_field, detail_policy};
+                if (!case_id->valid())
+                    valid = false;
             } else if (approval.timing && (key == "startedDateTime" || key == "timings")) {
                 read_timing(reader, key);
             } else if (key == "request" && reader.next() == '{') {
@@ -248,6 +257,7 @@ void admit(Snapshot& snapshot, Entry& entry, std::size_t ordinal, const Review& 
     row.request_fields = std::move(entry.request_fields);
     row.response_fields = std::move(entry.response_fields);
     row.timing = std::move(entry.timing);
+    row.case_id = std::move(entry.case_id);
     snapshot.route_ordinals[row.route].push_back(ordinal);
     snapshot.rows.push_back(std::move(row));
 }
@@ -276,6 +286,13 @@ void entries(Json& reader, Snapshot& snapshot, const Review& review, Limits limi
     });
 }
 } // namespace
+
+bool CaseId::valid() const noexcept {
+    constexpr std::string_view allowed =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-";
+    return field == case_field && policy == detail_policy && !value.empty() &&
+           value.size() <= 128 && value.find_first_not_of(allowed) == value.npos;
+}
 
 BodyRepresentation Record::representation() const noexcept {
     if (body != BodyState::present || media_type == MediaType::unavailable ||
@@ -311,7 +328,7 @@ Result import_archive(std::istream& source, const Review& review, Limits limits,
     Json reader(source, limits.archive_bytes, stop);
     Snapshot snapshot;
     if (!details.empty())
-        snapshot.policy = "review-details-v1";
+        snapshot.policy = detail_policy;
     bool version = false, found = false;
     try {
         reader.next();
