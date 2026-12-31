@@ -27,6 +27,7 @@ class DesktopTest : public QObject {
     void savedFields();
     void timeline();
     void savedTimeline();
+    void phaseTimeline();
     void filteredTimeline();
     void hexNavigation();
     void hexBoundaries();
@@ -203,6 +204,141 @@ void DesktopTest::savedTimeline() {
     QCOMPARE(groups->index(1, 2).data().toInt(), 0);
     QVERIFY(label(w, "durationCounts").endsWith("Missing  3"));
     w.closeProject();
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+}
+
+void DesktopTest::phaseTimeline() {
+    applyTheme();
+    QTemporaryDir root;
+    const auto path = root.filePath("phases.db");
+    {
+        std::istringstream input(R"({"log":{"version":"1.2","entries":[
+          {"request":{"method":"GET"},"response":{"status":200},"time":30,
+           "startedDateTime":"2024-03-01T01:00:00.004999999+01:00",
+           "timings":{"blocked":0,"dns":1,"connect":3,"ssl":-1,"send":2,"wait":10,"receive":2}},
+          {"request":{"method":"GET"},"response":{"status":200},"time":22.25,
+           "startedDateTime":"2024-02-29T23:59:59.999999999Z",
+           "timings":{"blocked":2,"dns":3,"connect":6,"ssl":4,"send":1,"wait":5,"receive":3}},
+          {"request":{"method":"GET"},"response":{"status":200},"time":4,
+           "startedDateTime":"2024-03-01T00:00:00.009999999Z",
+           "timings":{"blocked":1,"dns":-1,"connect":2,"ssl":0,"send":0,"wait":1,"receive":0}},
+          {"request":{"method":"GET"},"response":{"status":200},"time":4,
+           "timings":{"blocked":0,"dns":1,"connect":1,"send":0,"wait":2,"receive":0}},
+          {"request":{"method":"GET"},"response":{"status":200},"time":0,
+           "startedDateTime":"2024-03-01T00:00:00Z"}
+        ]}})");
+        mapp::har::DetailReview details;
+        for (size_t i = 1; i <= 5; ++i)
+            details[i].timing = true;
+        auto approved = [](size_t) { return mapp::har::Approval{"GET", "delivery"}; };
+        auto data = mapp::har::import_archive(input, approved, {}, details);
+        mapp::Project file(QFile(path).filesystemFileName());
+        QVERIFY(file.save(std::get<Snapshot>(data)));
+    }
+    Preferences prefs(root.filePath("phases.json"));
+    Workspace w(prefs);
+    QVERIFY(w.openProject(path));
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    key(Qt::Key_T, Qt::ControlModifier);
+    auto* dialog = w.findChild<QDialog*>("durationTimeline");
+    QVERIFY(dialog);
+    auto* chart = dialog->findChild<QTableView*>("phaseRows");
+    auto* details = dialog->findChild<QTableWidget*>("phaseDetails");
+    auto* order = dialog->findChild<QComboBox*>("phaseOrder");
+    QVERIFY(chart && details && order);
+    key(Qt::Key_Tab, Qt::ControlModifier);
+    QTRY_VERIFY(chart->hasFocus());
+    auto* model = chart->model();
+    QCOMPARE(model->rowCount(), 5);
+    auto value = [&](int row, int col) { return model->index(row, col).data().toString(); };
+    auto cell = [&](int row, int col) { return details->item(row, col)->text(); };
+    QCOMPARE(value(0, 0), "2");
+    QCOMPARE(value(1, 5).toDouble(), 0.000001);
+    QCOMPARE(value(2, 0), "1");
+    QCOMPARE(value(2, 5), "5");
+    QCOMPARE(value(0, 5), "0");
+    QCOMPARE(value(0, 6), "22.25");
+    QCOMPARE(value(0, 7), "20");
+    QCOMPARE(cell(0, 2), value(0, 6));
+    QCOMPARE(cell(8, 2), value(0, 7));
+    QCOMPARE(cell(3, 0), "connect");
+    QCOMPARE(cell(3, 1), "5");
+    QCOMPARE(cell(3, 2), "6");
+    QCOMPARE(cell(4, 0), "ssl");
+    QCOMPARE(cell(4, 1), "Unknown");
+    QCOMPARE(cell(4, 2), "4");
+    QCOMPARE(cell(5, 1), "11");
+    const int axis = model->columnCount() - 1;
+    QVERIFY(model->headerData(axis, Qt::Horizontal).toString().contains("0 to 35 ms"));
+    QCOMPARE(model->index(0, axis).data(Qt::AccessibleTextRole).toString(),
+             "blocked 2, dns 3, connect 6, ssl 4, send 1, wait 5, receive 3");
+    // Measure both overlapping recorded bars on the shared 35 ms axis before and after sorting.
+    auto checkStart = [&](int row, int offset) {
+        const auto rect = chart->visualRect(model->index(row, axis));
+        auto image = chart->viewport()->grab(rect).toImage();
+        const auto scale = image.devicePixelRatio();
+        const auto role =
+            row == chart->currentIndex().row() ? QPalette::HighlightedText : QPalette::Text;
+        int first = 0;
+        while (first < image.width() &&
+               image.pixelColor(first, qRound(5 * scale)) != chart->palette().color(role))
+            ++first;
+        const auto expected = 6 + qRound((rect.width() - 13) * offset / 35.);
+        QVERIFY(qAbs(first / scale - expected) <= 1);
+    };
+    checkStart(0, 0);
+    checkStart(2, 5);
+    capture(*dialog, "phases");
+    key(Qt::Key_Backtab, Qt::ShiftModifier);
+    QTRY_VERIFY(order->hasFocus());
+    key(Qt::Key_Down);
+    key(Qt::Key_Tab);
+    QTRY_VERIFY(chart->hasFocus());
+    QCOMPARE(chart->currentIndex().row(), 1);
+    QCOMPARE(value(0, 0), "1");
+    QCOMPARE(value(0, 5), "5");
+    QCOMPARE(value(1, 0), "2");
+    QCOMPARE(value(1, 5), "0");
+    checkStart(1, 0);
+    checkStart(0, 5);
+    key(Qt::Key_Up);
+    QCOMPARE(cell(0, 1), value(0, 5));
+    QCOMPARE(cell(1, 2), "0");
+    QCOMPARE(cell(4, 2), "Unknown");
+    QVERIFY(model->index(0, axis).data(Qt::AccessibleTextRole).toString().contains("ssl Unknown"));
+    QCOMPARE(cell(8, 2), "18");
+    key(Qt::Key_Down);
+    key(Qt::Key_Down);
+    QVERIFY(label(*dialog, "phaseRecord").contains("#3"));
+    QCOMPARE(cell(2, 2), "Unknown");
+    QCOMPARE(cell(3, 1), "Unknown");
+    QCOMPARE(cell(3, 2), "2");
+    QCOMPARE(cell(8, 2), value(2, 7));
+    QCOMPARE(cell(8, 2), "Unknown");
+    key(Qt::Key_Tab);
+    QTRY_VERIFY(details->hasFocus());
+    key(Qt::Key_Down);
+    key(Qt::Key_Down);
+    key(Qt::Key_Right);
+    key(Qt::Key_Right);
+    QCOMPARE(details->currentItem()->text(), "Unknown");
+    auto* api = QAccessible::queryAccessibleInterface(details);
+    QVERIFY(api && api->tableInterface());
+    auto* accessible = api->tableInterface()->cellAt(2, 2);
+    QVERIFY(accessible);
+    QCOMPARE(accessible->text(QAccessible::Name), "Unknown");
+    key(Qt::Key_Backtab, Qt::ShiftModifier);
+    key(Qt::Key_Down);
+    QCOMPARE(value(3, axis), "Start unknown");
+    QCOMPARE(cell(0, 1), "Unknown");
+    QCOMPARE(cell(8, 2), "4");
+    key(Qt::Key_Tab, Qt::ControlModifier);
+    auto* durations = dialog->findChild<QTableView*>("durationRows");
+    QTRY_VERIFY(durations->hasFocus());
+    QCOMPARE(durations->currentIndex().data().toInt(), 4);
+    key(Qt::Key_Escape);
     QTRY_VERIFY(!QApplication::activeModalWidget());
 }
 
