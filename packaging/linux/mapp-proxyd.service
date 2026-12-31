@@ -1,5 +1,5 @@
 [Unit]
-Description=MAPP proxy service host (no listener until authorized Start)
+Description=MAPP proxy service host (local admin; data listener disabled)
 After=local-fs.target
 StartLimitIntervalSec=30s
 StartLimitBurst=3
@@ -8,6 +8,7 @@ StartLimitBurst=3
 Type=exec
 User=mapp
 Group=mapp
+SupplementaryGroups=mapp-admin
 ExecStart=/usr/sbin/mapp_proxyd
 Restart=on-abnormal
 RestartSec=2s
@@ -28,6 +29,7 @@ ProtectControlGroups=yes
 LockPersonality=yes
 RestrictSUIDSGID=yes
 MemoryDenyWriteExecute=yes
+LimitCORE=0
 
 [Install]
 WantedBy=multi-user.target
