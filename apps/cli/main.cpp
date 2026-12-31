@@ -2,6 +2,7 @@
 #include "history.hpp"
 #include "input.hpp"
 #include "json.hpp"
+#include "proxy.hpp"
 #include "mapp/lines.hpp"
 
 #include <iostream>
@@ -19,6 +20,7 @@ constexpr auto usage =
     "       mapp import FILE --policy review-v1 --project DB [--approve ORD METHOD LABEL BODY]...\n"
     "       mapp compare-saved DB LEFT_REV LEFT_ORD RIGHT_REV RIGHT_ORD\n"
     "BODY is approve, omit, redacted or truncated. No rows are approved by default.\n"
+    "       mapp proxy ... (run 'mapp proxy' for proxy commands)\n"
     "JSON includes both input texts. Use --explain with text output only.\n";
 
 int diagnostic(Outcome outcome, bool json, std::string_view side = {},
@@ -149,6 +151,8 @@ int run(int argc, char** argv, bool json) {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc >= 2 && std::string_view(argv[1]) == "proxy")
+        return mapp::cli::proxy_main(argc, argv);
     bool json = false;
     for (int i = 2; i + 1 < argc; ++i) {
         if (std::string_view(argv[i]) == "--format" && std::string_view(argv[i + 1]) == "json") {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mapp/live_exchange.hpp"
 #include "mapp/proxy/access.hpp"
 #include "mapp/proxy/ca.hpp"
 
@@ -60,6 +61,10 @@ struct ListenerConfig {
     // The origin trust file is independent of the interception CA.
     std::shared_ptr<LocalCa> inspection_ca;
     std::filesystem::path inspection_origin_ca_pem;
+    // Capture admission is durable before the first origin application byte.
+    // The label is a bounded caller-provided source name, not a credential.
+    std::shared_ptr<mapp::LiveCapture> capture;
+    std::string capture_source_label = "proxy";
 };
 
 struct ListenerStatus {
@@ -81,6 +86,9 @@ struct ListenerStatus {
     std::size_t origin_tls_handshake_failures = 0;
     std::size_t client_tls_handshake_failures = 0;
     TlsDiagnostic last_tls_diagnostic = TlsDiagnostic::none;
+    bool capture_enabled = false;
+    std::size_t capture_failures = 0;
+    std::size_t capture_admission_failures = 0;
     // Opaque CONNECT never exposes an application's encrypted payload.
     bool tunnel_payload_available = false;
 };

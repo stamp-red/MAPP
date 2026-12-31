@@ -1,0 +1,768 @@
+#include "proxy.hpp"
+
+#include "json.hpp"
+#include "mapp/live_history.hpp"
+#include "mapp/project.hpp"
+#include "mapp/proxy/access.hpp"
+#include "mapp/proxy/ca.hpp"
+#include "mapp/proxy/listener.hpp"
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <cctype>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <aclapi.h>
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+namespace mapp::cli {
+namespace {
+namespace fs = std::filesystem;
+using proxy::ListenerState;
+
+constexpr std::string_view proxy_usage =
+    "Usage: mapp proxy serve --project FILE --bearer-file FILE --http-origin PORT "
+    "[--https-origin PORT --origin-ca FILE --ca-store DIR --public-ca FILE]\n"
+    "       mapp proxy reopen --project FILE --revision NUMBER\n"
+    "Commands while serving: STATUS, HISTORY, FILTER TEXT, CLEAR, STOP, START, FREEZE, QUIT\n"
+    "Local loopback demo: keep project and CA state private; history includes route metadata.\n";
+
+struct ServeOptions {
+    fs::path project;
+    fs::path bearer_file;
+    std::uint16_t http_port = 0;
+    std::uint16_t https_port = 0;
+    fs::path origin_ca;
+    fs::path ca_store;
+    fs::path public_ca;
+};
+
+#ifdef _WIN32
+std::vector<unsigned char> current_user_token() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        throw std::runtime_error("Could not inspect proxy file security");
+    DWORD length = 0;
+    (void)GetTokenInformation(token, TokenUser, nullptr, 0, &length);
+    std::vector<unsigned char> bytes(length);
+    const bool loaded = length >= sizeof(TOKEN_USER) &&
+        GetTokenInformation(token, TokenUser, bytes.data(), length, &length) != 0;
+    CloseHandle(token);
+    if (!loaded)
+        throw std::runtime_error("Could not inspect proxy file security");
+    return bytes;
+}
+
+bool private_current_user_acl(const fs::path& path) {
+    const auto token_bytes = current_user_token();
+    const auto* user = reinterpret_cast<const TOKEN_USER*>(token_bytes.data());
+    PSID owner = nullptr;
+    PACL dacl = nullptr;
+    PSECURITY_DESCRIPTOR raw = nullptr;
+    auto native_path = path.wstring();
+    if (GetNamedSecurityInfoW(native_path.data(), SE_FILE_OBJECT,
+                              OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                              &owner, nullptr, &dacl, nullptr, &raw) != ERROR_SUCCESS)
+        return false;
+    std::unique_ptr<void, decltype(&LocalFree)> descriptor(raw, LocalFree);
+    if (!owner || !EqualSid(owner, user->User.Sid) || !dacl || dacl->AceCount == 0)
+        return false;
+    SECURITY_DESCRIPTOR_CONTROL control = 0;
+    DWORD revision = 0;
+    if (!GetSecurityDescriptorControl(raw, &control, &revision) ||
+        (control & SE_DACL_PROTECTED) == 0)
+        return false;
+    bool user_can_read = false;
+    for (DWORD index = 0; index < dacl->AceCount; ++index) {
+        void* entry = nullptr;
+        if (!GetAce(dacl, index, &entry))
+            return false;
+        const auto* header = static_cast<const ACE_HEADER*>(entry);
+        if (header->AceType == ACCESS_DENIED_ACE_TYPE)
+            continue;
+        if (header->AceType != ACCESS_ALLOWED_ACE_TYPE)
+            return false;
+        const auto* allowed = static_cast<const ACCESS_ALLOWED_ACE*>(entry);
+        auto* sid = static_cast<PSID>(const_cast<DWORD*>(&allowed->SidStart));
+        if (!EqualSid(user->User.Sid, sid))
+            return false;
+        user_can_read |= (allowed->Mask & (FILE_READ_DATA | GENERIC_READ | GENERIC_ALL)) != 0;
+    }
+    return user_can_read;
+}
+
+void restrict_current_user_acl(const fs::path& path) {
+    const auto token_bytes = current_user_token();
+    const auto* user = reinterpret_cast<const TOKEN_USER*>(token_bytes.data());
+    EXPLICIT_ACCESSW entry{};
+    entry.grfAccessPermissions = GENERIC_ALL;
+    entry.grfAccessMode = SET_ACCESS;
+    entry.grfInheritance = NO_INHERITANCE;
+    entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    entry.Trustee.TrusteeType = TRUSTEE_IS_USER;
+    entry.Trustee.ptstrName = reinterpret_cast<LPWSTR>(user->User.Sid);
+    PACL acl = nullptr;
+    if (SetEntriesInAclW(1, &entry, nullptr, &acl) != ERROR_SUCCESS || !acl)
+        throw std::runtime_error("Could not secure proxy lock file");
+    auto native_path = path.wstring();
+    const auto result = SetNamedSecurityInfoW(
+        native_path.data(), SE_FILE_OBJECT,
+        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION |
+            PROTECTED_DACL_SECURITY_INFORMATION,
+        user->User.Sid, nullptr, acl, nullptr);
+    LocalFree(acl);
+    if (result != ERROR_SUCCESS)
+        throw std::runtime_error("Could not secure proxy lock file");
+}
+#endif
+
+class CaptureLease {
+  public:
+    explicit CaptureLease(const fs::path& project) {
+        auto path = project;
+        path += ".proxy.lock";
+#ifdef _WIN32
+        handle_ = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                              nullptr);
+        if (handle_ == INVALID_HANDLE_VALUE)
+            throw std::runtime_error("Project proxy is already in use");
+        const bool existed = GetLastError() == ERROR_ALREADY_EXISTS;
+        const auto attributes = GetFileAttributesW(path.c_str());
+        BY_HANDLE_FILE_INFORMATION information{};
+        if (attributes == INVALID_FILE_ATTRIBUTES ||
+            (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
+            !GetFileInformationByHandle(handle_, &information) ||
+            information.nNumberOfLinks != 1) {
+            CloseHandle(handle_);
+            handle_ = INVALID_HANDLE_VALUE;
+            throw std::runtime_error("Unsafe proxy lock path");
+        }
+        try {
+            OVERLAPPED lock_region{};
+            if (!LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                            0, 1, 0, &lock_region))
+                throw std::runtime_error("Project proxy is already in use");
+            if (existed && !private_current_user_acl(path))
+                throw std::runtime_error("Unsafe proxy lock ACL");
+            if (!existed)
+                restrict_current_user_acl(path);
+            if (!private_current_user_acl(path))
+                throw std::runtime_error("Unsafe proxy lock ACL");
+        } catch (...) {
+            CloseHandle(handle_);
+            handle_ = INVALID_HANDLE_VALUE;
+            throw;
+        }
+#else
+        descriptor_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (descriptor_ < 0)
+            throw std::runtime_error("Could not open private proxy lock file");
+        struct stat information{};
+        if (::fstat(descriptor_, &information) != 0 || !S_ISREG(information.st_mode) ||
+            information.st_uid != ::geteuid() || (information.st_mode & 0077) != 0 ||
+            information.st_nlink != 1 || ::flock(descriptor_, LOCK_EX | LOCK_NB) != 0) {
+            ::close(descriptor_);
+            descriptor_ = -1;
+            throw std::runtime_error("Project proxy is already in use or lock is insecure");
+        }
+#endif
+    }
+
+    ~CaptureLease() {
+#ifdef _WIN32
+        if (handle_ != INVALID_HANDLE_VALUE)
+            CloseHandle(handle_);
+#else
+        if (descriptor_ >= 0)
+            ::close(descriptor_);
+#endif
+    }
+    CaptureLease(const CaptureLease&) = delete;
+    CaptureLease& operator=(const CaptureLease&) = delete;
+
+  private:
+#ifdef _WIN32
+    HANDLE handle_ = INVALID_HANDLE_VALUE;
+#else
+    int descriptor_ = -1;
+#endif
+};
+
+std::optional<std::uint16_t> parse_port(std::string_view value) {
+    unsigned parsed = 0;
+    const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
+    if (result.ec != std::errc{} || result.ptr != value.data() + value.size() ||
+        parsed == 0 || parsed > 65535)
+        return std::nullopt;
+    return static_cast<std::uint16_t>(parsed);
+}
+
+std::optional<std::int64_t> parse_revision(std::string_view value) {
+    std::int64_t parsed = 0;
+    const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
+    if (result.ec != std::errc{} || result.ptr != value.data() + value.size() || parsed <= 0)
+        return std::nullopt;
+    return parsed;
+}
+
+bool parse_serve(int argc, char** argv, ServeOptions& options) {
+    if (argc < 9 || argc % 2 == 0)
+        return false;
+    bool project = false, bearer = false, http = false;
+    bool https = false, origin_ca = false, ca_store = false, public_ca = false;
+    for (int index = 3; index + 1 < argc; index += 2) {
+        const std::string_view name(argv[index]);
+        const std::string_view value(argv[index + 1]);
+        if (value.empty() || value.starts_with("--"))
+            return false;
+        if (name == "--project" && !project) {
+            options.project = std::string(value);
+            project = true;
+        } else if (name == "--bearer-file" && !bearer) {
+            options.bearer_file = std::string(value);
+            bearer = true;
+        } else if (name == "--http-origin" && !http) {
+            const auto port = parse_port(value);
+            if (!port)
+                return false;
+            options.http_port = *port;
+            http = true;
+        } else if (name == "--https-origin" && !https) {
+            const auto port = parse_port(value);
+            if (!port)
+                return false;
+            options.https_port = *port;
+            https = true;
+        } else if (name == "--origin-ca" && !origin_ca) {
+            options.origin_ca = std::string(value);
+            origin_ca = true;
+        } else if (name == "--ca-store" && !ca_store) {
+            options.ca_store = std::string(value);
+            ca_store = true;
+        } else if (name == "--public-ca" && !public_ca) {
+            options.public_ca = std::string(value);
+            public_ca = true;
+        } else {
+            return false;
+        }
+    }
+    return project && bearer && http &&
+           (https == origin_ca && https == ca_store && https == public_ca);
+}
+
+std::optional<std::string> read_bearer_file(const fs::path& path) {
+    std::error_code error;
+    if (fs::is_symlink(fs::symlink_status(path, error)) || error ||
+        !fs::is_regular_file(path, error) || error)
+        return std::nullopt;
+#ifdef __linux__
+    const auto mode = fs::status(path, error).permissions();
+    if (error || (mode & (fs::perms::group_all | fs::perms::others_all)) != fs::perms::none)
+        return std::nullopt;
+#elif defined(_WIN32)
+    if (!private_current_user_acl(path))
+        return std::nullopt;
+#endif
+    const auto size = fs::file_size(path, error);
+    if (error || size < 64 || size > 66)
+        return std::nullopt;
+    std::ifstream source(path, std::ios::binary);
+    if (!source)
+        return std::nullopt;
+    std::string token(std::istreambuf_iterator<char>{source}, std::istreambuf_iterator<char>{});
+    if (token.ends_with("\r\n"))
+        token.resize(token.size() - 2);
+    else if (token.ends_with('\n'))
+        token.pop_back();
+    if (token.size() != 64 ||
+        !std::all_of(token.begin(), token.end(), [](char ch) {
+            return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+        }))
+        return std::nullopt;
+    return token;
+}
+
+bool safe_public_export_target(const ServeOptions& options) {
+    std::error_code error;
+    const auto target = fs::absolute(options.public_ca, error);
+    if (error)
+        return false;
+    const auto type = fs::symlink_status(target, error);
+    const bool exists = !error && fs::exists(type);
+    if (exists) {
+        if (!fs::is_regular_file(type) || fs::hard_link_count(target, error) != 1 || error)
+            return false;
+    } else if (error && error != std::errc::no_such_file_or_directory) {
+        return false;
+    }
+    const auto normalized_target = fs::weakly_canonical(target, error);
+    if (error)
+        return false;
+    auto lock_path = options.project;
+    lock_path += ".proxy.lock";
+    const std::array<fs::path, 6> protected_files = {
+        options.project,
+        options.bearer_file,
+        options.origin_ca,
+        options.ca_store / "ca-state.bin",
+        options.ca_store / "ca.lock",
+        lock_path,
+    };
+    for (const auto& protected_file : protected_files) {
+        const auto normalized_protected = fs::weakly_canonical(protected_file, error);
+        if (error || normalized_target == normalized_protected)
+            return false;
+        if (exists && fs::exists(protected_file, error) &&
+            fs::equivalent(target, protected_file, error))
+            return false;
+        if (error)
+            return false;
+    }
+    return true;
+}
+
+std::optional<fs::path> private_project_path(const fs::path& supplied) {
+    std::error_code error;
+    const auto type = fs::symlink_status(supplied, error);
+    if (!error && fs::exists(type)) {
+        if (!fs::is_regular_file(type) || fs::hard_link_count(supplied, error) != 1 || error)
+            return std::nullopt;
+    } else if (error && error != std::errc::no_such_file_or_directory) {
+        return std::nullopt;
+    }
+    const auto normalized = fs::weakly_canonical(supplied, error);
+    if (error)
+        return std::nullopt;
+    return normalized;
+}
+
+std::string_view state_name(ListenerState state) {
+    switch (state) {
+    case ListenerState::stopped: return "stopped";
+    case ListenerState::running: return "running";
+    case ListenerState::draining: return "draining";
+    case ListenerState::faulted: return "faulted";
+    }
+    return "unknown";
+}
+
+std::string_view tls_diagnostic_name(proxy::TlsDiagnostic diagnostic) {
+    using proxy::TlsDiagnostic;
+    switch (diagnostic) {
+    case TlsDiagnostic::none: return "none";
+    case TlsDiagnostic::origin_untrusted: return "origin_untrusted";
+    case TlsDiagnostic::origin_expired: return "origin_expired";
+    case TlsDiagnostic::origin_name_mismatch: return "origin_name_mismatch";
+    case TlsDiagnostic::origin_handshake_failed: return "origin_handshake_failed";
+    case TlsDiagnostic::client_handshake_failed: return "client_handshake_failed";
+    case TlsDiagnostic::local_certificate_unavailable: return "local_certificate_unavailable";
+    }
+    return "unknown";
+}
+
+std::string_view outcome_name(LiveOutcome outcome) {
+    switch (outcome) {
+    case LiveOutcome::in_flight: return "in_flight";
+    case LiveOutcome::complete: return "complete";
+    case LiveOutcome::dropped: return "dropped";
+    case LiveOutcome::cancelled: return "cancelled";
+    case LiveOutcome::incomplete: return "incomplete";
+    case LiveOutcome::failed: return "failed";
+    }
+    return "unknown";
+}
+
+std::string_view availability_name(LiveBodyAvailability availability) {
+    switch (availability) {
+    case LiveBodyAvailability::none: return "none";
+    case LiveBodyAvailability::omitted_by_policy: return "omitted_by_policy";
+    case LiveBodyAvailability::truncated_by_limit: return "truncated_by_limit";
+    case LiveBodyAvailability::unavailable_passthrough: return "unavailable_passthrough";
+    case LiveBodyAvailability::incomplete_transfer: return "incomplete_transfer";
+    }
+    return "unknown";
+}
+
+void write_body(const LiveBody& body) {
+    std::cout << "{\"availability\":";
+    quote(std::cout, availability_name(body.availability));
+    std::cout << ",\"observed_bytes\":" << body.observed_bytes
+              << ",\"retained_bytes\":" << body.retained_bytes
+              << ",\"known_total\":";
+    if (body.known_total)
+        std::cout << *body.known_total;
+    else
+        std::cout << "null";
+    std::cout << ",\"omitted_ranges\":[";
+    const char* separator = "";
+    for (const auto& range : body.omitted_ranges) {
+        std::cout << separator << "{\"offset\":" << range.offset
+                  << ",\"length\":" << range.length << '}';
+        separator = ",";
+    }
+    std::cout << "]}";
+}
+
+void write_headers(const std::vector<LiveHeader>& headers) {
+    std::cout << '[';
+    const char* separator = "";
+    for (const auto& header : headers) {
+        std::string name;
+        name.reserve(header.name.size());
+        for (unsigned char character : header.name)
+            name.push_back(static_cast<char>(std::tolower(character)));
+        // Defense in depth for a capture writer that accidentally hands us a
+        // proxy credential; preserve other duplicate field order.
+        if (name == "proxy-authorization")
+            continue;
+        const bool sensitive = name == "authorization" || name == "cookie" ||
+                               name == "set-cookie";
+        std::cout << separator << "{\"name\":";
+        quote(std::cout, header.name);
+        std::cout << ",\"value\":";
+        quote(std::cout, sensitive ? std::string_view("[redacted]")
+                                   : std::string_view(header.value));
+        std::cout << '}';
+        separator = ",";
+    }
+    std::cout << ']';
+}
+
+void write_request(const std::optional<LiveRequest>& request) {
+    if (!request) {
+        std::cout << "null";
+        return;
+    }
+    std::cout << "{\"method\":";
+    quote(std::cout, request->method);
+    std::cout << ",\"target\":";
+    quote(std::cout, request->target);
+    std::cout << ",\"headers\":";
+    write_headers(request->headers);
+    std::cout << ",\"body\":";
+    write_body(request->body);
+    std::cout << '}';
+}
+
+void write_response(const std::optional<LiveResponse>& response) {
+    if (!response) {
+        std::cout << "null";
+        return;
+    }
+    std::cout << "{\"status\":" << response->status << ",\"headers\":";
+    write_headers(response->headers);
+    std::cout << ",\"body\":";
+    write_body(response->body);
+    std::cout << '}';
+}
+
+void write_exchange(const LiveExchange& row) {
+    std::cout << "{\"id\":" << row.id << ",\"generation\":" << row.start.generation
+              << ",\"connection_id\":" << row.start.connection_id << ",\"scheme\":";
+    quote(std::cout, row.start.scheme == LiveScheme::https ? "https" : "http");
+    std::cout << ",\"protocol\":";
+    quote(std::cout, row.start.protocol);
+    std::cout << ",\"destination\":";
+    quote(std::cout, row.start.destination);
+    std::cout << ",\"source\":";
+    quote(std::cout, row.start.source_label);
+    std::cout << ",\"started_ms\":" << row.start.started_at.time_since_epoch().count()
+              << ",\"original_request\":";
+    write_request(row.start.original_request);
+    std::cout << ",\"transmitted_request\":";
+    write_request(row.transmitted_request);
+    std::cout << ",\"received_response\":";
+    write_response(row.received_response);
+    std::cout << ",\"delivered_response\":";
+    write_response(row.delivered_response);
+    std::cout << ",\"outcome\":";
+    quote(std::cout, outcome_name(row.outcome));
+    std::cout << ",\"duration_ms\":";
+    if (row.duration_ms)
+        std::cout << *row.duration_ms;
+    else
+        std::cout << "null";
+    std::cout << '}';
+}
+
+void write_snapshot(const LiveSnapshot& all, const LiveSnapshot& selected,
+                    std::string_view event) {
+    std::cout << "{\"event\":";
+    quote(std::cout, event);
+    std::cout << ",\"admitted\":" << all.rows.size() + all.evicted
+              << ",\"evicted\":" << all.evicted
+              << ",\"retained\":" << all.rows.size()
+              << ",\"hidden\":" << all.rows.size() - selected.rows.size()
+              << ",\"visible\":" << selected.rows.size() << ",\"rows\":[";
+    const char* separator = "";
+    for (const auto& row : selected.rows) {
+        std::cout << separator;
+        write_exchange(row);
+        separator = ",";
+    }
+    std::cout << "]}\n" << std::flush;
+}
+
+void write_status(const proxy::ListenerStatus& status, const ServeOptions& options,
+                  std::string_view event) {
+    std::cout << "{\"event\":";
+    quote(std::cout, event);
+    std::cout << ",\"state\":";
+    quote(std::cout, state_name(status.state));
+    std::cout << ",\"port\":" << status.port
+              << ",\"active\":" << status.active_connections
+              << ",\"connection_limit\":" << status.connection_limit
+              << ",\"idle_timeout_ms\":" << status.idle_timeout.count()
+              << ",\"generation\":" << status.generation << ",\"bind\":";
+    quote(std::cout, status.bind_address);
+    std::cout << ",\"http_origin\":";
+    quote(std::cout, "127.0.0.1:" + std::to_string(options.http_port));
+    std::cout << ",\"https_inspection_origin\":";
+    if (options.https_port)
+        quote(std::cout, "127.0.0.1:" + std::to_string(options.https_port));
+    else
+        std::cout << "null";
+    std::cout << ",\"tls_inspection_enabled\":"
+              << (status.tls_inspection_enabled ? "true" : "false")
+              << ",\"active_inspections\":" << status.active_inspections
+              << ",\"origin_tls_verification_failures\":"
+              << status.origin_tls_verification_failures
+              << ",\"origin_tls_handshake_failures\":"
+              << status.origin_tls_handshake_failures
+              << ",\"client_tls_handshake_failures\":"
+              << status.client_tls_handshake_failures
+              << ",\"last_tls_diagnostic\":";
+    quote(std::cout, tls_diagnostic_name(status.last_tls_diagnostic));
+    std::cout
+              << ",\"capture_enabled\":" << (status.capture_enabled ? "true" : "false")
+              << ",\"capture_failures\":" << status.capture_failures
+              << ",\"capture_admission_failures\":" << status.capture_admission_failures
+              << "}\n" << std::flush;
+}
+
+void write_error(std::string_view reason) {
+    std::cout << "{\"event\":\"error\",\"reason\":";
+    quote(std::cout, reason);
+    std::cout << "}\n" << std::flush;
+}
+
+void export_public_ca(const fs::path& file, const proxy::LocalCa& ca) {
+    std::ofstream output(file, std::ios::binary | std::ios::trunc);
+    output << ca.public_certificate_pem();
+    output.close();
+    if (!output)
+        throw std::runtime_error("public CA export failed");
+}
+
+int serve(const ServeOptions& options) {
+    auto token = read_bearer_file(options.bearer_file);
+    if (!token) {
+        std::cerr << "Proxy bearer file is invalid or insecure.\n";
+        return 2;
+    }
+    const auto project_path = private_project_path(options.project);
+    if (!project_path) {
+        std::cerr << "Proxy project path is unsafe.\n";
+        return 2;
+    }
+#ifdef __linux__
+    // The demo creates its project and public trust export under the current
+    // user's permissions. Reject an existing project readable by other users.
+    (void)::umask(0077);
+    struct stat parent_information{};
+    if (::stat(project_path->parent_path().c_str(), &parent_information) != 0 ||
+        !S_ISDIR(parent_information.st_mode) ||
+        parent_information.st_uid != ::geteuid() ||
+        (parent_information.st_mode & 0077) != 0) {
+        std::cerr << "Proxy project directory is insecure.\n";
+        return 2;
+    }
+    std::error_code mode_error;
+    if (fs::exists(*project_path, mode_error)) {
+        const auto mode = fs::status(*project_path, mode_error).permissions();
+        if (mode_error ||
+            (mode & (fs::perms::group_all | fs::perms::others_all)) != fs::perms::none) {
+            std::cerr << "Proxy project file is insecure.\n";
+            return 2;
+        }
+    } else if (mode_error) {
+        std::cerr << "Proxy project path is invalid.\n";
+        return 2;
+    }
+#endif
+#ifdef _WIN32
+    if (!private_current_user_acl(project_path->parent_path()) ||
+        (fs::exists(*project_path) && !private_current_user_acl(*project_path))) {
+        std::cerr << "Proxy project storage ACL is insecure.\n";
+        return 2;
+    }
+#endif
+    if (options.https_port && !safe_public_export_target(options)) {
+        std::cerr << "Public CA export target is unsafe.\n";
+        return 2;
+    }
+    CaptureLease lease(*project_path);
+    Project project(*project_path);
+#ifdef _WIN32
+    restrict_current_user_acl(*project_path);
+    if (!private_current_user_acl(*project_path))
+        throw std::runtime_error("Could not secure proxy project storage");
+#endif
+    proxy::Listener listener;
+    proxy::ListenerConfig config;
+    config.project_id = project.id();
+    config.generation = project.reserve_live_generation();
+    config.bind_address = "127.0.0.1";
+    config.port = 0;
+    config.connection_limit = 16;
+    config.idle_timeout = std::chrono::seconds(5);
+    proxy::AccessConfig access;
+    access.project_id = config.project_id;
+    access.generation = config.generation;
+    access.bearer_token = std::move(*token);
+    access.origins.push_back({"127.0.0.1", options.http_port});
+    if (options.https_port) {
+        config.inspection_ca = std::make_shared<proxy::LocalCa>(
+            proxy::LocalCa::open_or_create(options.ca_store));
+        config.inspection_origin_ca_pem = fs::absolute(options.origin_ca);
+        access.tls_inspection.push_back({"localhost", options.https_port,
+                                         {"127.0.0.1", options.https_port}});
+        export_public_ca(options.public_ca, *config.inspection_ca);
+    }
+    config.forwarding_access = std::move(access);
+    auto history = std::make_shared<LiveHistory>(project, config.generation);
+    config.capture = history;
+    auto started = listener.start(config);
+    if (!started) {
+        std::cerr << "Proxy listener could not start.\n";
+        return 3;
+    }
+    const auto requested_restart_port = started.status.port;
+    write_status(started.status, options, "ready");
+    std::string filter;
+    std::string command;
+    while (std::getline(std::cin, command)) {
+        try {
+            if (command == "STATUS") {
+                write_status(listener.status(), options, "status");
+            } else if (command == "HISTORY" || command == "CLEAR" ||
+                       command.starts_with("FILTER ")) {
+                if (command == "CLEAR")
+                    filter.clear();
+                else if (command.starts_with("FILTER "))
+                    filter = command.substr(7);
+                const auto all = history->snapshot();
+                auto selected = all;
+                if (!filter.empty()) {
+                    std::erase_if(selected.rows, [&filter](const LiveExchange& row) {
+                        return row.start.original_request.target.find(filter) ==
+                               std::string::npos;
+                    });
+                }
+                write_snapshot(all, selected, command == "HISTORY" ? "history"
+                                                  : command == "CLEAR" ? "clear" : "filter");
+            } else if (command == "STOP") {
+                (void)listener.stop(std::chrono::milliseconds(1000));
+                write_status(listener.status(), options, "stopped");
+            } else if (command == "START") {
+                if (listener.status().state != ListenerState::stopped) {
+                    write_error("already-running");
+                    continue;
+                }
+                const auto next_generation = project.reserve_live_generation();
+                auto next_history = std::make_shared<LiveHistory>(project, next_generation);
+                config.generation = next_generation;
+                config.port = requested_restart_port;
+                config.forwarding_access->generation = next_generation;
+                config.capture = next_history;
+                started = listener.start(config);
+                if (!started) {
+                    write_error("start-failed");
+                    continue;
+                }
+                history = std::move(next_history);
+                write_status(started.status, options, "ready");
+            } else if (command == "FREEZE") {
+                if (listener.status().state != ListenerState::stopped) {
+                    write_error("stop-before-freeze");
+                    continue;
+                }
+                history->recover_inflight();
+                const auto revision = history->freeze();
+                std::cout << "{\"event\":\"frozen\",\"revision\":" << revision.number
+                          << "}\n" << std::flush;
+            } else if (command == "QUIT") {
+                (void)listener.stop(std::chrono::milliseconds(1000));
+                std::cout << "{\"event\":\"bye\"}\n" << std::flush;
+                return 0;
+            } else {
+                write_error("unknown-command");
+            }
+        } catch (const std::exception&) {
+            write_error("operation-failed");
+        }
+    }
+    (void)listener.stop(std::chrono::milliseconds(1000));
+    return 0;
+}
+
+int reopen(const fs::path& project_file, std::int64_t revision_number) {
+    Project project(project_file, Project::Open::existing);
+    const auto snapshot = project.load_live({project.id(), revision_number});
+    write_snapshot(snapshot, snapshot, "reopened");
+    return 0;
+}
+} // namespace
+
+int proxy_main(int argc, char** argv) {
+    if (argc < 3) {
+        std::cerr << proxy_usage;
+        return 2;
+    }
+    try {
+        if (std::string_view(argv[2]) == "serve") {
+            ServeOptions options;
+            if (!parse_serve(argc, argv, options)) {
+                std::cerr << proxy_usage;
+                return 2;
+            }
+            return serve(options);
+        }
+        if (std::string_view(argv[2]) == "reopen" && argc == 7 &&
+            std::string_view(argv[3]) == "--project" &&
+            std::string_view(argv[5]) == "--revision") {
+            const auto revision = parse_revision(argv[6]);
+            if (revision)
+                return reopen(argv[4], *revision);
+        }
+        std::cerr << proxy_usage;
+        return 2;
+    } catch (const std::exception&) {
+        std::cerr << "Proxy operation failed.\n";
+        return 3;
+    }
+}
+} // namespace mapp::cli

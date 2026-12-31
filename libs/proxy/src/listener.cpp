@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <condition_variable>
 #include <exception>
 #include <fstream>
@@ -49,6 +50,97 @@ constexpr std::size_t max_buffered_forwarding_connections = 16;
 constexpr std::size_t tunnel_chunk_bytes = 16 * 1024;
 constexpr char tunnel_established[] = "HTTP/1.1 200 Connection Established\r\n\r\n";
 static_assert(std::is_nothrow_move_constructible_v<ListenerStatus>);
+
+std::string lower_ascii(std::string_view value);
+
+bool valid_capture_source_label(std::string_view label) {
+    return !label.empty() && label.size() <= 64 &&
+           std::all_of(label.begin(), label.end(),
+                       [](unsigned char c) { return c >= 0x21 && c <= 0x7e; });
+}
+
+std::vector<mapp::LiveHeader> capture_headers(const http::fields& fields) {
+    std::vector<mapp::LiveHeader> headers;
+    for (const auto& field : fields) {
+        const auto name =
+            lower_ascii(std::string_view(field.name_string().data(), field.name_string().size()));
+        // The proxy credential is never an application history field.
+        if (name == "proxy-authorization" || name == "proxy-authenticate")
+            continue;
+        // Keep only bounded, explicitly benign values on the observer surface.
+        // The project writer repeats this projection before persistence.
+        const auto value = std::string_view(field.value().data(), field.value().size());
+        const bool printable = value.size() <= 256 &&
+                               std::all_of(value.begin(), value.end(),
+                                           [](unsigned char c) { return c >= 0x20 && c <= 0x7e; });
+        const bool benign = name == "content-type" || name == "content-length" ||
+                            name == "accept" || name == "user-agent" || name == "x-fixture-id" ||
+                            name == "x-repeat";
+        const bool numeric_length =
+            name != "content-length" ||
+            (!value.empty() && std::all_of(value.begin(), value.end(),
+                                           [](unsigned char c) { return c >= '0' && c <= '9'; }));
+        headers.push_back(
+            {std::string(field.name_string().data(), field.name_string().size()),
+             benign && printable && numeric_length ? std::string(value) : "[redacted]"});
+    }
+    return headers;
+}
+
+template <class Message> mapp::LiveBody capture_body(const Message& message) {
+    const auto size = static_cast<std::uint64_t>(message.body().size());
+    mapp::LiveBody body;
+    body.observed_bytes = size;
+    body.retained_bytes = 0;
+    body.known_total = size;
+    if (size != 0) {
+        body.availability = mapp::LiveBodyAvailability::omitted_by_policy;
+        body.omitted_ranges.push_back({0, size});
+    }
+    return body;
+}
+
+mapp::LiveRequest capture_request(const Request& request) {
+    mapp::LiveRequest result;
+    result.method = std::string(request.method_string().data(), request.method_string().size());
+    result.target = std::string(request.target().data(), request.target().size());
+    if (const auto query = result.target.find('?'); query != std::string::npos)
+        result.target = result.target.substr(0, query + 1) + "[redacted]";
+    result.headers = capture_headers(request.base());
+    result.body = capture_body(request);
+    return result;
+}
+
+mapp::LiveResponse capture_response(const Response& response, bool complete_body, bool no_body) {
+    mapp::LiveResponse result;
+    result.status = response.result_int();
+    result.headers = capture_headers(response.base());
+    result.body = capture_body(response);
+    std::optional<std::uint64_t> advertised;
+    if (response.has_content_length()) {
+        const auto value = response.base()[http::field::content_length];
+        std::uint64_t parsed = 0;
+        const auto conversion = std::from_chars(value.data(), value.data() + value.size(), parsed);
+        if (conversion.ec == std::errc{} && conversion.ptr == value.data() + value.size())
+            advertised = parsed;
+    }
+    if (no_body) {
+        result.body = {};
+        result.body.known_total = 0;
+    } else if (!complete_body) {
+        result.body.availability = mapp::LiveBodyAvailability::incomplete_transfer;
+        result.body.known_total = advertised;
+    } else if (advertised) {
+        result.body.known_total = *advertised;
+    }
+    return result;
+}
+
+std::string capture_destination(const AllowedOrigin& origin) {
+    if (origin.address.find(':') != std::string::npos)
+        return "[" + origin.address + "]:" + std::to_string(origin.port);
+    return origin.address + ":" + std::to_string(origin.port);
+}
 
 TlsDiagnostic origin_tls_diagnostic(long verify_result) {
     switch (verify_result) {
@@ -256,6 +348,11 @@ struct Session : std::enable_shared_from_this<Session> {
     asio::steady_timer timer;
     const std::chrono::milliseconds idle_timeout;
     std::shared_ptr<const AccessGate> access;
+    std::shared_ptr<mapp::LiveCapture> capture;
+    std::string capture_source_label;
+    std::optional<std::uint64_t> exchange_id;
+    std::chrono::steady_clock::time_point exchange_started{};
+    bool capture_gap = false;
     beast::flat_buffer client_buffer;
     beast::flat_buffer upstream_buffer;
     std::unique_ptr<http::request_parser<http::dynamic_body>> request_parser;
@@ -267,6 +364,8 @@ struct Session : std::enable_shared_from_this<Session> {
     http::fields outbound_trailers;
     std::unique_ptr<http::response_parser<http::dynamic_body>> response_parser;
     std::unique_ptr<Response> response;
+    std::vector<mapp::LiveHeader> origin_response_headers;
+    bool origin_response_headers_set = false;
     std::unique_ptr<http::response_serializer<http::dynamic_body>> response_serializer;
     std::vector<std::string> response_trailer_names;
     http::fields outbound_response_trailers;
@@ -327,6 +426,13 @@ struct Session : std::enable_shared_from_this<Session> {
     void response_sent(bool interim);
     void send_error(http::status status);
     void close();
+    bool admit_capture();
+    void capture_transmitted_request();
+    void capture_received_response(const Response& origin, bool complete_body);
+    void capture_delivered_response();
+    void capture_delivered_error_response();
+    void finish_capture(mapp::LiveOutcome outcome);
+    void note_capture_failure(bool admission);
 
     template <class Function> void with_client_stream(Function&& function) {
         if (inspection_active)
@@ -353,6 +459,8 @@ struct Run : std::enable_shared_from_this<Run> {
     const std::string project_id;
     const std::uint64_t generation;
     std::shared_ptr<const AccessGate> access;
+    std::shared_ptr<mapp::LiveCapture> capture;
+    std::string capture_source_label;
     std::shared_ptr<LocalCa> inspection_ca;
     std::optional<LocalCa::ListenerLease> inspection_lease;
     std::unique_ptr<ssl::context> origin_tls_context;
@@ -365,6 +473,8 @@ struct Run : std::enable_shared_from_this<Run> {
     std::atomic<std::size_t> origin_tls_verification_failures{0};
     std::atomic<std::size_t> origin_tls_handshake_failures{0};
     std::atomic<std::size_t> client_tls_handshake_failures{0};
+    std::atomic<std::size_t> capture_failures{0};
+    std::atomic<std::size_t> capture_admission_failures{0};
     std::atomic<TlsDiagnostic> last_tls_diagnostic{TlsDiagnostic::none};
     std::atomic<bool> worker_failed{false};
     std::atomic<bool> worker_finished{false};
@@ -374,6 +484,7 @@ struct Run : std::enable_shared_from_this<Run> {
 
     Run(const ListenerConfig& config, std::shared_ptr<const AccessGate> gate)
         : project_id(config.project_id), generation(config.generation), access(std::move(gate)),
+          capture(config.capture), capture_source_label(config.capture_source_label),
           connection_limit(config.connection_limit), idle_timeout(config.idle_timeout) {
         if (config.forwarding_access && !config.forwarding_access->tls_inspection.empty()) {
             inspection_ca = config.inspection_ca;
@@ -498,7 +609,8 @@ Session::Session(std::shared_ptr<Run> run, std::size_t session_id, tcp::socket a
                  std::chrono::milliseconds idle_timeout)
     : owner(run), project_id(run->project_id), generation(run->generation), id(session_id),
       socket(std::move(accepted)), timer(socket.get_executor()), idle_timeout(idle_timeout),
-      access(run->access), client_buffer(max_request_body_bytes + max_header_bytes),
+      access(run->access), capture(run->capture), capture_source_label(run->capture_source_label),
+      client_buffer(max_request_body_bytes + max_header_bytes),
       upstream_buffer(max_response_body_bytes + max_header_bytes) {}
 
 void Session::start() {
@@ -686,6 +798,124 @@ void Session::read_request_body() {
                      });
 }
 
+void Session::note_capture_failure(bool admission) {
+    if (auto run = owner.lock()) {
+        run->capture_failures.fetch_add(1, std::memory_order_relaxed);
+        if (admission)
+            run->capture_admission_failures.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+bool Session::admit_capture() {
+    if (!capture)
+        return true;
+    try {
+        mapp::LiveExchangeStart start;
+        start.project_id = project_id;
+        start.generation = generation;
+        start.connection_id = static_cast<std::uint64_t>(id);
+        start.source_label = capture_source_label;
+        start.protocol = "HTTP/1.1";
+        start.scheme = inspection_active ? mapp::LiveScheme::https : mapp::LiveScheme::http;
+        start.destination = capture_destination(authorized_request->origin);
+        start.started_at =
+            std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now());
+        start.original_request = capture_request(*request);
+        exchange_started = std::chrono::steady_clock::now();
+        const auto admitted = capture->start(std::move(start));
+        if (admitted == 0)
+            throw std::runtime_error("Capture did not return an exchange ID");
+        exchange_id = admitted;
+        capture_gap = false;
+        return true;
+    } catch (...) {
+        note_capture_failure(true);
+        send_error(http::status::service_unavailable);
+        return false;
+    }
+}
+
+void Session::capture_transmitted_request() {
+    if (!capture || !exchange_id || capture_gap)
+        return;
+    try {
+        auto sent = capture_request(*request);
+        for (auto& trailer : capture_headers(outbound_trailers))
+            sent.headers.push_back(std::move(trailer));
+        capture->request_transmitted(*exchange_id, std::move(sent));
+    } catch (...) {
+        capture_gap = true;
+        note_capture_failure(false);
+    }
+}
+
+void Session::capture_received_response(const Response& origin, bool complete_body) {
+    if (!capture || !exchange_id || capture_gap)
+        return;
+    try {
+        const bool no_body = head_request || origin.result() == http::status::no_content ||
+                             origin.result() == http::status::not_modified;
+        auto received = capture_response(origin, complete_body, no_body);
+        if (!origin_response_headers_set) {
+            origin_response_headers = std::move(received.headers);
+            origin_response_headers_set = true;
+        }
+        received.headers = origin_response_headers;
+        capture->response_received(*exchange_id, std::move(received));
+    } catch (...) {
+        capture_gap = true;
+        note_capture_failure(false);
+    }
+}
+
+void Session::capture_delivered_response() {
+    if (!capture || !exchange_id || capture_gap)
+        return;
+    try {
+        const bool no_body = head_request || response->result() == http::status::no_content ||
+                             response->result() == http::status::not_modified;
+        auto delivered = capture_response(*response, true, no_body);
+        for (auto& trailer : capture_headers(outbound_response_trailers))
+            delivered.headers.push_back(std::move(trailer));
+        capture->response_delivered(*exchange_id, std::move(delivered));
+    } catch (...) {
+        capture_gap = true;
+        note_capture_failure(false);
+    }
+}
+
+void Session::capture_delivered_error_response() {
+    if (!capture || !exchange_id || capture_gap)
+        return;
+    try {
+        mapp::LiveResponse delivered;
+        delivered.status = error_response->result_int();
+        delivered.headers = capture_headers(error_response->base());
+        delivered.body = capture_body(*error_response);
+        capture->response_delivered(*exchange_id, std::move(delivered));
+    } catch (...) {
+        capture_gap = true;
+        note_capture_failure(false);
+    }
+}
+
+void Session::finish_capture(mapp::LiveOutcome outcome) {
+    if (!capture || !exchange_id)
+        return;
+    const auto admitted = *exchange_id;
+    exchange_id.reset();
+    if (capture_gap && outcome == mapp::LiveOutcome::complete)
+        outcome = mapp::LiveOutcome::incomplete;
+    const auto elapsed = std::chrono::steady_clock::now() - exchange_started;
+    const auto duration_ms = std::chrono::duration<double, std::milli>(elapsed).count();
+    try {
+        capture->finish(admitted, outcome, duration_ms);
+    } catch (...) {
+        note_capture_failure(false);
+    }
+    capture_gap = false;
+}
+
 void Session::finish_request() {
     request = std::make_unique<Request>(request_parser->release());
     request_parser.reset();
@@ -695,7 +925,6 @@ void Session::finish_request() {
         return;
     }
     for (const auto& name : trailer_names) {
-        const auto key = beast::string_view(name.data(), name.size());
         bool found = false;
         for (const auto& field : request->base()) {
             if (lower_ascii(std::string_view(field.name_string().data(),
@@ -708,8 +937,11 @@ void Session::finish_request() {
             send_error(http::status::bad_request);
             return;
         }
-        request->base().erase(key);
     }
+    if (!admit_capture())
+        return;
+    for (const auto& name : trailer_names)
+        request->base().erase(beast::string_view(name.data(), name.size()));
     request->target(authorized_request->origin_target);
     if (generated_continue)
         request->base().erase(http::field::expect);
@@ -1061,7 +1293,6 @@ void Session::finish_inspected_request() {
         return;
     }
     for (const auto& name : trailer_names) {
-        const auto key = beast::string_view(name.data(), name.size());
         bool found = false;
         for (const auto& field : request->base()) {
             if (lower_ascii(std::string_view(field.name_string().data(),
@@ -1074,8 +1305,11 @@ void Session::finish_inspected_request() {
             send_error(http::status::bad_request);
             return;
         }
-        request->base().erase(key);
     }
+    if (!admit_capture())
+        return;
+    for (const auto& name : trailer_names)
+        request->base().erase(beast::string_view(name.data(), name.size()));
     if (generated_continue)
         request->base().erase(http::field::expect);
     strip_hop_by_hop(request->base());
@@ -1248,8 +1482,10 @@ void Session::write_origin_request() {
                     return;
                 if (error)
                     self->send_error(http::status::bad_gateway);
-                else
+                else {
+                    self->capture_transmitted_request();
                     self->read_response();
+                }
             });
         });
         return;
@@ -1273,8 +1509,10 @@ void Session::write_origin_request() {
                                               self->request_serializer.reset();
                                               if (last_error)
                                                   self->send_error(http::status::bad_gateway);
-                                              else
+                                              else {
+                                                  self->capture_transmitted_request();
                                                   self->read_response();
+                                              }
                                           });
                     });
                 };
@@ -1302,6 +1540,8 @@ void Session::read_response() {
         return;
     response_trailer_names.clear();
     outbound_response_trailers.clear();
+    origin_response_headers.clear();
+    origin_response_headers_set = false;
     response_parser = std::make_unique<http::response_parser<http::dynamic_body>>();
     response_parser->header_limit(max_header_bytes);
     response_parser->body_limit(max_response_body_bytes);
@@ -1338,6 +1578,8 @@ void Session::handle_response_header() {
         send_error(http::status::bad_gateway);
         return;
     }
+    if (header.result_int() >= 200)
+        capture_received_response(header, false);
     // A HEAD response advertises the representation's framing but has no
     // payload or actual trailer section on this connection.
     if (!head_request && header.result() != http::status::not_modified &&
@@ -1357,17 +1599,18 @@ void Session::read_response_body() {
     refresh_idle_timer();
     auto self = shared_from_this();
     with_upstream_stream([&](auto& stream) {
-        http::async_read(stream, upstream_buffer, *response_parser,
-                         [self](const ErrorCode& error, std::size_t) {
-                             if (self->closed)
-                                 return;
-                             if (error) {
-                                 self->send_error(http::status::bad_gateway);
-                                 return;
-                             }
-                             const auto status = self->response_parser->get().result_int();
-                             self->write_response(status >= 100 && status < 200);
-                         });
+        http::async_read(
+            stream, upstream_buffer, *response_parser, [self](const ErrorCode& error, std::size_t) {
+                if (self->closed)
+                    return;
+                if (error) {
+                    self->capture_received_response(self->response_parser->get(), false);
+                    self->send_error(http::status::bad_gateway);
+                    return;
+                }
+                const auto status = self->response_parser->get().result_int();
+                self->write_response(status >= 100 && status < 200);
+            });
     });
 }
 
@@ -1379,6 +1622,8 @@ void Session::write_response(bool interim) {
         read_response();
         return;
     }
+    if (!interim)
+        capture_received_response(*response, true);
     for (const auto& name : response_trailer_names) {
         const auto key = beast::string_view(name.data(), name.size());
         bool found = false;
@@ -1491,6 +1736,10 @@ void Session::write_response(bool interim) {
 }
 
 void Session::response_sent(bool interim) {
+    if (!interim) {
+        capture_delivered_response();
+        finish_capture(mapp::LiveOutcome::complete);
+    }
     response.reset();
     if (interim) {
         read_response();
@@ -1535,8 +1784,16 @@ void Session::send_error(http::status status) {
     refresh_idle_timer();
     auto self = shared_from_this();
     with_client_stream([&](auto& stream) {
-        http::async_write(stream, *error_response,
-                          [self](const ErrorCode&, std::size_t) { self->close(); });
+        http::async_write(stream, *error_response, [self](const ErrorCode& error, std::size_t) {
+            if (self->closed)
+                return;
+            // A proxy-generated status is delivered metadata
+            // only; it is never an origin response.
+            if (!error)
+                self->capture_delivered_error_response();
+            self->finish_capture(mapp::LiveOutcome::incomplete);
+            self->close();
+        });
     });
 }
 
@@ -1544,6 +1801,7 @@ void Session::close() {
     if (closed)
         return;
     closed = true;
+    finish_capture(mapp::LiveOutcome::incomplete);
     if (tunnel_active) {
         tunnel_active = false;
         if (auto run = owner.lock())
@@ -1614,6 +1872,9 @@ StartResult Listener::start(const ListenerConfig& config) {
             current.active_tunnels = impl_->run->active_tunnels.load(std::memory_order_acquire);
             current.active_inspections =
                 impl_->run->active_inspections.load(std::memory_order_acquire);
+            current.capture_failures = impl_->run->capture_failures.load(std::memory_order_acquire);
+            current.capture_admission_failures =
+                impl_->run->capture_admission_failures.load(std::memory_order_acquire);
             if (impl_->run->worker_failed.load(std::memory_order_acquire) ||
                 impl_->run->worker_finished.load(std::memory_order_acquire)) {
                 current.state = ListenerState::faulted;
@@ -1645,6 +1906,8 @@ StartResult Listener::start(const ListenerConfig& config) {
             return failed(StartError::resource_failure);
         }
     }
+    if (config.capture && (!access || !valid_capture_source_label(config.capture_source_label)))
+        return failed(StartError::invalid_access);
     if (config.forwarding_access && !config.forwarding_access->tls_inspection.empty() &&
         (!config.inspection_ca ||
          !config.inspection_ca->valid_at(std::chrono::system_clock::now()) ||
@@ -1727,6 +1990,7 @@ StartResult Listener::start(const ListenerConfig& config) {
             access && !config.forwarding_access->tls_passthrough.empty();
         started.tls_inspection_enabled =
             access && !config.forwarding_access->tls_inspection.empty();
+        started.capture_enabled = static_cast<bool>(config.capture);
         run->accept_next();
         {
             std::lock_guard state_lock(impl_->state_mutex);
@@ -1786,6 +2050,9 @@ ListenerStatus Listener::status() const {
             impl_->run->origin_tls_handshake_failures.load(std::memory_order_acquire);
         result.client_tls_handshake_failures =
             impl_->run->client_tls_handshake_failures.load(std::memory_order_acquire);
+        result.capture_failures = impl_->run->capture_failures.load(std::memory_order_acquire);
+        result.capture_admission_failures =
+            impl_->run->capture_admission_failures.load(std::memory_order_acquire);
         if (result.state == ListenerState::running &&
             (impl_->run->worker_failed.load(std::memory_order_acquire) ||
              impl_->run->worker_finished.load(std::memory_order_acquire))) {
@@ -1828,10 +2095,14 @@ StopOutcome Listener::stop(std::chrono::milliseconds grace) {
             run->client_tls_handshake_failures.load(std::memory_order_acquire);
         impl_->snapshot.last_tls_diagnostic =
             run->last_tls_diagnostic.load(std::memory_order_acquire);
+        impl_->snapshot.capture_failures = run->capture_failures.load(std::memory_order_acquire);
+        impl_->snapshot.capture_admission_failures =
+            run->capture_admission_failures.load(std::memory_order_acquire);
         impl_->snapshot.port = 0;
         impl_->snapshot.forwarding_enabled = false;
         impl_->snapshot.tls_passthrough_enabled = false;
         impl_->snapshot.tls_inspection_enabled = false;
+        impl_->snapshot.capture_enabled = false;
         impl_->run.reset();
         return outcome;
     };
