@@ -387,7 +387,7 @@ Record the reference version, test data, platforms, expected result and observed
 - [x] [MAP-130] **M3** · Let users choose history columns and persistent multi-column sorting with deterministic tie handling and a reset to the default layout.
 - [x] [MAP-131] **M3** · Restore project-specific tabs, pane proportions, selected occurrences and window placement with a keyboard-accessible reset.
 - [x] [MAP-132] **M3** · Detect a second writer, offer a read-only session and describe how to recover from an abandoned project lock.
-- [ ] [MAP-133] **M3** · Use a shared command registry for menus, shortcuts and the command palette with contextual availability and conflict resolution.
+- [x] [MAP-133] **M3** · Use a shared command registry for menus, shortcuts and the command palette with contextual availability and conflict resolution. [Keyboard shortcuts](docs/desktop.md#keyboard-shortcuts)
 - [ ] [MAP-134] **M4** · Build project-local collections of references to observations, comparison revisions and notes with ordering and clear handling of unavailable sources.
 - [ ] [MAP-135] **M4** · Provide a notebook review queue with open and resolved states, links to cited occurrences and a separate indication of outdated evidence.
 - [ ] [MAP-136] **M4** · Add project-scoped undo and redo for reversible organizational edits with action names in the menu and no changes to immutable observations.

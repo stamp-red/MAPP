@@ -280,6 +280,18 @@ Choose **User** or the open **Project**, then a category. **Modified only** show
 
 Run `build/ui/apps/desktop/test_preferences search` to check keyboard navigation, selection restoration and filtering. Set `MAPP_SHOTS` to an existing temporary directory to capture the synthetic project view as `preferences.png`.
 
+## Keyboard shortcuts
+
+Choose **History → Keyboard shortcuts** or open the command palette with Ctrl+K and search for “Keyboard shortcuts”. Select a command, Tab to **Shortcut** and press a function key or one key combination with Ctrl, Alt or Meta. **Clear binding** removes the shortcut while keeping the command in its menu. **Apply** updates the open workspace windows. **Cancel** discards every change in the dialog.
+
+Try assigning Ctrl+F to **Open delivery example**. The editor identifies **Filter history** as the other command and blocks Apply. Pick another key, or clear the other command's binding to free Ctrl+F. Window commands reserve their keys even when unavailable. For example, **Close project** is disabled in its menu and disappears from the palette until a project opens. **Zoom in** reserves both Ctrl++ and Ctrl+= by default. **Reset all** followed by **Apply** restores the original shortcuts and aliases.
+
+Menus, the command palette and toolbar actions share each command's current shortcut. Shortcuts in this guide are the defaults. Modal dialogs have their own keyboard controls. Operating system shortcuts and text editing commands can take precedence.
+
+Overrides stay on this installation in `preferences.json.shortcuts.json` beside the preferences file. This separate versioned file stores only command IDs and portable Qt key strings. The `shortcuts.keymap` preference stays independent, and portable exports omit the overrides. Restart after another process changes the file. Invalid, conflicting or unsupported data triggers a warning and leaves the original file untouched.
+
+Run `build/ui/apps/desktop/test_preferences shortcuts` to check assignment, conflict handling, menu and palette availability, restart, reset and recovery. Set `MAPP_SHOTS` to an existing temporary directory to capture `shortcuts.png`.
+
 ## Settings schema migration
 
 The first local preferences migration is v1 → v2: the project-only key `project.default_history_rows` becomes `project.history_default_rows`; its inherited default changes from 1000 to 1024 (four fetch batches of 256). All explicit values and their original logical scope are preserved, including an explicit old default of 1000. No inherited values are materialized, no project IDs are changed, and no other setting or project contents are modified. This value is still stored registry metadata, not a new runtime history retention feature.

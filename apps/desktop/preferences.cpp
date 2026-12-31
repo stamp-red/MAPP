@@ -140,17 +140,19 @@ QString Preferences::workspacePath(const std::string& project) const {
 }
 bool Preferences::isStoragePath(const QString& candidate) const {
     const auto normalized = resolvedPath(candidate);
-    const auto store = resolvedPath(path);
-    const auto lock = resolvedPath(path + ".lock");
-    if (!normalized || !store || !lock)
+    if (!normalized)
         return true;
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     constexpr auto sensitivity = Qt::CaseInsensitive;
 #else
     constexpr auto sensitivity = Qt::CaseSensitive;
 #endif
-    return normalized->compare(*store, sensitivity) == 0 ||
-           normalized->compare(*lock, sensitivity) == 0;
+    for (const auto& file : {path, path + ".lock", shortcutPath(), shortcutPath() + ".lock"}) {
+        const auto reserved = resolvedPath(file);
+        if (!reserved || normalized->compare(*reserved, sensitivity) == 0)
+            return true;
+    }
+    return false;
 }
 std::optional<Value> Preferences::storedIn(const Store& store, const std::string& key, Scope scope,
                                            const std::string& project) {

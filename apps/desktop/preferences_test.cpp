@@ -6,6 +6,7 @@ class PreferencesTest : public QObject {
     void matrix();
     void errors();
     void search();
+    void shortcuts();
     void staged();
     void drafts();
 };
@@ -16,11 +17,16 @@ QTEST_MAIN(PreferencesTest)
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QHeaderView>
+#include <QKeySequenceEdit>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
+#include <QMenu>
 #include <QPushButton>
 #include <QSignalSpy>
+#include <QStatusBar>
 #include <QTableView>
+#include <QToolButton>
 #if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
 #include <QAccessibilityHints>
 #include <QStyleHints>
@@ -305,6 +311,203 @@ void PreferencesTest::errors() {
         QCOMPARE(rejected.resolve(visibleRows, id).source,
                  bytes.contains("999") ? Source::user : Source::builtin);
     }
+}
+
+void PreferencesTest::shortcuts() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto inherited = qEnvironmentVariable("MAPP_SHORTCUT_TEST");
+    const auto path = inherited.isEmpty() ? dir.filePath("preferences.json") : inherited;
+    Preferences prefs(path);
+    Workspace w(prefs);
+    const auto action = [](Workspace& window, QString name) -> QAction* {
+        for (auto* menu : window.findChildren<QMenu*>())
+            for (auto* item : menu->actions())
+                if (item->text() == name)
+                    return item;
+        return nullptr;
+    };
+    auto* delivery = action(w, "Open delivery example");
+    auto* editor = action(w, "Keyboard shortcuts…");
+    auto* closeProject = action(w, "Close project");
+    QVERIFY(delivery && editor && closeProject);
+    const auto original = QKeySequence("Ctrl+D");
+    const auto custom = QKeySequence("Ctrl+Shift+Y");
+    auto activate = [&] {
+        w.show();
+        w.activateWindow();
+        table(w)->setFocus();
+        QVERIFY(QTest::qWaitForWindowActive(&w));
+    };
+    auto palette = [&](QString query, QString key) {
+        activate();
+        bool observed = false;
+        QTimer timer;
+        timer.setSingleShot(true);
+        connect(&timer, &QTimer::timeout, &w, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            QTimer::singleShot(2000, dialog, &QDialog::reject);
+            auto* list = dialog->findChild<QListWidget*>();
+            auto* search = dialog->findChild<QLineEdit*>();
+            QVERIFY(list && search);
+            QTest::keyClicks(search, query);
+            QCOMPARE(list->count(), key.isEmpty() ? 0 : 1);
+            if (!key.isEmpty())
+                QVERIFY(list->item(0)->text().endsWith(key));
+            observed = true;
+            QTest::keyClick(search, Qt::Key_Escape);
+        });
+        timer.start(50);
+        QTest::keyClick(table(w), Qt::Key_K, Qt::ControlModifier);
+        QTRY_VERIFY(observed);
+        QTRY_VERIFY(w.isActiveWindow());
+    };
+    const auto edit = [&](const std::function<void(QDialog&)>& test) {
+        activate();
+        bool observed = false;
+        QTimer timer;
+        timer.setSingleShot(true);
+        connect(&timer, &QTimer::timeout, &w, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            QTimer::singleShot(5000, dialog, &QDialog::reject);
+            QCOMPARE(dialog->objectName(), "shortcutEditor");
+            observed = true;
+            test(*dialog);
+        });
+        timer.start(50);
+        editor->trigger();
+        QVERIFY(observed);
+    };
+    const auto apply = [](QDialog& dialog) {
+        return dialog.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Apply);
+    };
+    const auto reset = [](QDialog& dialog) {
+        for (auto* button : dialog.findChildren<QPushButton*>())
+            if (button->text() == "Reset all") {
+                button->click();
+                return;
+            }
+        QFAIL("Missing reset");
+    };
+    if (!inherited.isEmpty()) {
+        QCOMPARE(delivery->shortcut(), custom);
+        palette("Open delivery", custom.toString());
+        QTest::keySequence(table(w), original);
+        QCOMPARE(table(w)->model()->rowCount(), 0);
+        QTest::keySequence(table(w), custom);
+        QCOMPARE(table(w)->model()->rowCount(), 2);
+        edit([&](QDialog& dialog) {
+            reset(dialog);
+            QVERIFY(apply(dialog)->isEnabled());
+            apply(dialog)->click();
+        });
+        QCOMPARE(delivery->shortcut(), original);
+        palette("Open delivery", original.toString());
+        return;
+    }
+    QCOMPARE(delivery->shortcut(), original);
+    QVERIFY(!closeProject->isEnabled());
+    palette("Close project", {});
+    palette("New comparison tab", {});
+    palette("Search text", "Ctrl+Alt+F");
+    palette("Commit text pair", {});
+    palette("Save comparison snapshot", {});
+    QVERIFY(w.createProject(dir.filePath("sample.db")));
+    QVERIFY(closeProject->isEnabled());
+    palette("Close project", "Ctrl+W");
+    palette("New comparison tab", "Ctrl+Alt+T");
+    palette("Commit text pair", "Ctrl+Alt+S");
+    palette("Save comparison snapshot", "Ctrl+Alt+N");
+    w.closeProject();
+
+    Workspace other(prefs);
+    auto* otherDelivery = action(other, "Open delivery example");
+    QVERIFY(otherDelivery);
+    edit([&](QDialog& dialog) {
+        auto* choice = dialog.findChild<QComboBox*>();
+        auto* sequence = dialog.findChild<QKeySequenceEdit*>();
+        auto* status = dialog.findChild<QLabel*>("shortcutStatus");
+        QVERIFY(choice && sequence && status);
+        choice->setCurrentIndex(choice->findData("file.delivery"));
+        QCOMPARE(sequence->keySequence(), original);
+        QTest::keyClick(choice, Qt::Key_Tab);
+        QVERIFY(sequence->hasFocus());
+        QTest::keySequence(sequence, QKeySequence("Ctrl+F"));
+        QTRY_VERIFY(status->text().contains("Filter history"));
+        QVERIFY(!apply(dialog)->isEnabled());
+        dialog.findChild<QPushButton*>("clearBinding")->click();
+        QVERIFY(sequence->keySequence().isEmpty());
+        QVERIFY(apply(dialog)->isEnabled());
+        sequence->setKeySequence(QKeySequence("Ctrl+="));
+        QVERIFY(status->text().contains("Zoom in"));
+        sequence->setKeySequence(QKeySequence("Ctrl+W"));
+        QVERIFY(status->text().contains("Close project"));
+        sequence->setKeySequence(QKeySequence("Ctrl+Alt+T"));
+        QVERIFY(status->text().contains("New comparison tab"));
+        sequence->setKeySequence(QKeySequence("Y"));
+        QVERIFY(!apply(dialog)->isEnabled());
+        QTest::keySequence(sequence, custom);
+        QTRY_VERIFY(apply(dialog)->isEnabled());
+        QCOMPARE(delivery->shortcut(), original);
+        QVERIFY(!QFile::exists(prefs.shortcutPath()));
+        if (const auto folder = qEnvironmentVariable("MAPP_SHOTS"); !folder.isEmpty())
+            QVERIFY(dialog.grab().save(folder + "/shortcuts.png"));
+        for (int i = 0; i < 10 && !apply(dialog)->hasFocus(); ++i)
+            QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
+        QVERIFY(apply(dialog)->hasFocus());
+        QTest::keyClick(apply(dialog), Qt::Key_Space);
+    });
+    QCOMPARE(delivery->shortcut(), custom);
+    QCOMPARE(otherDelivery->shortcut(), custom);
+    QVERIFY(w.findChild<QLabel*>("emptyHistory")->text().contains(custom.toString()));
+    QToolButton* shortcutButton = nullptr;
+    for (auto* button : w.findChildren<QToolButton*>())
+        if (button->defaultAction() == delivery)
+            shortcutButton = button;
+    QVERIFY(shortcutButton && shortcutButton->text().contains(custom.toString()));
+    QVERIFY(prefs.isStoragePath(prefs.shortcutPath()));
+    QVERIFY(prefs.isStoragePath(prefs.shortcutPath() + ".lock"));
+    const auto before = contents(prefs.shortcutPath());
+    QVERIFY(before.contains("file.delivery"));
+    QVERIFY(!before.contains("sample.db"));
+    edit([&](QDialog& dialog) {
+        reset(dialog);
+        dialog.reject();
+    });
+    QCOMPARE(delivery->shortcut(), custom);
+    QCOMPARE(contents(prefs.shortcutPath()), before);
+
+    QProcess child;
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.insert("MAPP_SHORTCUT_TEST", path);
+    child.setProcessEnvironment(environment);
+    child.start(QCoreApplication::applicationFilePath(), {"shortcuts"});
+    QVERIFY(child.waitForFinished());
+    QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+    QVERIFY2(child.exitCode() == 0, child.readAllStandardOutput().constData());
+    // A window holding the older file must not overwrite the child's reset.
+    edit([&](QDialog& dialog) {
+        reset(dialog);
+        apply(dialog)->click();
+        QVERIFY(dialog.findChild<QLabel*>("shortcutStatus")->text().contains("changed on disk"));
+        dialog.reject();
+    });
+    Preferences reopened(path);
+    Workspace restarted(reopened);
+    QCOMPARE(action(restarted, "Open delivery example")->shortcut(), original);
+
+    QFile file(prefs.shortcutPath());
+    const QByteArray invalid = R"({"schema":1,"bindings":{"file.delivery":"Ctrl+F"}})";
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(invalid), invalid.size());
+    file.close();
+    Preferences conflicting(path);
+    Workspace fallback(conflicting);
+    QCOMPARE(action(fallback, "Open delivery example")->shortcut(), original);
+    QVERIFY(fallback.statusBar()->currentMessage().contains("Using defaults"));
+    QCOMPARE(contents(prefs.shortcutPath()), invalid);
 }
 
 void PreferencesTest::search() {

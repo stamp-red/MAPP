@@ -167,8 +167,9 @@ void Workspace::saveNote() {
         try {
             const auto result = project->save_note(note);
             dialog->accept();
-            statusBar()->showMessage(
-                QString("Saved result #%1. Open Notebook with Ctrl+Shift+B.").arg(result));
+            statusBar()->showMessage(QString("Saved result #%1. Open Notebook with %2.")
+                                         .arg(result)
+                                         .arg(commands.hint("project.notebook")));
         } catch (const mapp::ProjectError&) {
             message->setText("Could not save. Check the project and write access, then try again.");
         }
@@ -194,7 +195,8 @@ void Workspace::notebook() {
         statusBar()->showMessage(
             project->read_only()
                 ? "No snapshots in this read-only project."
-                : "No snapshots in this project. Save a comparison with Ctrl+Alt+N.");
+                : QString("No snapshots in this project. Save a comparison with %1.")
+                      .arg(commands.hint("write.snapshot")));
         return;
     }
     auto* dialog = projectDialog(*this, "notebook", "Project notebook");
