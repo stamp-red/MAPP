@@ -14,6 +14,7 @@
 #include <exception>
 #include <fstream>
 #include <future>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -49,11 +50,36 @@ constexpr std::size_t max_header_bytes = 64 * 1024;
 constexpr std::size_t transfer_chunk_bytes = 16 * 1024;
 constexpr std::uint64_t max_transfer_body_bytes = 128 * 1024 * 1024;
 constexpr std::size_t max_buffered_forwarding_connections = 16;
+std::atomic<std::uint64_t> next_intercept_id{1};
 constexpr std::size_t tunnel_chunk_bytes = 16 * 1024;
 constexpr char tunnel_established[] = "HTTP/1.1 200 Connection Established\r\n\r\n";
 static_assert(std::is_nothrow_move_constructible_v<ListenerStatus>);
 
 std::string lower_ascii(std::string_view value);
+
+std::string bounded_queue_target(std::string_view target) {
+    // The wire target is a byte sequence. A 512-byte slice can split UTF-8,
+    // making the CLI's JSON line undecodable. Project non-ASCII bytes as
+    // complete ASCII percent escapes before applying the display bound.
+    constexpr std::size_t limit = 512;
+    constexpr std::string_view hex = "0123456789abcdef";
+    std::string safe;
+    safe.reserve((std::min)(target.size(), limit));
+    for (unsigned char byte : target) {
+        const bool escape = byte < 0x20 || byte >= 0x7f;
+        const auto width = escape ? std::size_t{3} : std::size_t{1};
+        if (safe.size() > limit - width)
+            break;
+        if (escape) {
+            safe.push_back('%');
+            safe.push_back(hex[byte >> 4]);
+            safe.push_back(hex[byte & 15]);
+        } else {
+            safe.push_back(static_cast<char>(byte));
+        }
+    }
+    return safe;
+}
 
 bool valid_capture_source_label(std::string_view label) {
     return !label.empty() && label.size() <= 64 &&
@@ -216,7 +242,11 @@ bool valid_project_id(const std::string& id) {
 bool valid_limits(const ListenerConfig& config) {
     return config.connection_limit > 0 && config.connection_limit <= 4096 &&
            config.idle_timeout >= std::chrono::milliseconds{1} &&
-           config.idle_timeout <= std::chrono::seconds{60};
+           config.idle_timeout <= std::chrono::seconds{60} &&
+           config.intercept_queue_limit > 0 &&
+           config.intercept_queue_limit <= max_buffered_forwarding_connections &&
+           config.intercept_timeout >= std::chrono::milliseconds{100} &&
+           config.intercept_timeout <= std::chrono::seconds{30};
 }
 
 std::string lower_ascii(std::string_view value) {
@@ -364,7 +394,10 @@ struct Session : std::enable_shared_from_this<Session> {
     std::size_t id;
     tcp::socket socket;
     asio::steady_timer timer;
+    asio::steady_timer intercept_timer;
     const std::chrono::milliseconds idle_timeout;
+    std::optional<std::uint64_t> intercept_id;
+    ScopePhase intercept_phase = ScopePhase::request;
     std::shared_ptr<const AccessGate> access;
     std::shared_ptr<const ScopePolicy> scope;
     std::shared_ptr<mapp::LiveCapture> capture;
@@ -437,6 +470,10 @@ struct Session : std::enable_shared_from_this<Session> {
     void handle_request_header();
     void read_request_body();
     void finish_request();
+    bool maybe_pause(ScopePhase phase, const ScopeInput& input);
+    void begin_pause(std::uint64_t queue_id, ScopePhase phase,
+                     std::chrono::milliseconds timeout);
+    void resolve_pause(InterceptDecision decision, mapp::LiveOutcome outcome);
     void connect_origin();
     void connect_tunnel();
     void prepare_inspection();
@@ -503,6 +540,15 @@ struct Run : std::enable_shared_from_this<Run> {
     std::unordered_map<std::size_t, std::shared_ptr<Session>> sessions;
     std::size_t next_session_id = 1;
     bool accepting = true; // accessed only by the io_context worker
+    struct PendingIntercept {
+        InterceptItem item;
+        std::weak_ptr<Session> session;
+    };
+    std::map<std::uint64_t, PendingIntercept> pending_intercepts;
+    const std::size_t intercept_queue_limit;
+    const std::chrono::milliseconds intercept_timeout;
+    std::atomic<bool> interception_enabled{false};
+    std::atomic<std::size_t> pending_intercept_count{0};
     const std::string project_id;
     const std::uint64_t generation;
     std::shared_ptr<const AccessGate> access;
@@ -536,7 +582,9 @@ struct Run : std::enable_shared_from_this<Run> {
 
     Run(const ListenerConfig& config, std::shared_ptr<const AccessGate> gate,
         std::shared_ptr<const ScopePolicy> policy)
-        : project_id(config.project_id), generation(config.generation), access(std::move(gate)),
+        : intercept_queue_limit(config.intercept_queue_limit),
+          intercept_timeout(config.intercept_timeout),
+          project_id(config.project_id), generation(config.generation), access(std::move(gate)),
           scope(std::move(policy)),
           capture(config.capture), capture_source_label(config.capture_source_label),
           connection_limit(config.connection_limit), idle_timeout(config.idle_timeout) {
@@ -599,8 +647,17 @@ struct Run : std::enable_shared_from_this<Run> {
         active_changed.notify_all();
     }
 
+    bool enqueue_intercept(const std::shared_ptr<Session>& session, InterceptItem item);
+    bool resolve_intercept(std::uint64_t id, InterceptDecision decision,
+                           mapp::LiveOutcome outcome);
+    void forget_intercept(std::uint64_t id);
+    std::size_t resolve_all_intercepts(InterceptDecision decision,
+                                       mapp::LiveOutcome outcome);
+
     void close_acceptor() {
         accepting = false;
+        interception_enabled.store(false, std::memory_order_release);
+        resolve_all_intercepts(InterceptDecision::drop, mapp::LiveOutcome::cancelled);
         ErrorCode ignored;
         acceptor.cancel(ignored);
         acceptor.close(ignored);
@@ -657,12 +714,125 @@ struct Run : std::enable_shared_from_this<Run> {
             return false;
         }
     }
+
+    // A control call that times out before the worker starts is cancelled.
+    // Once started, wait for its result so a reported failure cannot later
+    // forward or drop a message. The generic lifecycle helper is unchanged.
+    template <class Function> bool intercept_on_worker(Function&& function) noexcept {
+        try {
+            if (worker_failed.load(std::memory_order_acquire) ||
+                worker_finished.load(std::memory_order_acquire))
+                return false;
+            struct Ticket {
+                std::atomic<int> state{0}; // pending, running, cancelled
+                std::promise<void> done;
+            };
+            auto ticket = std::make_shared<Ticket>();
+            auto result = ticket->done.get_future();
+            std::weak_ptr<Run> owner = shared_from_this();
+            asio::post(context, [owner, ticket, task = std::forward<Function>(function)]() mutable {
+                int pending = 0;
+                if (!ticket->state.compare_exchange_strong(pending, 1,
+                                                           std::memory_order_acq_rel))
+                    return;
+                try {
+                    if (auto self = owner.lock())
+                        task(*self);
+                    ticket->done.set_value();
+                } catch (...) {
+                    ticket->done.set_exception(std::current_exception());
+                }
+            });
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{2};
+            while (result.wait_for(std::chrono::milliseconds{50}) != std::future_status::ready) {
+                if (std::chrono::steady_clock::now() < deadline &&
+                    !worker_failed.load(std::memory_order_acquire) &&
+                    !worker_finished.load(std::memory_order_acquire))
+                    continue;
+                int pending = 0;
+                if (ticket->state.compare_exchange_strong(pending, 2,
+                                                          std::memory_order_acq_rel))
+                    return false;
+                // The task has already begun. Its short, worker-serialized
+                // mutation must finish before this call reports an outcome.
+                result.wait();
+            }
+            result.get();
+            return true;
+        } catch (...) {
+            return false;
+        }
+    }
 };
+
+bool Run::enqueue_intercept(const std::shared_ptr<Session>& session, InterceptItem item) {
+    if (!accepting || !interception_enabled.load(std::memory_order_relaxed) ||
+        pending_intercepts.size() >= intercept_queue_limit)
+        return false;
+    const auto id = next_intercept_id.fetch_add(1, std::memory_order_relaxed);
+    if (id == 0)
+        return false;
+    item.id = id;
+    item.generation = generation;
+    item.connection_id = session->id;
+    try {
+        pending_intercepts.emplace(id, PendingIntercept{std::move(item), session});
+        pending_intercept_count.store(pending_intercepts.size(), std::memory_order_release);
+        session->begin_pause(id, pending_intercepts.at(id).item.phase, intercept_timeout);
+        return true;
+    } catch (...) {
+        forget_intercept(id);
+        return false;
+    }
+}
+
+void Run::forget_intercept(std::uint64_t id) {
+    pending_intercepts.erase(id);
+    pending_intercept_count.store(pending_intercepts.size(), std::memory_order_release);
+}
+
+bool Run::resolve_intercept(std::uint64_t id, InterceptDecision decision,
+                            mapp::LiveOutcome outcome) {
+    const auto found = pending_intercepts.find(id);
+    if (found == pending_intercepts.end())
+        return false;
+    auto session = found->second.session.lock();
+    forget_intercept(id);
+    if (session && !session->closed) {
+        if (decision == InterceptDecision::forward && !accepting) {
+            decision = InterceptDecision::drop;
+            outcome = mapp::LiveOutcome::cancelled;
+        }
+        try {
+            session->resolve_pause(decision, outcome);
+        } catch (...) {
+            // The queue entry is already gone. Terminate the session even if
+            // a new socket operation could not be started after FORWARD.
+            if (session->request_parser && session->request)
+                session->capture_original_request(session->request_parser->is_done());
+            session->finish_capture(mapp::LiveOutcome::cancelled);
+            session->close();
+        }
+    }
+    return true;
+}
+
+std::size_t Run::resolve_all_intercepts(InterceptDecision decision,
+                                        mapp::LiveOutcome outcome) {
+    std::size_t resolved = 0;
+    while (!pending_intercepts.empty()) {
+        const auto id = pending_intercepts.begin()->first;
+        if (resolve_intercept(id, decision, outcome))
+            ++resolved;
+    }
+    return resolved;
+}
 
 Session::Session(std::shared_ptr<Run> run, std::size_t session_id, tcp::socket accepted,
                  std::chrono::milliseconds idle_timeout)
     : owner(run), project_id(run->project_id), generation(run->generation), id(session_id),
-      socket(std::move(accepted)), timer(socket.get_executor()), idle_timeout(idle_timeout),
+      socket(std::move(accepted)), timer(socket.get_executor()),
+      intercept_timer(socket.get_executor()), idle_timeout(idle_timeout),
       access(run->access), scope(run->scope), capture(run->capture),
       capture_source_label(run->capture_source_label),
       client_buffer(max_header_bytes + transfer_chunk_bytes),
@@ -735,9 +905,87 @@ void Session::refresh_idle_timer() {
     timer.expires_after(idle_timeout);
     auto self = shared_from_this();
     timer.async_wait([self](const ErrorCode& error) {
-        if (!error)
+        if (!error && !self->intercept_id)
             self->close();
     });
+}
+
+void Session::begin_pause(std::uint64_t queue_id, ScopePhase phase,
+                          std::chrono::milliseconds timeout) {
+    intercept_id = queue_id;
+    intercept_phase = phase;
+    timer.cancel();
+    intercept_timer.expires_after(timeout);
+    auto self = shared_from_this();
+    intercept_timer.async_wait([self, queue_id](const ErrorCode& error) {
+        if (error || self->closed || self->intercept_id != queue_id)
+            return;
+        if (auto run = self->owner.lock()) {
+            if (!run->resolve_intercept(queue_id, InterceptDecision::drop,
+                                        mapp::LiveOutcome::cancelled))
+                self->close();
+        } else {
+            self->close();
+        }
+    });
+}
+
+void Session::resolve_pause(InterceptDecision decision, mapp::LiveOutcome outcome) {
+    if (closed || !intercept_id)
+        return;
+    const auto phase = intercept_phase;
+    intercept_id.reset();
+    intercept_timer.cancel();
+    if (decision == InterceptDecision::drop) {
+        if (request_parser && request)
+            capture_original_request(request_parser->is_done());
+        finish_capture(outcome);
+        close();
+        return;
+    }
+    if (phase == ScopePhase::request) {
+        if (inspection_active) {
+            if (origin_tls_ready)
+                write_origin_request();
+            else
+                connect_inspected_origin();
+        } else {
+            connect_origin();
+        }
+    } else {
+        write_response(false);
+    }
+}
+
+bool Session::maybe_pause(ScopePhase phase, const ScopeInput& input) {
+    auto run = owner.lock();
+    if (!run || !scope || !run->interception_enabled.load(std::memory_order_relaxed))
+        return false;
+    try {
+        if (!scope->evaluate(ScopeKind::intercept, phase, project_id, generation, input).include)
+            return false;
+        InterceptItem item;
+        item.phase = phase;
+        item.destination = capture_destination(authorized_request->origin);
+        const auto redacted = capture_request(*request);
+        item.target = bounded_queue_target(redacted.target);
+        item.method = redacted.method.substr(0, 64);
+        if (phase == ScopePhase::response && response)
+            item.status = static_cast<std::uint16_t>(response->result_int());
+        if (run->enqueue_intercept(shared_from_this(), std::move(item)))
+            return true;
+    } catch (...) {
+        // Scope/metadata allocation failure must not fault the worker or
+        // turn an in-scope request into an unreviewed forward.
+    }
+    // Saturation or allocation failure is terminal and fail-closed; no origin
+    // application bytes are sent for request-phase overflow.
+    if (request_parser && request)
+        capture_original_request(request_parser->is_done());
+    finish_capture(run->accepting ? mapp::LiveOutcome::dropped
+                                  : mapp::LiveOutcome::cancelled);
+    close();
+    return true;
 }
 
 void Session::read_request() {
@@ -1076,6 +1324,9 @@ void Session::finish_request() {
         request->base().erase(http::field::expect);
     strip_hop_by_hop(request->base());
     request->keep_alive(false); // One authorized origin connection per request.
+    if (maybe_pause(ScopePhase::request,
+                    {scoped_host, scoped_port, scoped_path, scoped_method, {}, {}}))
+        return;
     connect_origin();
 }
 
@@ -1430,6 +1681,9 @@ void Session::finish_inspected_request() {
         request->base().erase(http::field::expect);
     strip_hop_by_hop(request->base());
     request->keep_alive(false);
+    if (maybe_pause(ScopePhase::request,
+                    {scoped_host, scoped_port, scoped_path, scoped_method, {}, {}}))
+        return;
     if (origin_tls_ready)
         write_origin_request();
     else
@@ -1795,6 +2049,9 @@ void Session::handle_response_header() {
         response_trailer_names = *trailers;
     if (!response_trailer_names.empty())
         response_parser->merge_all_trailers(true);
+    if (header.result_int() >= 200 &&
+        maybe_pause(ScopePhase::response, response_scope_input(*response)))
+        return;
     write_response(header.result_int() < 200);
 }
 
@@ -2010,6 +2267,12 @@ void Session::close() {
     if (closed)
         return;
     closed = true;
+    const bool was_paused = intercept_id.has_value();
+    if (intercept_id) {
+        if (auto run = owner.lock())
+            run->forget_intercept(*intercept_id);
+        intercept_id.reset();
+    }
     if (request_parser && request)
         capture_original_request(request_parser->is_done());
     if (request_header_sent && request_parser && request)
@@ -2019,7 +2282,7 @@ void Session::close() {
             capture_received_response(*response, false);
         capture_delivered_response(false);
     }
-    finish_capture(mapp::LiveOutcome::incomplete);
+    finish_capture(was_paused ? mapp::LiveOutcome::cancelled : mapp::LiveOutcome::incomplete);
     if (tunnel_active) {
         tunnel_active = false;
         if (auto run = owner.lock())
@@ -2033,6 +2296,7 @@ void Session::close() {
     ErrorCode ignored;
     try {
         timer.cancel();
+        intercept_timer.cancel();
     } catch (...) {
         // Socket close below is still required if timer cancellation fails.
     }
@@ -2223,6 +2487,8 @@ StartResult Listener::start(const ListenerConfig& config) {
         started.port = actual.port();
         started.connection_limit = config.connection_limit;
         started.idle_timeout = config.idle_timeout;
+        started.intercept_queue_limit = config.intercept_queue_limit;
+        started.intercept_timeout = config.intercept_timeout;
         started.forwarding_enabled = static_cast<bool>(access);
         started.tls_passthrough_enabled =
             access && !config.forwarding_access->tls_passthrough.empty();
@@ -2279,6 +2545,10 @@ ListenerStatus Listener::status() const {
     auto result = impl_->snapshot;
     if (impl_->run) {
         result.active_connections = impl_->run->active.load(std::memory_order_acquire);
+        result.interception_enabled =
+            impl_->run->interception_enabled.load(std::memory_order_acquire);
+        result.pending_intercepts =
+            impl_->run->pending_intercept_count.load(std::memory_order_acquire);
         result.active_tunnels = impl_->run->active_tunnels.load(std::memory_order_acquire);
         result.active_inspections = impl_->run->active_inspections.load(std::memory_order_acquire);
         result.last_tls_diagnostic =
@@ -2308,6 +2578,112 @@ ListenerStatus Listener::status() const {
     return result;
 }
 
+InterceptSnapshot Listener::interceptions() const {
+    std::shared_ptr<Run> run;
+    {
+        std::lock_guard state_lock(impl_->state_mutex);
+        if (impl_->snapshot.state != ListenerState::running)
+            return {};
+        run = impl_->run;
+    }
+    if (!run)
+        return {};
+    auto answer = std::make_shared<InterceptSnapshot>();
+    if (!run->intercept_on_worker([answer](Run& owned) {
+            if (!owned.accepting)
+                return;
+            answer->enabled = owned.interception_enabled.load(std::memory_order_relaxed);
+            answer->queue_limit = owned.intercept_queue_limit;
+            answer->timeout = owned.intercept_timeout;
+            answer->pending.reserve(owned.pending_intercepts.size());
+            for (const auto& [id, pending] : owned.pending_intercepts) {
+                (void)id;
+                answer->pending.push_back(pending.item);
+            }
+            answer->available = true;
+        }))
+        return {};
+    return *answer;
+}
+
+InterceptResult Listener::set_interception(std::uint64_t generation, bool enabled) {
+    std::shared_ptr<Run> run;
+    {
+        std::lock_guard state_lock(impl_->state_mutex);
+        if (impl_->snapshot.state != ListenerState::running || !impl_->run)
+            return {InterceptError::not_running, 0};
+        if (impl_->snapshot.generation != generation)
+            return {InterceptError::stale_generation, 0};
+        run = impl_->run;
+    }
+    auto answer = std::make_shared<InterceptResult>();
+    if (!run->intercept_on_worker([answer, enabled](Run& owned) {
+            if (!owned.accepting) {
+                answer->error = InterceptError::not_running;
+                return;
+            }
+            owned.interception_enabled.store(enabled, std::memory_order_release);
+            if (!enabled)
+                answer->affected = owned.resolve_all_intercepts(
+                    InterceptDecision::drop, mapp::LiveOutcome::dropped);
+        }))
+        return {InterceptError::worker_unavailable, 0};
+    return *answer;
+}
+
+InterceptResult Listener::decide_interception(std::uint64_t generation, std::uint64_t id,
+                                               InterceptDecision decision) {
+    std::shared_ptr<Run> run;
+    {
+        std::lock_guard state_lock(impl_->state_mutex);
+        if (impl_->snapshot.state != ListenerState::running || !impl_->run)
+            return {InterceptError::not_running, 0};
+        if (impl_->snapshot.generation != generation)
+            return {InterceptError::stale_generation, 0};
+        run = impl_->run;
+    }
+    auto answer = std::make_shared<InterceptResult>();
+    if (!run->intercept_on_worker([answer, id, decision](Run& owned) {
+            if (!owned.accepting) {
+                answer->error = InterceptError::not_running;
+            } else if (owned.resolve_intercept(
+                           id, decision, decision == InterceptDecision::drop
+                                             ? mapp::LiveOutcome::dropped
+                                             : mapp::LiveOutcome::complete)) {
+                answer->affected = 1;
+            } else {
+                answer->error = InterceptError::not_found;
+            }
+        }))
+        return {InterceptError::worker_unavailable, 0};
+    return *answer;
+}
+
+InterceptResult Listener::decide_all_interceptions(std::uint64_t generation,
+                                                    InterceptDecision decision) {
+    std::shared_ptr<Run> run;
+    {
+        std::lock_guard state_lock(impl_->state_mutex);
+        if (impl_->snapshot.state != ListenerState::running || !impl_->run)
+            return {InterceptError::not_running, 0};
+        if (impl_->snapshot.generation != generation)
+            return {InterceptError::stale_generation, 0};
+        run = impl_->run;
+    }
+    auto answer = std::make_shared<InterceptResult>();
+    if (!run->intercept_on_worker([answer, decision](Run& owned) {
+            if (!owned.accepting) {
+                answer->error = InterceptError::not_running;
+                return;
+            }
+            answer->affected = owned.resolve_all_intercepts(
+                decision, decision == InterceptDecision::drop ? mapp::LiveOutcome::dropped
+                                                               : mapp::LiveOutcome::complete);
+        }))
+        return {InterceptError::worker_unavailable, 0};
+    return *answer;
+}
+
 StopOutcome Listener::stop(std::chrono::milliseconds grace) {
     std::lock_guard operation_lock(impl_->operations);
     std::shared_ptr<Run> run;
@@ -2330,6 +2706,8 @@ StopOutcome Listener::stop(std::chrono::milliseconds grace) {
         std::lock_guard state_lock(impl_->state_mutex);
         impl_->snapshot.state = ListenerState::stopped;
         impl_->snapshot.active_connections = 0;
+        impl_->snapshot.interception_enabled = false;
+        impl_->snapshot.pending_intercepts = 0;
         impl_->snapshot.active_tunnels = 0;
         impl_->snapshot.active_inspections = 0;
         impl_->snapshot.origin_tls_verification_failures =
