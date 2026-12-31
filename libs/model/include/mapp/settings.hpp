@@ -24,7 +24,8 @@ struct IntegerRange {
 struct TextChoices {
     std::vector<std::string> allowed;
 };
-using SettingRule = std::variant<BooleanRule, IntegerRange, TextChoices>;
+struct HistoryLayoutRule {};
+using SettingRule = std::variant<BooleanRule, IntegerRange, TextChoices, HistoryLayoutRule>;
 
 struct SettingDefinition {
     std::string key;

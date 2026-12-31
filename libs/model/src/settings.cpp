@@ -1,4 +1,5 @@
 #include "mapp/settings.hpp"
+#include "mapp/history_layout.hpp"
 
 #include <algorithm>
 #include <set>
@@ -27,7 +28,8 @@ bool rule_matches(SettingType type, const SettingRule& rule) {
     case SettingType::integer:
         return std::holds_alternative<IntegerRange>(rule);
     case SettingType::text:
-        return std::holds_alternative<TextChoices>(rule);
+        return std::holds_alternative<TextChoices>(rule) ||
+               std::holds_alternative<HistoryLayoutRule>(rule);
     }
     return false;
 }
@@ -49,6 +51,8 @@ bool rule_well_formed(const SettingRule& rule) {
 }
 
 bool rule_accepts(const SettingRule& rule, const SettingValue& value) {
+    if (std::holds_alternative<HistoryLayoutRule>(rule))
+        return parse_history_layout(std::get<std::string>(value)).has_value();
     if (const auto* range = std::get_if<IntegerRange>(&rule)) {
         const auto number = std::get<std::int64_t>(value);
         return range->minimum <= number && number <= range->maximum;
@@ -142,6 +146,8 @@ SettingsRegistry SettingsRegistry::builtins() {
          SettingScopes::user, TextChoices{{"system", "light", "dark"}}},
         {"shortcuts.keymap", SettingCategory::shortcuts, SettingType::text, std::string("standard"),
          SettingScopes::user, TextChoices{{"standard", "vim"}}},
+        {"tables.history_layout", SettingCategory::tables, SettingType::text,
+         encode_history_layout(default_history_layout()), SettingScopes::both, HistoryLayoutRule{}},
         {"tables.visible_rows", SettingCategory::tables, SettingType::integer, std::int64_t{50},
          SettingScopes::both, IntegerRange{10, 500}},
         {"project.default_history_rows", SettingCategory::project_defaults, SettingType::integer,
