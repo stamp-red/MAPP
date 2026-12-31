@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+
+if getent passwd mapp >/dev/null; then
+    mapp_home=$(getent passwd mapp | cut -d: -f6)
+    mapp_shell=$(getent passwd mapp | cut -d: -f7)
+    mapp_uid=$(id -u mapp)
+    mapp_gid=$(id -g mapp)
+    mapp_group_gid=$(getent group mapp | cut -d: -f3)
+    mapp_group_members=$(getent group mapp | cut -d: -f4)
+    mapp_groups=$(id -nG mapp)
+    if [ "$mapp_home" != /var/lib/mapp ] || [ "$mapp_shell" != /usr/sbin/nologin ] ||
+       [ "$mapp_uid" -eq 0 ] || [ "$mapp_uid" -ge 1000 ] ||
+       [ "$mapp_gid" != "$mapp_group_gid" ] || [ -n "$mapp_group_members" ] ||
+       [ "$mapp_groups" != mapp ]; then
+        echo 'E_MAPP_ACCOUNT: existing mapp account is not the dedicated service account' >&2
+        exit 1
+    fi
+else
+    adduser --system --group --home /var/lib/mapp --no-create-home \
+        --shell /usr/sbin/nologin mapp
+fi
+
+# Package installation never enables or starts a listener or service.
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+fi

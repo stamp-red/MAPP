@@ -76,6 +76,47 @@ if(MSVC)
     target_link_libraries(mapp PRIVATE Advapi32)
 endif()
 
+# MAP-205 packages a separate headless process. Its installed service starts
+# without a data listener; authenticated administration and remote ingress are
+# later S1 tasks. The candidate variant is for an isolated upgrade rehearsal.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    option(MAPP_SERVICE_TEST_CANDIDATE "Build the prior installable S1 test candidate" OFF)
+    if(MAPP_SERVICE_TEST_CANDIDATE)
+        set(_mapp_service_version "0.1.0~candidate1")
+        set(_mapp_service_schema 1)
+    else()
+        set(_mapp_service_version "0.1.0")
+        set(_mapp_service_schema 2)
+    endif()
+    add_executable(mapp_proxyd apps/service/main.cpp)
+    target_link_libraries(mapp_proxyd PRIVATE mapp_proxy)
+    target_compile_definitions(mapp_proxyd PRIVATE
+        MAPP_SERVICE_VERSION=\"${_mapp_service_version}\"
+        MAPP_SERVICE_WRITE_SCHEMA=${_mapp_service_schema})
+
+    include(GNUInstallDirs)
+    install(TARGETS mapp_proxyd RUNTIME DESTINATION sbin)
+    install(FILES packaging/linux/mapp-proxyd.service
+        DESTINATION lib/systemd/system)
+    install(FILES docs/guides/linux-service.md
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/mapp-proxy-service)
+
+    set(CPACK_GENERATOR "DEB")
+    set(CPACK_PACKAGE_NAME "mapp-proxy-service")
+    set(CPACK_PACKAGE_VENDOR "MAPP")
+    set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Stopped-by-default MAPP Linux proxy service host")
+    set(CPACK_PACKAGE_VERSION "${_mapp_service_version}")
+    set(CPACK_DEBIAN_PACKAGE_NAME "mapp-proxy-service")
+    set(CPACK_DEBIAN_PACKAGE_MAINTAINER "MAPP maintainers")
+    set(CPACK_DEBIAN_PACKAGE_SECTION "net")
+    set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+    set(CPACK_DEBIAN_PACKAGE_DEPENDS "adduser, systemd")
+    set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
+        "${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux/postinst;${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux/prerm;${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux/postrm")
+    set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
+    include(CPack)
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
     add_executable(test_saved_timing tests/saved-timing.cpp)
@@ -137,6 +178,11 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-product-e2e.py" $<TARGET_FILE:mapp>)
     add_test(NAME proxy_fixture COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-fixture.py")
+
+    if(TARGET mapp_proxyd)
+        add_test(NAME service_lifecycle COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/service-lifecycle.py" $<TARGET_FILE:mapp_proxyd>)
+    endif()
 
     add_executable(test_import_revision tests/import-revision.cpp)
     target_link_libraries(test_import_revision PRIVATE mapp_project)
