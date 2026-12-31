@@ -6,6 +6,7 @@
 #include <sqlite3.h>
 #endif
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -112,20 +113,78 @@ bool migrate(sqlite3* db, Project::Open mode) {
             PRAGMA user_version=1;
         )sql");
     } else {
-        require((version == 1 || version == 2) &&
+        require(version >= 1 && version <= Project::schema_version &&
                 scalar(db, "PRAGMA application_id") == 0x4D415050);
     }
     if (version < 2) {
         execute(db, "ALTER TABLE revision ADD COLUMN evicted INTEGER NOT NULL DEFAULT 0;"
                     "PRAGMA user_version=2;");
     }
-    return version == 1;
+    if (version < 3) {
+        execute(db, R"sql(
+            CREATE TABLE saved_field(
+                rev INTEGER NOT NULL, ordinal INTEGER NOT NULL, side INTEGER NOT NULL,
+                position INTEGER NOT NULL, name TEXT NOT NULL, state INTEGER NOT NULL, value TEXT NOT NULL,
+                PRIMARY KEY(rev,ordinal,side,position),
+                FOREIGN KEY(rev,ordinal) REFERENCES entry(rev,ordinal)
+            );
+            PRAGMA user_version=3;
+        )sql");
+    }
+    return version > 0 && version < Project::schema_version;
 }
 
 template <class T> T tag(std::int64_t value, T last) {
     require(value >= 0 && value <= static_cast<int>(last));
     return static_cast<T>(value);
 }
+void validate_field(const har::Field& field) {
+    require(field.position > 0 && std::in_range<std::int64_t>(field.position) &&
+            !field.name.empty());
+    tag(static_cast<int>(field.state), har::FieldState::present);
+    require(field.state == har::FieldState::present ? har::may_save_field_value(field.name)
+                                                    : field.value.empty());
+}
+
+void save_fields(Statement& insert, std::int64_t revision, std::size_t ordinal, int side,
+                 const std::vector<har::Field>& fields) {
+    std::size_t previous = 0;
+    for (const auto& field : fields) {
+        validate_field(field);
+        require(field.position > previous);
+        previous = field.position;
+        insert.number(1, revision);
+        insert.number(2, static_cast<std::int64_t>(ordinal));
+        insert.number(3, side);
+        insert.number(4, static_cast<std::int64_t>(field.position));
+        insert.text(5, field.name);
+        insert.number(6, static_cast<int>(field.state));
+        insert.text(7, field.value);
+        insert.write();
+    }
+}
+
+void load_fields(sqlite3* db, std::int64_t revision, har::Snapshot& snapshot) {
+    Statement query(db, "SELECT ordinal,side,position,name,state,value FROM saved_field "
+                        "WHERE rev=? ORDER BY ordinal,side,position");
+    query.number(1, revision);
+    while (query.next()) {
+        require(std::in_range<std::size_t>(query.integer(0)) &&
+                std::in_range<std::size_t>(query.integer(2)));
+        const auto ordinal = static_cast<std::size_t>(query.integer(0));
+        auto it = std::ranges::lower_bound(snapshot.rows, ordinal, {}, &har::Record::ordinal);
+        require(it != snapshot.rows.end() && it->ordinal == ordinal);
+        const auto side = query.integer(1);
+        require(side == 0 || side == 1);
+        auto& fields = side == 0 ? it->request_fields : it->response_fields;
+        har::Field field{static_cast<std::size_t>(query.integer(2)), query.string(3),
+                         tag(query.integer(4), har::FieldState::present), query.string(5)};
+        validate_field(field);
+        require(fields.empty() || fields.back().position < field.position);
+        fields.push_back(std::move(field));
+    }
+}
+
 void validate(const har::Record& row) {
     require(row.ordinal > 0 && row.ordinal <= INT64_MAX && !row.method.empty() &&
             !row.route.empty());
@@ -173,6 +232,8 @@ Project::Project(const std::filesystem::path& file, Open mode, std::span<const s
             db, "SELECT rev,ordinal,reason,method,route,status,duration,media,body,content FROM "
                 "entry LIMIT 0");
         Statement revisions(db, "SELECT id,policy,evicted FROM revision LIMIT 0");
+        Statement fields(
+            db, "SELECT rev,ordinal,side,position,name,state,value FROM saved_field LIMIT 0");
         if (auto key = latest(); upgraded && key)
             (void)load(*key);
     }
@@ -201,6 +262,7 @@ std::optional<Revision> Project::save(const har::Snapshot& snapshot, std::stop_t
     revision.write();
     Revision key{id(), sqlite3_last_insert_rowid(db)};
     Statement entry(db, "INSERT INTO entry VALUES(?,?,?,?,?,?,?,?,?,?)");
+    Statement field(db, "INSERT INTO saved_field VALUES(?,?,?,?,?,?,?)");
     std::size_t previous = 0;
     for (const auto& row : snapshot.rows) {
         if (stop.stop_requested())
@@ -219,6 +281,8 @@ std::optional<Revision> Project::save(const har::Snapshot& snapshot, std::stop_t
         entry.number(9, static_cast<int>(row.body));
         entry.text(10, row.text);
         entry.write();
+        save_fields(field, key.number, row.ordinal, 0, row.request_fields);
+        save_fields(field, key.number, row.ordinal, 1, row.response_fields);
     }
     previous = 0;
     for (auto skipped : snapshot.skipped) {
@@ -272,6 +336,7 @@ har::Snapshot Project::load(const Revision& revision) const {
         result.route_ordinals[row.route].push_back(ordinal);
         result.rows.push_back(std::move(row));
     }
+    load_fields(db, revision.number, result);
     return result;
 }
 } // namespace mapp

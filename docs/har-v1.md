@@ -28,6 +28,14 @@ Read UTF-8 JSON with one `log` object, version `1.2` and an `entries` array. Use
 
 Apply the same exclusions to storage, indexes, caches, previews and diagnostics. Diagnostics may count reasons and identify source ordinals. Never include a rejected value, unknown key name, source path or raw JSON fragment. Treat approved text as inert data. No automatic uploads.
 
+## Selected saved fields
+
+The default review and CLI still omit all headers. The optional C++ `DetailReview` selects individual header positions for an exact local archive. It requires the ordinary row approval as well. A nonempty detail selection uses the `review-details-v1` policy. Do not select sensitive fields.
+
+Key the selection by one-based entry ordinal. For each request or response header, specify its one-based array position, exact name and either `FieldPermission::keep` or `FieldPermission::redact`. The latter is the default. Match names exactly at import. A name mismatch or absent position leaves the reviewed name marked missing. The redacted state keeps only the reviewed name and position. A present value can be the empty string. An unselected field leaves no record. Order comes from the source array, even if several positions share the same name.
+
+The importer always removes values for `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` and `X-API-Key`, regardless of case. It also removes values for non-token names. A malformed selected name or a non-string value selected for retention rejects the row.
+
 ## Field matrix
 
 `entry` abbreviates one member of `log.entries`. A container decision applies to all descendants unless a more specific row overrides it. The table covers the [example](../fixtures/har-v1/checkout.har) and the remaining standard fields. Unlisted fields are unsupported at every depth. Unsupported values never enter the saved record.

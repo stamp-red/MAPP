@@ -20,6 +20,58 @@ struct Entry {
     double duration = -1;
     std::optional<std::string> text;
     bool encoded = false;
+    std::vector<Field> request_fields, response_fields;
+
+    void headers(Json& reader, const FieldChoices& choices, std::vector<Field>& fields) {
+        if (fields.empty())
+            return reader.skip();
+        if (reader.next() != '[')
+            return reject_value(reader);
+        std::size_t position = 0, selected = 0;
+        reader.array([&] {
+            ++position;
+            if (selected == fields.size() || fields[selected].position != position)
+                return reader.skip();
+            auto& field = fields[selected++];
+            if (reader.next() != '{')
+                return reject_value(reader);
+            const bool keep = choices.at(position).permission == FieldPermission::keep &&
+                              may_save_field_value(field.name);
+            std::string name;
+            std::optional<std::string> value;
+            reader.object([&](std::string_view key) {
+                if (key == "name" && reader.next() == '"')
+                    name = reader.string();
+                else if (key == "value" && keep && reader.next() == '"')
+                    value = reader.string();
+                else
+                    reader.skip();
+            });
+            if (name.empty()) {
+                valid = false;
+                return;
+            }
+            if (name != field.name)
+                return;
+            if (!keep)
+                field.state = FieldState::removed;
+            else if (value) {
+                field.state = FieldState::present;
+                field.value = std::move(*value);
+            } else
+                valid = false;
+        });
+    }
+
+    void select(const FieldChoices& choices, std::vector<Field>& fields) {
+        for (const auto& [position, choice] : choices) {
+            if (!position || choice.name.empty()) {
+                valid = false;
+                continue;
+            }
+            fields.push_back({position, choice.name, FieldState::missing, {}});
+        }
+    }
 
     void reject_value(Json& reader) {
         valid = false;
@@ -56,7 +108,9 @@ struct Entry {
         }
     }
 
-    void read(Json& reader) {
+    void read(Json& reader, const DetailApproval& approval) {
+        select(approval.request, request_fields);
+        select(approval.response, response_fields);
         if (reader.next() != '{') {
             return reject_value(reader);
         }
@@ -67,6 +121,8 @@ struct Entry {
                 reader.object([&](std::string_view field) {
                     if (field == "method" && reader.next() == '"') {
                         method = reader.string();
+                    } else if (field == "headers") {
+                        headers(reader, approval.request, request_fields);
                     } else {
                         reader.skip();
                     }
@@ -75,6 +131,8 @@ struct Entry {
                 reader.object([&](std::string_view field) {
                     if (field == "status") {
                         numeric(reader, status);
+                    } else if (field == "headers") {
+                        headers(reader, approval.response, response_fields);
                     } else if (field == "content") {
                         if (reader.next() != '{') {
                             return reject_value(reader);
@@ -144,11 +202,15 @@ void admit(Snapshot& snapshot, Entry& entry, std::size_t ordinal, const Review& 
             row.text = std::move(*entry.text);
         }
     }
+    row.request_fields = std::move(entry.request_fields);
+    row.response_fields = std::move(entry.response_fields);
     snapshot.route_ordinals[row.route].push_back(ordinal);
     snapshot.rows.push_back(std::move(row));
 }
 
-void entries(Json& reader, Snapshot& snapshot, const Review& review, Limits limits) {
+void entries(Json& reader, Snapshot& snapshot, const Review& review, Limits limits,
+             const DetailReview& details) {
+    const DetailApproval none;
     std::size_t ordinal = 0;
     reader.array([&] {
         if (ordinal == limits.entries) {
@@ -157,7 +219,8 @@ void entries(Json& reader, Snapshot& snapshot, const Review& review, Limits limi
         ++ordinal;
         const auto start = reader.position();
         Entry entry;
-        entry.read(reader);
+        const auto choice = details.find(ordinal);
+        entry.read(reader, choice == details.end() ? none : choice->second);
         if (reader.position() - start > limits.entry_bytes) {
             snapshot.skipped.push_back({ordinal, Reason::oversize});
         } else if (!entry.valid) {
@@ -169,9 +232,24 @@ void entries(Json& reader, Snapshot& snapshot, const Review& review, Limits limi
 }
 } // namespace
 
-Result import_archive(std::istream& source, const Review& review, Limits limits) {
+bool may_save_field_value(std::string_view name) {
+    std::string lower(name);
+    for (char& c : lower)
+        if (c >= 'A' && c <= 'Z')
+            c = static_cast<char>(c - 'A' + 'a');
+    return !lower.empty() &&
+           lower.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^_`|~") ==
+               lower.npos &&
+           lower != "authorization" && lower != "proxy-authorization" && lower != "cookie" &&
+           lower != "set-cookie" && lower != "x-api-key";
+}
+
+Result import_archive(std::istream& source, const Review& review, Limits limits,
+                      const DetailReview& details) {
     Json reader(source, limits.archive_bytes);
     Snapshot snapshot;
+    if (!details.empty())
+        snapshot.policy = "review-details-v1";
     bool version = false, found = false;
     try {
         reader.next();
@@ -186,7 +264,7 @@ Result import_archive(std::istream& source, const Review& review, Limits limits)
                     }
                     version = true;
                 } else if (field == "entries") {
-                    entries(reader, snapshot, review, limits);
+                    entries(reader, snapshot, review, limits, details);
                     found = true;
                 } else {
                     reader.skip();
