@@ -1,5 +1,6 @@
 #include "mapp/search_fields.hpp"
 #include "saved_search.hpp"
+#include "search_results.hpp"
 #include "workspace.hpp"
 #include <QCheckBox>
 #include <QComboBox>
@@ -8,7 +9,6 @@
 #include <QElapsedTimer>
 #include <QFontDatabase>
 #include <QFrame>
-#include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -16,7 +16,6 @@
 #include <QStringMatcher>
 #include <QTableView>
 #include <QTimer>
-#include <QTreeWidget>
 #include <QVBoxLayout>
 #include <algorithm>
 
@@ -45,7 +44,7 @@ struct Scan {
 
     // One transition per step, including empty revisions. Search each field
     // independently and yield during long runs of repeated matches.
-    bool step(const mapp::Project* file, QTreeWidget* results) {
+    bool step(const mapp::Project* file, SearchResults* results) {
         if (!text.isEmpty()) {
             const auto length = matcher.pattern().size();
             for (int i = 0; i < 1024; ++i) {
@@ -69,12 +68,8 @@ struct Scan {
         if (occurrences) {
             matches += occurrences;
             ++hits;
-            if (hits <= listLimit) {
-                const auto origin = revision ? QString("r%1").arg(revision) : QString("Session");
-                const auto item =
-                    note ? QString("Note #%1").arg(note->result) : QString("Row #%1").arg(ordinal);
-                new QTreeWidgetItem(results, {origin, item, QString::number(occurrences)});
-            }
+            if (hits <= listLimit)
+                results->append(revision, ordinal, note ? note->result : 0, occurrences, matcher);
             occurrences = 0;
         }
         auto collect = [this](const std::string& field) {
@@ -118,7 +113,7 @@ class TextSearch final : public QDialog {
     SearchFilter liveFilter, activeFilter;
     SavedSearchBar* savedBar = nullptr;
     QLabel* status = new QLabel;
-    QTreeWidget* results = new QTreeWidget;
+    SearchResults* results;
     QPushButton* search;
     QPushButton* cancel;
     const mapp::Project* file;
@@ -276,7 +271,7 @@ class TextSearch final : public QDialog {
         setObjectName("textSearch");
         setWindowTitle("Search text");
         setAttribute(Qt::WA_DeleteOnClose);
-        resize(740, 448);
+        resize(780, 592);
         auto* layout = new QVBoxLayout(this);
         auto* form = new QHBoxLayout;
         layout->addLayout(form);
@@ -317,11 +312,7 @@ class TextSearch final : public QDialog {
         status->setTextFormat(Qt::PlainText);
         status->setObjectName("searchStatus");
         layout->addWidget(status);
-        results->setAccessibleName("Matches by source and record");
-        results->setHeaderLabels({"Source", "Record", "Matches"});
-        results->setRootIsDecorated(false);
-        results->setUniformRowHeights(true);
-        results->header()->setSectionResizeMode(QHeaderView::Stretch);
+        results = new SearchResults(file, source, revision);
         layout->addWidget(results, 1);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close);
         search = buttons->addButton("&Search", QDialogButtonBox::ActionRole);

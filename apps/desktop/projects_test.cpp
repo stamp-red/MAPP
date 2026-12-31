@@ -17,6 +17,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScreen>
+#include <QScrollBar>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStatusBar>
@@ -146,6 +147,8 @@ class ProjectTest : public QObject {
     void migration();
     void notebook();
     void pinnedProfiles();
+    void searchNavigation();
+    void sessionSearch();
     void casePairing();
     void historyFilter();
     void textSearch();
@@ -607,6 +610,148 @@ void ProjectTest::casePairing() {
     QVERIFY(reopened.revisions() == saved);
     for (std::size_t i = 0; i < saved.size(); ++i)
         QVERIFY(reopened.load(saved[i]).rows == originals[i]);
+}
+
+void ProjectTest::searchNavigation() {
+    applyTheme();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto path = root.filePath("navigation.db");
+    const QString body = "Delivery  📦  ·  Café\r\n"
+                         "    requested     express\r\n"
+                         "    fallback      standard\r\n"
+                         "    confirmed     express";
+    {
+        mapp::Project file(QFile(path).filesystemFileName());
+        auto previous = texts("express", "express");
+        for (size_t i = 3; i <= 45; ++i)
+            previous.rows.push_back({i, "TEXT", "bulk", 200, 0, mapp::har::MediaType::text_plain,
+                                     mapp::har::BodyState::present, "express"});
+        const auto key = file.save(previous).value();
+        QVERIFY(file.save_note({key, 1, 2, {}, "Express", "Reviewer", "", "Check EXPRESS"}));
+        auto current = texts("visible", body.toStdString());
+        current.rows.back().ordinal = 3;
+        current.rows.back().evidence = mapp::har::PreservedBytes{"raw-only express"};
+        current.skipped.push_back({2, mapp::har::Reason::excluded});
+        QVERIFY(file.save(current));
+    }
+
+    Preferences prefs(root.filePath("preferences.json"));
+    QVERIFY(prefs.edit("appearance.theme", Scope::user, "", std::string("dark")).isEmpty());
+    Workspace w(prefs);
+    QVERIFY(w.openProject(path));
+    focus(w);
+    auto* filter = w.findChild<QLineEdit*>("filter");
+    filter->setText("Before");
+    QCOMPARE(model(w).rowCount(), 1);
+    const auto before = state(w);
+    QTest::keyClick(history(w), Qt::Key_F, Qt::ControlModifier | Qt::AltModifier);
+    auto* dialog = w.findChild<QDialog*>("textSearch");
+    QVERIFY(dialog);
+    QTRY_VERIFY(dialog->isActiveWindow());
+    auto* term = dialog->findChild<QLineEdit*>();
+    auto* scope = dialog->findChild<QComboBox*>();
+    auto* status = dialog->findChild<QLabel*>("searchStatus");
+    auto* list = dialog->findChild<QTreeWidget*>();
+    auto* preview = dialog->findChild<QPlainTextEdit*>("searchSource");
+    auto* location = dialog->findChild<QLabel*>("searchLocation");
+    QVERIFY(term && scope && status && list && preview && location);
+    QTest::keyClick(scope, Qt::Key_End);
+    term->setText("express");
+    term->setCursorPosition(3);
+    QTest::keyClick(term, Qt::Key_Return);
+    QTRY_VERIFY(status->text().startsWith("Complete"));
+    QCOMPARE(list->topLevelItemCount(), 47);
+    list->setFocus();
+    QTest::keyClick(list, Qt::Key_End);
+    QTest::keyClick(list, Qt::Key_Up);
+    const auto* row = list->currentItem();
+    QCOMPARE(row->text(0), "r2");
+    QCOMPARE(row->text(1), "Row #3");
+    QCOMPARE(row->text(2), "2");
+    const int scroll = list->verticalScrollBar()->value();
+    QVERIFY(scroll > 0);
+
+    QTest::keyClick(list, Qt::Key_Return);
+    QVERIFY(preview->isVisible());
+    QVERIFY(preview->hasFocus());
+    QVERIFY(preview->isReadOnly());
+    const auto text = QString(body).replace("\r\n", "\n");
+    QCOMPARE(preview->toPlainText(), text);
+    QCOMPARE(preview->textCursor().selectionStart(), text.indexOf("express"));
+    QTest::keyClick(preview, Qt::Key_F3);
+    QCOMPARE(preview->textCursor().selectedText(), "express");
+    QCOMPARE(preview->textCursor().selectionStart(), text.lastIndexOf("express"));
+    QVERIFY(location->text().contains("Match 2 of 2"));
+    if (auto folder = qEnvironmentVariable("MAPP_SHOTS"); !folder.isEmpty())
+        QVERIFY(dialog->grab().save(folder + "/search-navigation.png"));
+    QTest::keyClick(preview, Qt::Key_Escape);
+    QTRY_VERIFY(list->hasFocus());
+    QVERIFY(!preview->isVisible());
+    QCOMPARE(list->topLevelItemCount(), 47);
+    QCOMPARE(list->currentItem(), row);
+    QCOMPARE(list->verticalScrollBar()->value(), scroll);
+    QCOMPARE(term->cursorPosition(), 3);
+    QCOMPARE(state(w), before);
+
+    QTest::keyClick(list, Qt::Key_Return);
+    QCOMPARE(preview->textCursor().selectionStart(), text.lastIndexOf("express"));
+    QTest::keyClick(preview, Qt::Key_F3);
+    QVERIFY(location->text().contains("Note #1"));
+    QCOMPARE(preview->textCursor().selectedText(), "Express");
+    QTest::keyClick(preview, Qt::Key_F3);
+    QCOMPARE(preview->toPlainText(), "Check EXPRESS");
+    QCOMPARE(preview->textCursor().selectedText(), "EXPRESS");
+    QTest::keyClick(preview, Qt::Key_F3, Qt::ShiftModifier);
+    QTest::keyClick(preview, Qt::Key_F3, Qt::ShiftModifier);
+    QCOMPARE(list->currentItem(), row);
+    QCOMPARE(preview->textCursor().selectionStart(), text.lastIndexOf("express"));
+    QTest::keyClick(preview, Qt::Key_F3, Qt::ShiftModifier);
+    QTest::keyClick(preview, Qt::Key_F3, Qt::ShiftModifier);
+    QVERIFY(location->text().contains("Row #45"));
+    QCOMPARE(preview->toPlainText(), "express");
+    term->clear();
+    QVERIFY(preview->isHidden());
+    QVERIFY(preview->toPlainText().isEmpty());
+    QCOMPARE(list->topLevelItemCount(), 0);
+    QTest::keyClick(term, Qt::Key_Escape);
+    QTRY_VERIFY(history(w)->hasFocus());
+    QCOMPARE(filter->text(), "Before");
+    QCOMPARE(state(w), before);
+}
+
+void ProjectTest::sessionSearch() {
+    applyTheme();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    Preferences prefs(root.filePath("preferences.json"));
+    Workspace w(prefs);
+    w.showSource(texts("aaa", "aaa"), {"session", 1}, "Two identical rows");
+    focus(w);
+    QTest::keyClick(history(w), Qt::Key_F, Qt::ControlModifier | Qt::AltModifier);
+    auto* dialog = w.findChild<QDialog*>("textSearch");
+    QVERIFY(dialog);
+    QTRY_VERIFY(dialog->isActiveWindow());
+    auto* term = dialog->findChild<QLineEdit*>();
+    auto* list = dialog->findChild<QTreeWidget*>();
+    auto* preview = dialog->findChild<QPlainTextEdit*>("searchSource");
+    QVERIFY(term && list && preview);
+    term->setText("aa");
+    QTest::keyClick(term, Qt::Key_Return);
+    QTRY_COMPARE(list->topLevelItemCount(), 2);
+    QTest::keyClick(term, Qt::Key_F3);
+    QCOMPARE(list->currentItem()->text(0), "Session");
+    QCOMPARE(list->currentItem()->text(1), "Row #1");
+    QCOMPARE(preview->textCursor().selectedText(), "aa");
+    QTest::keyClick(preview, Qt::Key_F3, Qt::ShiftModifier);
+    QCOMPARE(list->currentItem()->text(1), "Row #2");
+    QCOMPARE(preview->textCursor().selectionStart(), 0);
+    QCOMPARE(preview->textCursor().selectedText(), "aa");
+    QTest::keyClick(preview, Qt::Key_F3);
+    QCOMPARE(list->currentItem()->text(1), "Row #1");
+    QPointer<QDialog> previous(dialog);
+    w.showSource(texts("new", "source"), {"session", 2}, "Replacement");
+    QTRY_VERIFY(!previous);
 }
 
 void ProjectTest::notebook() {
