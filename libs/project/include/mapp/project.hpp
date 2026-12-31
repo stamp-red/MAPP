@@ -3,6 +3,7 @@
 #include "mapp/events.hpp"
 #include "mapp/har.hpp"
 #include "mapp/live_exchange.hpp"
+#include "mapp/profile.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -22,13 +23,14 @@ struct Revision {
     bool operator==(const Revision&) const = default;
 };
 
-// Persisted profile IDs, independent of desktop tab positions.
-enum class SavedProfile { lines_v1 = 0, preserved_v1 = 1, distinct_v1 = 2, json_v1 = 3 };
 struct ResultSelection {
     SavedProfile profile = SavedProfile::lines_v1;
     bool second = false, transposed = false;
     // Displayed Lines v1 occurrences, one-based. Zero means a gap or no line selection.
     std::size_t line_a = 0, line_b = 0;
+    [[nodiscard]] ProfilePin pin() const noexcept {
+        return profile_pin(profile);
+    }
     bool operator==(const ResultSelection&) const = default;
 };
 
