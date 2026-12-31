@@ -44,7 +44,8 @@ after its first block, and an SSE stream after its first event. The integrated
 client must receive the first block or event before the fixture releases the
 rest, over both HTTP and explicitly trusted inspected HTTPS. The tests also
 check exact >2 MiB binary bodies, chunked trailers, gzip metadata, stalled
-consumer backpressure, client cancellation, idle timeout, HEAD/304 framing,
+consumer backpressure with a 64 MiB offered response and a warmed Linux proxy
+RSS-growth ceiling of 16 MiB, client cancellation, idle timeout, HEAD/304 framing,
 body accounting, bounded project DB growth, and frozen offline reopen.
 Run `ctest --test-dir build/core-debug --output-on-failure -R
 'proxy_e2e_http|proxy_product_e2e|live_history'` after the documented

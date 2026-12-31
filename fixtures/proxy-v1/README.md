@@ -29,7 +29,7 @@ does not preserve insignificant raw header whitespace.
 | `/large-binary` | `200`, deterministic binary body over 2 MiB | Exact bytes and content length survive HTTP and inspected HTTPS forwarding |
 | `/large-binary?gate=first-chunk` | First 16 KiB, then gated remainder | Client receives the first bytes before the origin is released to send the rest |
 | `/encoded-binary` | `200`, gzip encoded synthetic binary | Content encoding metadata and the encoded bytes survive forwarding |
-| `/slow-stream` | `200`, 4 MiB in 16 KiB writes | A client that stops reading backpressures the origin; cancellation closes the transfer |
+| `/slow-stream` | `200`, 64 MiB offered in 16 KiB writes | A client that stops reading backpressures the origin; cancellation closes the transfer before completion |
 | `/events` | `200`, two chunked SSE events | First event arrives before the test releases the second |
 | `/response-head-huge-length`, `/response-304-huge-length` | No body, advertised length one byte over 128 MiB | Header-only responses are not rejected as oversized transfers |
 | `/disconnect` | Advertises 12 bytes, sends `part` | Client sees `IncompleteRead` with exactly four partial bytes |

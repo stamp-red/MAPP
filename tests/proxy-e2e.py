@@ -1059,13 +1059,23 @@ class RealProductStreamingTests(unittest.TestCase):
     def test_slow_consumer_backpressure_and_client_cancellation(self):
         with fixture.OriginFixture("slow-consumer") as origin, \
                 ProductHost(origin.port("http")) as host:
+            authority = f"127.0.0.1:{origin.port('http')}".encode("ascii")
+            # Let sanitizer and HTTP libraries initialize before taking
+            # the RSS baseline. The transfer assertion measures growth from
+            # the streaming workload, not first-use runtime allocations.
+            self.assertEqual(raw_status(
+                host.port,
+                b"GET http://" + authority + b"/ok HTTP/1.1\r\n"
+                + b"Host: " + authority + b"\r\n"
+                + b"Proxy-Authorization: Bearer " + TEST_TOKEN.encode("ascii")
+                + b"\r\nConnection: close\r\n\r\n"), 200)
+            wait_for_active(host, 0)
             initial_rss = self._linux_rss_kib(host.process.pid)
             connection = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             connection.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
             connection.settimeout(fixture.SOCKET_TIMEOUT)
             try:
                 connection.connect((fixture.HOST, host.port))
-                authority = f"127.0.0.1:{origin.port('http')}".encode("ascii")
                 connection.sendall(b"GET http://" + authority + b"/slow-stream HTTP/1.1\r\n"
                                    + b"Host: " + authority + b"\r\n"
                                    + b"Proxy-Authorization: Bearer "
@@ -1082,8 +1092,10 @@ class RealProductStreamingTests(unittest.TestCase):
                 self.assertEqual(host.status(), ("running", 1, host.port))
                 if initial_rss is not None:
                     current_rss = self._linux_rss_kib(host.process.pid)
-                    self.assertLessEqual(current_rss - initial_rss, 16 * 1024,
-                                         "stalled transfer must not retain unbounded body bytes")
+                    self.assertLessEqual(
+                        current_rss - initial_rss, 16 * 1024,
+                        "stalled 64 MiB transfer must keep warmed proxy RSS growth below 16 MiB "
+                        f"(baseline={initial_rss} KiB, current={current_rss} KiB)")
             finally:
                 if "response" in locals():
                     response.close()
