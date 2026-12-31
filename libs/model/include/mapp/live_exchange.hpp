@@ -103,6 +103,9 @@ class LiveCapture {
   public:
     virtual ~LiveCapture() = default;
     virtual std::uint64_t start(LiveExchangeStart request) = 0;
+    // Refine the admitted original request as body bytes arrive. The method,
+    // target and headers are immutable; only monotonic body accounting moves.
+    virtual void request_observed(std::uint64_t id, LiveBody body) = 0;
     virtual void request_transmitted(std::uint64_t id, LiveRequest request) = 0;
     virtual void response_received(std::uint64_t id, LiveResponse response) = 0;
     virtual void response_delivered(std::uint64_t id, LiveResponse response) = 0;

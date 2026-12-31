@@ -44,8 +44,10 @@ using ErrorCode = boost::system::error_code;
 using Request = http::request<http::dynamic_body>;
 using Response = http::response<http::dynamic_body>;
 constexpr std::size_t max_header_bytes = 64 * 1024;
-constexpr std::size_t max_request_body_bytes = 1 * 1024 * 1024;
-constexpr std::size_t max_response_body_bytes = 2 * 1024 * 1024;
+// Transfer limits are independent of the capture policy. Each direction has
+// one fixed body buffer and the next read waits for the preceding write.
+constexpr std::size_t transfer_chunk_bytes = 16 * 1024;
+constexpr std::uint64_t max_transfer_body_bytes = 128 * 1024 * 1024;
 constexpr std::size_t max_buffered_forwarding_connections = 16;
 constexpr std::size_t tunnel_chunk_bytes = 16 * 1024;
 constexpr char tunnel_established[] = "HTTP/1.1 200 Connection Established\r\n\r\n";
@@ -73,7 +75,10 @@ std::vector<mapp::LiveHeader> capture_headers(const http::fields& fields) {
         const bool printable = value.size() <= 256 &&
                                std::all_of(value.begin(), value.end(),
                                            [](unsigned char c) { return c >= 0x20 && c <= 0x7e; });
-        const bool benign = name == "content-type" || name == "content-length" ||
+        const bool coding = name == "content-encoding" &&
+                            (value == "gzip" || value == "br" || value == "deflate" ||
+                             value == "zstd" || value == "identity");
+        const bool benign = coding || name == "content-type" || name == "content-length" ||
                             name == "accept" || name == "user-agent" || name == "x-fixture-id" ||
                             name == "x-repeat";
         const bool numeric_length =
@@ -87,48 +92,61 @@ std::vector<mapp::LiveHeader> capture_headers(const http::fields& fields) {
     return headers;
 }
 
-template <class Message> mapp::LiveBody capture_body(const Message& message) {
-    const auto size = static_cast<std::uint64_t>(message.body().size());
+template <class Message>
+std::optional<std::uint64_t> declared_content_length(const Message& message) {
+    if (!message.has_content_length())
+        return std::nullopt;
+    const auto value = message.base()[http::field::content_length];
+    std::uint64_t parsed = 0;
+    const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
+    if (result.ec == std::errc{} && result.ptr == value.data() + value.size())
+        return parsed;
+    return std::nullopt;
+}
+
+template <class Message>
+mapp::LiveBody capture_body(const Message& message, std::uint64_t observed,
+                            bool complete = true) {
     mapp::LiveBody body;
-    body.observed_bytes = size;
+    body.observed_bytes = observed;
     body.retained_bytes = 0;
-    body.known_total = size;
-    if (size != 0) {
+    body.known_total = declared_content_length(message);
+    if (complete && !body.known_total)
+        body.known_total = observed;
+    const auto extent = body.known_total.value_or(observed);
+    if (!complete)
+        body.availability = mapp::LiveBodyAvailability::incomplete_transfer;
+    else if (extent != 0)
         body.availability = mapp::LiveBodyAvailability::omitted_by_policy;
-        body.omitted_ranges.push_back({0, size});
+    if (extent != 0) {
+        body.omitted_ranges.push_back({0, extent});
     }
     return body;
 }
 
-mapp::LiveRequest capture_request(const Request& request) {
+mapp::LiveRequest capture_request(const Request& request, std::uint64_t observed = 0,
+                                  bool complete = true) {
     mapp::LiveRequest result;
     result.method = std::string(request.method_string().data(), request.method_string().size());
     result.target = std::string(request.target().data(), request.target().size());
     if (const auto query = result.target.find('?'); query != std::string::npos)
         result.target = result.target.substr(0, query + 1) + "[redacted]";
     result.headers = capture_headers(request.base());
-    result.body = capture_body(request);
+    result.body = capture_body(request, observed, complete);
     return result;
 }
 
-mapp::LiveResponse capture_response(const Response& response, bool complete_body, bool no_body) {
+mapp::LiveResponse capture_response(const Response& response, std::uint64_t observed,
+                                    bool complete_body, bool no_body) {
     mapp::LiveResponse result;
     result.status = response.result_int();
     result.headers = capture_headers(response.base());
-    result.body = capture_body(response);
-    std::optional<std::uint64_t> advertised;
-    if (response.has_content_length()) {
-        const auto value = response.base()[http::field::content_length];
-        std::uint64_t parsed = 0;
-        const auto conversion = std::from_chars(value.data(), value.data() + value.size(), parsed);
-        if (conversion.ec == std::errc{} && conversion.ptr == value.data() + value.size())
-            advertised = parsed;
-    }
+    result.body = capture_body(response, observed, complete_body);
+    const auto advertised = declared_content_length(response);
     if (no_body) {
         result.body = {};
         result.body.known_total = 0;
     } else if (!complete_body) {
-        result.body.availability = mapp::LiveBodyAvailability::incomplete_transfer;
         result.body.known_total = advertised;
     } else if (advertised) {
         result.body.known_total = *advertised;
@@ -355,14 +373,14 @@ struct Session : std::enable_shared_from_this<Session> {
     bool capture_gap = false;
     beast::flat_buffer client_buffer;
     beast::flat_buffer upstream_buffer;
-    std::unique_ptr<http::request_parser<http::dynamic_body>> request_parser;
+    std::unique_ptr<http::request_parser<http::buffer_body>> request_parser;
     std::unique_ptr<Request> request;
     std::unique_ptr<http::request_serializer<http::dynamic_body>> request_serializer;
     std::unique_ptr<http::response<http::empty_body>> continue_response;
     std::optional<Authorization> authorized_request;
     std::vector<std::string> trailer_names;
     http::fields outbound_trailers;
-    std::unique_ptr<http::response_parser<http::dynamic_body>> response_parser;
+    std::unique_ptr<http::response_parser<http::buffer_body>> response_parser;
     std::unique_ptr<Response> response;
     std::vector<mapp::LiveHeader> origin_response_headers;
     bool origin_response_headers_set = false;
@@ -388,6 +406,18 @@ struct Session : std::enable_shared_from_this<Session> {
     bool upstream_tunnel_eof = false;
     std::array<char, tunnel_chunk_bytes> client_tunnel_bytes{};
     std::array<char, tunnel_chunk_bytes> upstream_tunnel_bytes{};
+    std::array<char, transfer_chunk_bytes> request_bytes{};
+    std::array<char, transfer_chunk_bytes> response_bytes{};
+    std::uint64_t request_observed = 0;
+    std::uint64_t request_sent = 0;
+    std::uint64_t response_observed = 0;
+    std::uint64_t response_sent_bytes = 0;
+    std::uint64_t last_original_capture = 0;
+    std::uint64_t last_request_capture = 0;
+    std::uint64_t last_received_capture = 0;
+    std::uint64_t last_delivered_capture = 0;
+    bool request_header_sent = false;
+    bool response_header_sent = false;
     std::array<char, 1> first_byte{};
     bool closed = false;
 
@@ -419,17 +449,23 @@ struct Session : std::enable_shared_from_this<Session> {
     void read_tunnel_upstream();
     void finish_tunnel_leg(bool client_leg);
     void write_origin_request();
+    void stream_request_body();
+    void forward_request_chunk(std::size_t size, ErrorCode terminal_error = {});
+    void finish_request_stream();
     void read_response();
     void handle_response_header();
-    void read_response_body();
     void write_response(bool interim);
+    void stream_response_body();
+    void forward_response_chunk(std::size_t size, ErrorCode terminal_error = {});
+    void finish_response_stream();
     void response_sent(bool interim);
     void send_error(http::status status);
     void close();
     bool admit_capture();
-    void capture_transmitted_request();
+    void capture_original_request(bool complete_body);
+    void capture_transmitted_request(bool complete_body = true);
     void capture_received_response(const Response& origin, bool complete_body);
-    void capture_delivered_response();
+    void capture_delivered_response(bool complete_body = true);
     void capture_delivered_error_response();
     void finish_capture(mapp::LiveOutcome outcome);
     void note_capture_failure(bool admission);
@@ -610,8 +646,8 @@ Session::Session(std::shared_ptr<Run> run, std::size_t session_id, tcp::socket a
     : owner(run), project_id(run->project_id), generation(run->generation), id(session_id),
       socket(std::move(accepted)), timer(socket.get_executor()), idle_timeout(idle_timeout),
       access(run->access), capture(run->capture), capture_source_label(run->capture_source_label),
-      client_buffer(max_request_body_bytes + max_header_bytes),
-      upstream_buffer(max_response_body_bytes + max_header_bytes) {}
+      client_buffer(max_header_bytes + transfer_chunk_bytes),
+      upstream_buffer(max_header_bytes + transfer_chunk_bytes) {}
 
 void Session::start() {
     refresh_idle_timer();
@@ -644,9 +680,14 @@ void Session::read_request() {
     trailer_names.clear();
     outbound_trailers.clear();
     generated_continue = false;
-    request_parser = std::make_unique<http::request_parser<http::dynamic_body>>();
+    request_observed = 0;
+    request_sent = 0;
+    last_original_capture = 0;
+    last_request_capture = 0;
+    request_header_sent = false;
+    request_parser = std::make_unique<http::request_parser<http::buffer_body>>();
     request_parser->header_limit(max_header_bytes);
-    request_parser->body_limit(max_request_body_bytes);
+    request_parser->body_limit(max_transfer_body_bytes);
     refresh_idle_timer();
     auto self = shared_from_this();
     http::async_read_header(
@@ -670,6 +711,10 @@ void Session::handle_request_header() {
     if (header.version() != 11 || !unambiguous_framing(header) ||
         unsafe_connection_nominations(header.base())) {
         send_error(http::status::bad_request);
+        return;
+    }
+    if (declared_content_length(header).value_or(0) > max_transfer_body_bytes) {
+        send_error(http::status::payload_too_large);
         return;
     }
     if (header.base().count(http::field::upgrade) != 0) {
@@ -779,23 +824,7 @@ void Session::handle_request_header() {
 }
 
 void Session::read_request_body() {
-    if (request_parser->is_done()) {
-        finish_request();
-        return;
-    }
-    refresh_idle_timer();
-    auto self = shared_from_this();
-    http::async_read(socket, client_buffer, *request_parser,
-                     [self](const ErrorCode& error, std::size_t) {
-                         if (self->closed)
-                             return;
-                         if (error == http::error::body_limit)
-                             self->send_error(http::status::payload_too_large);
-                         else if (error)
-                             self->send_error(http::status::bad_request);
-                         else
-                             self->finish_request();
-                     });
+    finish_request();
 }
 
 void Session::note_capture_failure(bool admission) {
@@ -820,7 +849,7 @@ bool Session::admit_capture() {
         start.destination = capture_destination(authorized_request->origin);
         start.started_at =
             std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now());
-        start.original_request = capture_request(*request);
+        start.original_request = capture_request(*request, 0, request_parser->is_done());
         exchange_started = std::chrono::steady_clock::now();
         const auto admitted = capture->start(std::move(start));
         if (admitted == 0)
@@ -835,14 +864,30 @@ bool Session::admit_capture() {
     }
 }
 
-void Session::capture_transmitted_request() {
+void Session::capture_original_request(bool complete_body) {
     if (!capture || !exchange_id || capture_gap)
         return;
     try {
-        auto sent = capture_request(*request);
-        for (auto& trailer : capture_headers(outbound_trailers))
-            sent.headers.push_back(std::move(trailer));
+        capture->request_observed(*exchange_id,
+                                  capture_body(*request, request_observed, complete_body));
+        last_original_capture = request_observed;
+    } catch (...) {
+        capture_gap = true;
+        note_capture_failure(false);
+    }
+}
+
+void Session::capture_transmitted_request(bool complete_body) {
+    if (!capture || !exchange_id || capture_gap)
+        return;
+    try {
+        auto sent = capture_request(*request, request_sent, complete_body);
+        if (complete_body) {
+            for (auto& trailer : capture_headers(outbound_trailers))
+                sent.headers.push_back(std::move(trailer));
+        }
         capture->request_transmitted(*exchange_id, std::move(sent));
+        last_request_capture = request_sent;
     } catch (...) {
         capture_gap = true;
         note_capture_failure(false);
@@ -855,29 +900,33 @@ void Session::capture_received_response(const Response& origin, bool complete_bo
     try {
         const bool no_body = head_request || origin.result() == http::status::no_content ||
                              origin.result() == http::status::not_modified;
-        auto received = capture_response(origin, complete_body, no_body);
+        auto received = capture_response(origin, response_observed, complete_body, no_body);
         if (!origin_response_headers_set) {
             origin_response_headers = std::move(received.headers);
             origin_response_headers_set = true;
         }
         received.headers = origin_response_headers;
         capture->response_received(*exchange_id, std::move(received));
+        last_received_capture = response_observed;
     } catch (...) {
         capture_gap = true;
         note_capture_failure(false);
     }
 }
 
-void Session::capture_delivered_response() {
+void Session::capture_delivered_response(bool complete_body) {
     if (!capture || !exchange_id || capture_gap)
         return;
     try {
         const bool no_body = head_request || response->result() == http::status::no_content ||
                              response->result() == http::status::not_modified;
-        auto delivered = capture_response(*response, true, no_body);
-        for (auto& trailer : capture_headers(outbound_response_trailers))
-            delivered.headers.push_back(std::move(trailer));
+        auto delivered = capture_response(*response, response_sent_bytes, complete_body, no_body);
+        if (complete_body) {
+            for (auto& trailer : capture_headers(outbound_response_trailers))
+                delivered.headers.push_back(std::move(trailer));
+        }
         capture->response_delivered(*exchange_id, std::move(delivered));
+        last_delivered_capture = response_sent_bytes;
     } catch (...) {
         capture_gap = true;
         note_capture_failure(false);
@@ -891,7 +940,7 @@ void Session::capture_delivered_error_response() {
         mapp::LiveResponse delivered;
         delivered.status = error_response->result_int();
         delivered.headers = capture_headers(error_response->base());
-        delivered.body = capture_body(*error_response);
+        delivered.body = capture_body(*error_response, error_response->body().size());
         capture->response_delivered(*exchange_id, std::move(delivered));
     } catch (...) {
         capture_gap = true;
@@ -917,31 +966,15 @@ void Session::finish_capture(mapp::LiveOutcome outcome) {
 }
 
 void Session::finish_request() {
-    request = std::make_unique<Request>(request_parser->release());
-    request_parser.reset();
+    request = std::make_unique<Request>();
+    request->base() = request_parser->get().base();
     if (!unambiguous_framing(*request) || unsafe_connection_nominations(request->base()) ||
         request->base().count(http::field::host) != 1) {
         send_error(http::status::bad_request);
         return;
     }
-    for (const auto& name : trailer_names) {
-        bool found = false;
-        for (const auto& field : request->base()) {
-            if (lower_ascii(std::string_view(field.name_string().data(),
-                                             field.name_string().size())) == name) {
-                outbound_trailers.insert(field.name_string(), field.value());
-                found = true;
-            }
-        }
-        if (!found) {
-            send_error(http::status::bad_request);
-            return;
-        }
-    }
     if (!admit_capture())
         return;
-    for (const auto& name : trailer_names)
-        request->base().erase(beast::string_view(name.data(), name.size()));
     request->target(authorized_request->origin_target);
     if (generated_continue)
         request->base().erase(http::field::expect);
@@ -1153,9 +1186,14 @@ void Session::read_inspected_request() {
     trailer_names.clear();
     outbound_trailers.clear();
     generated_continue = false;
-    request_parser = std::make_unique<http::request_parser<http::dynamic_body>>();
+    request_observed = 0;
+    request_sent = 0;
+    last_original_capture = 0;
+    last_request_capture = 0;
+    request_header_sent = false;
+    request_parser = std::make_unique<http::request_parser<http::buffer_body>>();
     request_parser->header_limit(max_header_bytes);
-    request_parser->body_limit(max_request_body_bytes);
+    request_parser->body_limit(max_transfer_body_bytes);
     refresh_idle_timer();
     auto self = shared_from_this();
     http::async_read_header(
@@ -1179,6 +1217,10 @@ void Session::handle_inspected_header() {
     if (header.version() != 11 || header.method() == http::verb::connect ||
         !unambiguous_framing(header) || unsafe_connection_nominations(header.base())) {
         send_error(http::status::bad_request);
+        return;
+    }
+    if (declared_content_length(header).value_or(0) > max_transfer_body_bytes) {
+        send_error(http::status::payload_too_large);
         return;
     }
     if (header.base().count(http::field::upgrade) != 0) {
@@ -1252,28 +1294,12 @@ void Session::handle_inspected_header() {
 }
 
 void Session::read_inspected_body() {
-    if (request_parser->is_done()) {
-        finish_inspected_request();
-        return;
-    }
-    refresh_idle_timer();
-    auto self = shared_from_this();
-    http::async_read(*client_tls, client_buffer, *request_parser,
-                     [self](const ErrorCode& error, std::size_t) {
-                         if (self->closed)
-                             return;
-                         if (error == http::error::body_limit)
-                             self->send_error(http::status::payload_too_large);
-                         else if (error)
-                             self->send_error(http::status::bad_request);
-                         else
-                             self->finish_inspected_request();
-                     });
+    finish_inspected_request();
 }
 
 void Session::finish_inspected_request() {
-    request = std::make_unique<Request>(request_parser->release());
-    request_parser.reset();
+    request = std::make_unique<Request>();
+    request->base() = request_parser->get().base();
     if (!unambiguous_framing(*request) || unsafe_connection_nominations(request->base()) ||
         request->base().count(http::field::host) != 1) {
         send_error(http::status::bad_request);
@@ -1292,24 +1318,8 @@ void Session::finish_inspected_request() {
         send_error(http::status::forbidden);
         return;
     }
-    for (const auto& name : trailer_names) {
-        bool found = false;
-        for (const auto& field : request->base()) {
-            if (lower_ascii(std::string_view(field.name_string().data(),
-                                             field.name_string().size())) == name) {
-                outbound_trailers.insert(field.name_string(), field.value());
-                found = true;
-            }
-        }
-        if (!found) {
-            send_error(http::status::bad_request);
-            return;
-        }
-    }
     if (!admit_capture())
         return;
-    for (const auto& name : trailer_names)
-        request->base().erase(beast::string_view(name.data(), name.size()));
     if (generated_continue)
         request->base().erase(http::field::expect);
     strip_hop_by_hop(request->base());
@@ -1475,63 +1485,126 @@ void Session::finish_tunnel_leg(bool client_leg) {
 void Session::write_origin_request() {
     refresh_idle_timer();
     auto self = shared_from_this();
-    if (!request->chunked()) {
-        with_upstream_stream([&](auto& stream) {
-            http::async_write(stream, *request, [self](const ErrorCode& error, std::size_t) {
-                if (self->closed)
-                    return;
-                if (error)
-                    self->send_error(http::status::bad_gateway);
-                else {
-                    self->capture_transmitted_request();
-                    self->read_response();
-                }
-            });
-        });
-        return;
-    }
     request_serializer = std::make_unique<http::request_serializer<http::dynamic_body>>(*request);
     with_upstream_stream([&](auto& stream) {
         http::async_write_header(
             stream, *request_serializer, [self](const ErrorCode& header_error, std::size_t) {
                 if (self->closed)
                     return;
+                self->request_serializer.reset();
                 if (header_error) {
                     self->send_error(http::status::bad_gateway);
                     return;
                 }
-                const auto write_last = [self] {
-                    self->with_upstream_stream([&](auto& stream) {
-                        asio::async_write(stream, http::make_chunk_last(self->outbound_trailers),
-                                          [self](const ErrorCode& last_error, std::size_t) {
-                                              if (self->closed)
-                                                  return;
-                                              self->request_serializer.reset();
-                                              if (last_error)
-                                                  self->send_error(http::status::bad_gateway);
-                                              else {
-                                                  self->capture_transmitted_request();
-                                                  self->read_response();
-                                              }
-                                          });
-                    });
-                };
-                if (self->request->body().size() == 0) {
-                    write_last();
-                    return;
-                }
-                self->with_upstream_stream([&](auto& stream) {
-                    asio::async_write(stream, http::make_chunk(self->request->body().data()),
-                                      [self, write_last](const ErrorCode& body_error, std::size_t) {
-                                          if (self->closed)
-                                              return;
-                                          if (body_error)
-                                              self->send_error(http::status::bad_gateway);
-                                          else
-                                              write_last();
-                                      });
-                });
+                self->request_header_sent = true;
+                if (self->trailer_names.empty())
+                    self->capture_transmitted_request(false);
+                self->stream_request_body();
             });
+    });
+}
+
+void Session::stream_request_body() {
+    if (request_parser->is_done()) {
+        finish_request_stream();
+        return;
+    }
+    auto& body = request_parser->get().body();
+    body.data = request_bytes.data();
+    body.size = request_bytes.size();
+    refresh_idle_timer();
+    auto self = shared_from_this();
+    with_client_stream([&](auto& stream) {
+        http::async_read_some(stream, client_buffer, *request_parser,
+                              [self](const ErrorCode& error, std::size_t) {
+                                  if (self->closed)
+                                      return;
+                                  const auto size = self->request_bytes.size() -
+                                                    self->request_parser->get().body().size;
+                                  self->request_observed += size;
+                                  if (size && (self->last_original_capture == 0 ||
+                                               self->request_observed - self->last_original_capture >=
+                                                   256 * 1024))
+                                      self->capture_original_request(false);
+                                  if (size != 0)
+                                      self->forward_request_chunk(
+                                          size, error == http::error::need_buffer ? ErrorCode{} :
+                                                error);
+                                  else if (error && error != http::error::need_buffer)
+                                      self->close();
+                                  else if (self->request_parser->is_done())
+                                      self->finish_request_stream();
+                                  else
+                                      self->stream_request_body();
+                              });
+    });
+}
+
+void Session::forward_request_chunk(std::size_t size, ErrorCode terminal_error) {
+    refresh_idle_timer();
+    auto self = shared_from_this();
+    const auto complete = [self, size, terminal_error](const ErrorCode& error, std::size_t) {
+        if (self->closed)
+            return;
+        if (error) {
+            self->close();
+            return;
+        }
+        self->request_sent += size;
+        if (self->trailer_names.empty() &&
+            (self->last_request_capture == 0 ||
+             self->request_sent - self->last_request_capture >= 256 * 1024))
+            self->capture_transmitted_request(false);
+        if (terminal_error)
+            self->close();
+        else
+            self->stream_request_body();
+    };
+    with_upstream_stream([&](auto& stream) {
+        if (request->chunked())
+            asio::async_write(stream, http::make_chunk(asio::buffer(request_bytes.data(), size)),
+                              complete);
+        else
+            asio::async_write(stream, asio::buffer(request_bytes.data(), size), complete);
+    });
+}
+
+void Session::finish_request_stream() {
+    const auto& parsed = request_parser->get();
+    for (const auto& name : trailer_names) {
+        bool found = false;
+        for (const auto& field : parsed.base()) {
+            if (lower_ascii(std::string_view(field.name_string().data(),
+                                             field.name_string().size())) == name) {
+                outbound_trailers.insert(field.name_string(), field.value());
+                found = true;
+            }
+        }
+        if (!found) {
+            close();
+            return;
+        }
+    }
+    const auto complete = [self = shared_from_this()](const ErrorCode& error, std::size_t) {
+        if (self->closed)
+            return;
+        if (error) {
+            self->close();
+            return;
+        }
+        self->capture_original_request(true);
+        self->capture_transmitted_request();
+        self->request_parser.reset();
+        self->request_header_sent = false;
+        self->read_response();
+    };
+    if (!request->chunked()) {
+        complete({}, 0);
+        return;
+    }
+    refresh_idle_timer();
+    with_upstream_stream([&](auto& stream) {
+        asio::async_write(stream, http::make_chunk_last(outbound_trailers), complete);
     });
 }
 
@@ -1542,9 +1615,14 @@ void Session::read_response() {
     outbound_response_trailers.clear();
     origin_response_headers.clear();
     origin_response_headers_set = false;
-    response_parser = std::make_unique<http::response_parser<http::dynamic_body>>();
+    response_observed = 0;
+    response_sent_bytes = 0;
+    last_received_capture = 0;
+    last_delivered_capture = 0;
+    response_header_sent = false;
+    response_parser = std::make_unique<http::response_parser<http::buffer_body>>();
     response_parser->header_limit(max_header_bytes);
-    response_parser->body_limit(max_response_body_bytes);
+    response_parser->body_limit(max_transfer_body_bytes);
     if (head_request)
         response_parser->skip(true);
     refresh_idle_timer();
@@ -1565,6 +1643,9 @@ void Session::read_response() {
 void Session::handle_response_header() {
     const auto& header = response_parser->get();
     if (!unambiguous_framing(header) || unsafe_connection_nominations(header.base()) ||
+        (!head_request && header.result() != http::status::not_modified &&
+         header.result() != http::status::no_content &&
+         declared_content_length(header).value_or(0) > max_transfer_body_bytes) ||
         (header.result_int() >= 100 && header.result_int() < 200 &&
          (header.chunked() || header.has_content_length())) ||
         (header.result() == http::status::no_content &&
@@ -1578,8 +1659,10 @@ void Session::handle_response_header() {
         send_error(http::status::bad_gateway);
         return;
     }
+    response = std::make_unique<Response>();
+    response->base() = header.base();
     if (header.result_int() >= 200)
-        capture_received_response(header, false);
+        capture_received_response(*response, false);
     // A HEAD response advertises the representation's framing but has no
     // payload or actual trailer section on this connection.
     if (!head_request && header.result() != http::status::not_modified &&
@@ -1587,108 +1670,24 @@ void Session::handle_response_header() {
         response_trailer_names = *trailers;
     if (!response_trailer_names.empty())
         response_parser->merge_all_trailers(true);
-    read_response_body();
-}
-
-void Session::read_response_body() {
-    if (response_parser->is_done()) {
-        const auto status = response_parser->get().result_int();
-        write_response(status >= 100 && status < 200);
-        return;
-    }
-    refresh_idle_timer();
-    auto self = shared_from_this();
-    with_upstream_stream([&](auto& stream) {
-        http::async_read(
-            stream, upstream_buffer, *response_parser, [self](const ErrorCode& error, std::size_t) {
-                if (self->closed)
-                    return;
-                if (error) {
-                    self->capture_received_response(self->response_parser->get(), false);
-                    self->send_error(http::status::bad_gateway);
-                    return;
-                }
-                const auto status = self->response_parser->get().result_int();
-                self->write_response(status >= 100 && status < 200);
-            });
-    });
+    write_response(header.result_int() < 200);
 }
 
 void Session::write_response(bool interim) {
-    response = std::make_unique<Response>(response_parser->release());
-    response_parser.reset();
     if (interim && response->result_int() == 100 && generated_continue) {
         response.reset();
+        response_parser.reset();
         read_response();
         return;
     }
-    if (!interim)
-        capture_received_response(*response, true);
-    for (const auto& name : response_trailer_names) {
-        const auto key = beast::string_view(name.data(), name.size());
-        bool found = false;
-        for (const auto& field : response->base()) {
-            if (lower_ascii(std::string_view(field.name_string().data(),
-                                             field.name_string().size())) == name) {
-                outbound_response_trailers.insert(field.name_string(), field.value());
-                found = true;
-            }
-        }
-        if (!found) {
-            send_error(http::status::bad_gateway);
-            return;
-        }
-        response->base().erase(key);
-    }
-    // The origin may delimit a valid response by closing its connection.
-    // After buffering it, give the client an explicit length before allowing
-    // client-side keep-alive; otherwise the client would wait for an EOF that
-    // this proxy would never send.
-    if (!interim && !head_request && !response->has_content_length() && !response->chunked() &&
-        response->need_eof() && response->result() != http::status::no_content &&
-        response->result() != http::status::not_modified) {
-        response->content_length(response->body().size());
-    }
+    // A close-delimited origin stays close-delimited. Its length is unknown
+    // until EOF, so the client connection must close after the final byte.
     if (response->need_eof() && !response->chunked() && !response->has_content_length())
         client_keep_alive = false;
     strip_hop_by_hop(response->base());
     response->keep_alive(interim || client_keep_alive);
     refresh_idle_timer();
     auto self = shared_from_this();
-    // HEAD, 1xx, 204 and 304 end at the header even when their fields
-    // describe the representation's hypothetical GET framing.
-    if (head_request || interim || response->result() == http::status::no_content ||
-        response->result() == http::status::not_modified) {
-        response_serializer =
-            std::make_unique<http::response_serializer<http::dynamic_body>>(*response);
-        with_client_stream([&](auto& stream) {
-            http::async_write_header(stream, *response_serializer,
-                                     [self, interim](const ErrorCode& error, std::size_t) {
-                                         if (self->closed)
-                                             return;
-                                         self->response_serializer.reset();
-                                         if (error)
-                                             self->close();
-                                         else
-                                             self->response_sent(interim);
-                                     });
-        });
-        return;
-    }
-    if (!response->chunked()) {
-        with_client_stream([&](auto& stream) {
-            http::async_write(stream, *response,
-                              [self, interim](const ErrorCode& error, std::size_t) {
-                                  if (self->closed)
-                                      return;
-                                  if (error)
-                                      self->close();
-                                  else
-                                      self->response_sent(interim);
-                              });
-        });
-        return;
-    }
     response_serializer =
         std::make_unique<http::response_serializer<http::dynamic_body>>(*response);
     with_client_stream([&](auto& stream) {
@@ -1697,46 +1696,127 @@ void Session::write_response(bool interim) {
             [self, interim](const ErrorCode& header_error, std::size_t) {
                 if (self->closed)
                     return;
+                self->response_serializer.reset();
                 if (header_error) {
                     self->close();
                     return;
                 }
-                const auto write_last = [self, interim] {
-                    self->with_client_stream([&](auto& stream) {
-                        asio::async_write(
-                            stream, http::make_chunk_last(self->outbound_response_trailers),
-                            [self, interim](const ErrorCode& last_error, std::size_t) {
-                                if (self->closed)
-                                    return;
-                                self->response_serializer.reset();
-                                if (last_error)
-                                    self->close();
-                                else
-                                    self->response_sent(interim);
-                            });
-                    });
-                };
-                if (self->response->body().size() == 0) {
-                    write_last();
+                self->response_header_sent = !interim;
+                if (interim) {
+                    self->response_sent(true);
                     return;
                 }
-                self->with_client_stream([&](auto& stream) {
-                    asio::async_write(stream, http::make_chunk(self->response->body().data()),
-                                      [self, write_last](const ErrorCode& body_error, std::size_t) {
-                                          if (self->closed)
-                                              return;
-                                          if (body_error)
-                                              self->close();
-                                          else
-                                              write_last();
-                                      });
-                });
+                self->stream_response_body();
             });
+    });
+}
+
+void Session::stream_response_body() {
+    if (response_parser->is_done()) {
+        finish_response_stream();
+        return;
+    }
+    auto& body = response_parser->get().body();
+    body.data = response_bytes.data();
+    body.size = response_bytes.size();
+    refresh_idle_timer();
+    auto self = shared_from_this();
+    with_upstream_stream([&](auto& stream) {
+        http::async_read_some(stream, upstream_buffer, *response_parser,
+                              [self](const ErrorCode& error, std::size_t) {
+                                  if (self->closed)
+                                      return;
+                                  const auto size = self->response_bytes.size() -
+                                                    self->response_parser->get().body().size;
+                                  self->response_observed += size;
+                                  if (size && (self->last_received_capture == 0 ||
+                                               self->response_observed - self->last_received_capture >=
+                                                   256 * 1024))
+                                      self->capture_received_response(*self->response, false);
+                                  if (size != 0)
+                                      self->forward_response_chunk(
+                                          size, error == http::error::need_buffer ? ErrorCode{} :
+                                                error);
+                                  else if (error && error != http::error::need_buffer)
+                                      self->close();
+                                  else if (self->response_parser->is_done())
+                                      self->finish_response_stream();
+                                  else
+                                      self->stream_response_body();
+                              });
+    });
+}
+
+void Session::forward_response_chunk(std::size_t size, ErrorCode terminal_error) {
+    refresh_idle_timer();
+    auto self = shared_from_this();
+    const auto complete = [self, size, terminal_error](const ErrorCode& error, std::size_t) {
+        if (self->closed)
+            return;
+        if (error) {
+            self->close();
+            return;
+        }
+        self->response_sent_bytes += size;
+        if (self->response_trailer_names.empty() &&
+            (self->last_delivered_capture == 0 ||
+             self->response_sent_bytes - self->last_delivered_capture >= 256 * 1024))
+            self->capture_delivered_response(false);
+        if (terminal_error)
+            self->close();
+        else
+            self->stream_response_body();
+    };
+    with_client_stream([&](auto& stream) {
+        if (response->chunked())
+            asio::async_write(stream,
+                              http::make_chunk(asio::buffer(response_bytes.data(), size)),
+                              complete);
+        else
+            asio::async_write(stream, asio::buffer(response_bytes.data(), size), complete);
+    });
+}
+
+void Session::finish_response_stream() {
+    const auto& parsed = response_parser->get();
+    for (const auto& name : response_trailer_names) {
+        bool found = false;
+        for (const auto& field : parsed.base()) {
+            if (lower_ascii(std::string_view(field.name_string().data(),
+                                             field.name_string().size())) == name) {
+                outbound_response_trailers.insert(field.name_string(), field.value());
+                found = true;
+            }
+        }
+        if (!found) {
+            close();
+            return;
+        }
+    }
+    response_parser.reset();
+    capture_received_response(*response, true);
+    const auto complete = [self = shared_from_this()](const ErrorCode& error, std::size_t) {
+        if (self->closed)
+            return;
+        if (error)
+            self->close();
+        else
+            self->response_sent(false);
+    };
+    if (!response->chunked() || head_request || response->result() == http::status::no_content ||
+        response->result() == http::status::not_modified) {
+        complete({}, 0);
+        return;
+    }
+    refresh_idle_timer();
+    with_client_stream([&](auto& stream) {
+        asio::async_write(stream, http::make_chunk_last(outbound_response_trailers), complete);
     });
 }
 
 void Session::response_sent(bool interim) {
     if (!interim) {
+        response_header_sent = false;
         capture_delivered_response();
         finish_capture(mapp::LiveOutcome::complete);
     }
@@ -1774,6 +1854,10 @@ void Session::response_sent(bool interim) {
 void Session::send_error(http::status status) {
     if (closed)
         return;
+    if (response_header_sent) {
+        close();
+        return;
+    }
     error_response = std::make_unique<http::response<http::string_body>>(status, 11);
     error_response->set(http::field::content_type, "text/plain; charset=utf-8");
     if (status == http::status::proxy_authentication_required)
@@ -1801,6 +1885,15 @@ void Session::close() {
     if (closed)
         return;
     closed = true;
+    if (request_parser && request)
+        capture_original_request(request_parser->is_done());
+    if (request_header_sent && request_parser && request)
+        capture_transmitted_request(false);
+    if (response_header_sent && response) {
+        if (response_parser)
+            capture_received_response(*response, false);
+        capture_delivered_response(false);
+    }
     finish_capture(mapp::LiveOutcome::incomplete);
     if (tunnel_active) {
         tunnel_active = false;
