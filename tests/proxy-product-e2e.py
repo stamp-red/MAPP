@@ -1809,7 +1809,23 @@ class ProductInterceptionTests(unittest.TestCase):
                     old_id = self.item_for(queued, "/ok")["id"]
                     self.assertEqual(queued["queue_limit"], 2)
                     with raw_authorized_http_request(origin, product.port, "/cookie") as overflow:
-                        overflow.settimeout(1)
+                        # The third send returns before the worker accepts and
+                        # durably records the saturated-queue decision. Fence
+                        # on that observable outcome before testing the close.
+                        deadline = time.monotonic() + fixture.SOCKET_TIMEOUT * 2
+                        while time.monotonic() < deadline:
+                            live = product.command("HISTORY", "history")
+                            overflow_rows = [row for row in live["rows"]
+                                             if request_path(row["original_request"]["target"])
+                                             == "/cookie"]
+                            if overflow_rows:
+                                self.assertEqual(len(overflow_rows), 1)
+                                self.assertEqual(overflow_rows[0]["outcome"], "dropped")
+                                break
+                            time.sleep(0.02)
+                        else:
+                            self.fail("queue overflow did not record a dropped request")
+                        overflow.settimeout(fixture.SOCKET_TIMEOUT)
                         try:
                             failed_closed = overflow.recv(1)
                         except socket.timeout:
@@ -1817,7 +1833,10 @@ class ProductInterceptionTests(unittest.TestCase):
                         except OSError:
                             failed_closed = b""
                         self.assertEqual(failed_closed, b"")
-                    self.assertEqual(len(wait_for_intercepts(product, 2)["queued"]), 2)
+                    remaining = wait_for_intercepts(product, 2)["queued"]
+                    self.assertEqual({item["id"] for item in remaining},
+                                     {item["id"] for item in queued["queued"]})
+                    self.assertEqual(product.command("STATUS", "status")["active"], 2)
                     self.assertEqual(origin.accepted_connections("http"), 0)
                     off = product.command("INTERCEPT OFF", "intercept-action")
                     self.assertEqual((off["action"], off["affected"]), ("off", 2))
@@ -1842,6 +1861,7 @@ class ProductInterceptionTests(unittest.TestCase):
                             for row in live["rows"]}
                 self.assertEqual(outcomes["/ok"], "dropped")
                 self.assertEqual(outcomes["/binary"], "dropped")
+                self.assertEqual(outcomes["/cookie"], "dropped")
                 self.assertEqual(outcomes["/missing"], "complete")
                 self.assertNotIn("in_flight", outcomes.values())
                 previous_generation = product.command("STATUS", "status")["generation"]
