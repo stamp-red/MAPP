@@ -220,7 +220,10 @@ void DesktopTest::profiles() {
     compare();
     QCOMPARE(label(w, "summary"), "Agree  ·  0 changes");
     QCOMPARE(cell(0, 2), "● Required");
+    key(Qt::Key_J, Qt::ControlModifier);
+    QVERIFY(w.statusBar()->currentMessage().contains("Ctrl+J"));
     select("Preserved text");
+    QVERIFY(!w.statusBar()->currentMessage().contains("No alternative pairing"));
     QCOMPARE(table->model()->rowCount(), 0);
     QVERIFY(label(w, "summary").startsWith("Different"));
     QCOMPARE(left->toPlainText(), "a\\r\\n\n");

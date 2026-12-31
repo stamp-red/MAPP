@@ -32,6 +32,13 @@ bool switching() {
         restored.explain({1, 2}).classification != Match::excluded || restored.alternative() ||
         b->at(1).text != "A")
         return false;
+    // The suffix optimum must use the new rule too, even when it changes length.
+    const auto x = locate_lines(Side::left, "b\na");
+    const auto y = locate_lines(Side::right, "b\nA");
+    const auto longer = std::get<ExactAlignment>(detail::classify(x, y, *folded));
+    if (longer.forced() != Alignment{{1, 1}, {2, 2}} || !longer.optional_pairs().empty() ||
+        align_lines(x, y).value().forced() != first)
+        return false;
     std::cout << "Retained 1 throughout. Required (1,1) -> none -> (1,1). "
                  "Only folded equality allows both (1,1) and (1,2).\n";
     return true;
