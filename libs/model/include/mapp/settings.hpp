@@ -62,7 +62,7 @@ struct SettingError {
 
 class SettingsRegistry {
   public:
-    static constexpr std::uint32_t schema_version = 1;
+    static constexpr std::uint32_t schema_version = 2;
 
     explicit SettingsRegistry(std::vector<SettingDefinition> definitions);
     static SettingsRegistry builtins();

@@ -1,4 +1,5 @@
 #include "portable_preferences.hpp"
+#include "settings_migration.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <algorithm>
@@ -85,10 +86,13 @@ QJsonValue encode(const Value& v) {
 
 std::vector<std::string> portablePreferenceKeys(const Preferences& prefs, Scope scope) {
     std::vector<std::string> result;
-    for (const auto key : allowed) {
-        const auto* def = prefs.registry.find(key);
-        if (def && !prefs.registry.validate(key, scope, def->default_value))
-            result.emplace_back(key);
+    for (const auto wire : allowed) {
+        const auto key = currentKeyForV1(wire);
+        if (!key)
+            continue;
+        const auto* def = prefs.registry.find(*key);
+        if (def && !prefs.registry.validate(*key, scope, def->default_value))
+            result.emplace_back(*key);
     }
     return result;
 }
@@ -105,12 +109,15 @@ exportPortablePreferences(const Preferences& prefs, Scope scope, const std::stri
         return QString(invalidSelection);
     QJsonArray entries;
     for (const auto& key : keys) {
-        if (!allowedKey(key))
+        const auto wire = v1KeyForCurrent(key);
+        if (!wire || !allowedKey(*wire))
             return QString(invalidSelection);
         const auto value = prefs.stored(key, scope, project);
         if (!value || prefs.registry.validate(key, scope, *value))
             return QString(invalidSelection);
-        entries.append(QJsonArray{QString::fromStdString(key), encode(*value)});
+        entries.append(
+            QJsonArray{QString::fromLatin1(wire->data(), static_cast<qsizetype>(wire->size())),
+                       encode(*value)});
     }
     // The tuple schema has no object members, anonymous metadata or source IDs.
     const QJsonArray root{QStringLiteral("mapp-preferences"), 1, entries};
@@ -150,10 +157,12 @@ previewPortablePreferences(const Preferences& prefs, const QByteArray& bytes, Sc
         const auto pair = item.toArray();
         if (pair.size() != 2 || !pair.at(0).isString())
             return QString(invalidDocument);
-        const auto key = pair.at(0).toString().toStdString();
+        const auto wire = pair.at(0).toString().toStdString();
+        const auto key = currentKeyForV1(wire);
         const auto value = decode(pair.at(1));
-        if (!allowedKey(key) || !value || prefs.registry.validate(key, destination, *value) ||
-            !values.emplace(key, *value).second)
+        if (!allowedKey(wire) || !key || !value ||
+            prefs.registry.validate(*key, destination, *value) ||
+            !values.emplace(std::string(*key), *value).second)
             return QString(invalidDocument);
     }
     // All entries validated. Stage only a private draft; even a late error
