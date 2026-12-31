@@ -16,6 +16,7 @@ class ProjectTabs final : public QTabBar {
     void remember();
     void suspend();
     void replace(Snapshot source, const mapp::Revision& key);
+    QString addProblem() const;
     void add(const mapp::ComparisonNote* note = nullptr);
     void closeCurrent();
     void next();

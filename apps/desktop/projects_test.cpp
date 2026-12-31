@@ -858,6 +858,18 @@ void ProjectTest::comparisonTabs() {
     w.closeProject();
     QVERIFY(w.openProject(path));
     checkSnapshot();
+    while (tabs->count() < 16) {
+        const auto count = tabs->count();
+        QTest::keyClick(&w, Qt::Key_T, Qt::ControlModifier | Qt::AltModifier);
+        QCOMPARE(tabs->count(), count + 1);
+    }
+    QTest::keyClick(&w, Qt::Key_B, Qt::ControlModifier | Qt::ShiftModifier);
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    auto* notebook = QApplication::activeModalWidget();
+    auto* blocked = notebook->findChild<QPushButton*>("openSnapshotTab");
+    QVERIFY(blocked && !blocked->isEnabled());
+    QVERIFY(notebook->findChild<QLabel*>("snapshotReference")->text().contains("Close a tab"));
+    QTest::keyClick(notebook, Qt::Key_Escape);
 }
 
 void ProjectTest::workspaceReset() {

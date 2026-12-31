@@ -322,7 +322,10 @@ void Workspace::notebook() {
                     if (a != source.rows.end() && b != source.rows.end() &&
                         result->preview(*a, *b, note.selection)) {
                         result->show();
-                        open->setEnabled(true);
+                        const auto problem = projectTabs->addProblem();
+                        open->setEnabled(problem.isEmpty());
+                        if (!problem.isEmpty())
+                            title->setText(title->text() + "\n" + problem);
                         return;
                     }
                 } catch (const mapp::ProjectError&) {

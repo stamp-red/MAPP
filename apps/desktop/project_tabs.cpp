@@ -196,14 +196,27 @@ void ProjectTabs::replace(Snapshot source, const mapp::Revision& key) {
     activate(active, std::move(source));
 }
 
+QString ProjectTabs::addProblem() const {
+    if (!w.project || isHidden())
+        return "Open or recover a project revision before opening a tab.";
+    if (tabs.size() >= maxTabs)
+        return "Close a tab first. Up to 16 comparisons can stay open.";
+    return {};
+}
+
 void ProjectTabs::add(const mapp::ComparisonNote* note) {
-    if (!w.project || isHidden()) {
-        w.statusBar()->showMessage("Open or recover a project revision before opening a tab.");
+    if (const auto problem = addProblem(); !problem.isEmpty()) {
+        w.statusBar()->showMessage(problem);
         return;
     }
-    if (tabs.size() >= maxTabs) {
-        w.statusBar()->showMessage("Close a tab first. Up to 16 comparisons can stay open.");
-        return;
+    if (!note) {
+        try {
+            if (const auto latest = w.project->latest())
+                latestRevision = latest->number;
+        } catch (const mapp::ProjectError&) {
+            w.statusBar()->showMessage("Cannot read the latest project revision. Try again.");
+            return;
+        }
     }
     remember();
     Tab tab{latestRevision};
