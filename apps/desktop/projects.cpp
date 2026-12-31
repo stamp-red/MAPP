@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QInputDialog>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QStatusBar>
 #include <QTemporaryFile>
 #include <QTimer>
@@ -28,7 +29,10 @@ Snapshot read(const Project& file, const mapp::Revision& key) {
 } // namespace
 
 QString Workspace::context() const {
-    return project ? "Project " + QString::fromStdString(project->id()).left(10) : "Local session";
+    if (!project)
+        return "Local session";
+    return (project->read_only() ? "Read-only project " : "Project ") +
+           QString::fromStdString(project->id()).left(10);
 }
 
 void Workspace::chooseProject(bool create) {
@@ -84,16 +88,49 @@ bool Workspace::openProject(const QString& path) {
         return false;
     }
     try {
-        std::vector<std::string> active;
-        for (auto* widget : QApplication::topLevelWidgets()) {
-            auto* owner = dynamic_cast<Workspace*>(widget);
-            if (owner && owner->project)
+        const auto candidate = localPath(path);
+        auto open = [&](Project::Open mode) {
+            std::vector<std::string> active;
+            for (auto* widget : QApplication::topLevelWidgets()) {
+                auto* owner = dynamic_cast<Workspace*>(widget);
+                if (!owner || !owner->project)
+                    continue;
+                std::error_code error;
+                if (std::filesystem::equivalent(candidate, owner->projectPath, error)) {
+                    if (owner == this)
+                        throw mapp::ProjectInUse{};
+                    // A second view of this file is safe. Copies with this ID still conflict.
+                    if (mode == Project::Open::read_only || owner->project->read_only())
+                        continue;
+                }
                 active.push_back(owner->project->id());
+            }
+            return std::make_unique<Project>(candidate, mode, active);
+        };
+        std::unique_ptr<Project> file;
+        try {
+            file = open(Project::Open::existing);
+        } catch (const mapp::ProjectWriterBusy&) {
+            const auto ticket = generation;
+            QMessageBox prompt(QMessageBox::Information, "Project in use",
+                               "Another writer has this project open. Inspect committed "
+                               "revisions and notes without saving changes?",
+                               QMessageBox::Cancel, this);
+            prompt.setInformativeText("To edit, close the writer and reopen the project. "
+                                      "After an interruption the operating system releases the "
+                                      "lock. Leave recovery files in place.");
+            auto* inspect = prompt.addButton("Open read-only", QMessageBox::AcceptRole);
+            prompt.setDefaultButton(QMessageBox::Cancel);
+            prompt.exec();
+            activateWindow();
+            if (ticket != generation || prompt.clickedButton() != inspect)
+                return false;
+            file = open(Project::Open::read_only);
         }
-        auto file = std::make_unique<Project>(localPath(path), Project::Open::existing, active);
         auto key = latest(*file);
         auto snapshot = read(*file, key);
         const bool saved = !project || projectTabs->save();
+        projectPath = candidate;
         project = std::move(file);
         projectTabs->open(std::move(snapshot), key);
         if (!saved)
@@ -113,7 +150,9 @@ void Workspace::restore(Snapshot snapshot, const mapp::Revision& revision) {
     showSource(std::move(snapshot), revision,
                revision.number ? QString("Committed r%1").arg(revision.number)
                                : QString("Empty project"));
-    if (!revision.number)
+    if (project->read_only())
+        statusBar()->showMessage("Read-only. Use Recover last commit to refresh this view.");
+    else if (!revision.number)
         statusBar()->showMessage(
             "Open a fictional text pair, then use Project → Commit text pair.");
 }
@@ -171,6 +210,7 @@ void Workspace::closeProject() {
     }
     const bool saved = projectTabs->save();
     project.reset();
+    projectPath.clear();
     setWindowTitle("MAPP   /   Comparison workspace");
     showSource({}, {"", 0}, "Local workspace");
     statusBar()->showMessage(saved ? "Project closed. Use Open project to recover its last commit."

@@ -200,10 +200,11 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     });
     add(projects, "Create project", "Ctrl+Shift+N", [this] { chooseProject(true); });
     add(projects, "Open project", "Ctrl+Shift+O", [this] { chooseProject(false); });
-    add(projects, "Commit text pair", "Ctrl+Alt+S", [this] { commitPair(); });
+    commitAction = add(projects, "Commit text pair", "Ctrl+Alt+S", [this] { commitPair(); });
     add(projects, "Recover last commit", "Ctrl+Shift+R", [this] { recoverProject(); });
     add(projects, "Close project", "Ctrl+W", [this] { closeProject(); });
-    add(projects, "Save comparison snapshot…", "Ctrl+Alt+N", [this] { saveNote(); });
+    saveNoteAction =
+        add(projects, "Save comparison snapshot…", "Ctrl+Alt+N", [this] { saveNote(); });
     add(projects, "Open notebook", "Ctrl+Shift+B", [this] { notebook(); });
     add(projects, "New comparison tab", "Ctrl+Alt+T", [this] { projectTabs->add(); });
     add(projects, "Next comparison tab", "Ctrl+Tab", [this] { projectTabs->next(); });
@@ -419,6 +420,11 @@ void Workspace::showSource(Snapshot data, mapp::Revision revision, QString name)
     if (!project || revision.project != project->id())
         projectTabs->suspend();
     emit sourceChanging();
+    commitAction->setEnabled(!project || !project->read_only());
+    saveNoteAction->setEnabled(commitAction->isEnabled());
+    if (project)
+        setWindowTitle("MAPP   /   " + QString::fromStdString(project->id()) +
+                       (project->read_only() ? "   /   Read-only" : ""));
     cancelLarge();
     draft = false;
     views.clear();
@@ -434,8 +440,6 @@ void Workspace::showSource(Snapshot data, mapp::Revision revision, QString name)
     reverse->setChecked(false);
     if (project && revision.project != project->id())
         name += " (session only)";
-    if (project)
-        setWindowTitle("MAPP   /   " + QString::fromStdString(project->id()));
     title->setText(project ? QString("MAPP   /   %1   ·   %2").arg(context(), name)
                    : revision.number
                        ? QString("MAPP   /   %1   ·   r%2").arg(name).arg(revision.number)
@@ -743,7 +747,8 @@ void Workspace::paletteDialog() {
     auto update = [&] {
         list->clear();
         for (auto* action : commands) {
-            if (!action->text().contains(search->text(), Qt::CaseInsensitive))
+            if (!action->isEnabled() ||
+                !action->text().contains(search->text(), Qt::CaseInsensitive))
                 continue;
             auto* item =
                 new QListWidgetItem(action->text() + "     " + action->shortcut().toString(), list);

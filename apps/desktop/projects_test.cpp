@@ -26,6 +26,8 @@
 #include <QtTest>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
+#include <iostream>
 #include <latch>
 #include <mutex>
 #include <stop_token>
@@ -135,6 +137,7 @@ class ProjectTest : public QObject {
     void recovery();
     void comparisonTabs();
     void workspaceReset();
+    void secondWriter();
     void errors();
     void migration();
     void notebook();
@@ -1028,6 +1031,149 @@ void ProjectTest::recovery() {
     QCOMPARE(child.exitStatus(), QProcess::NormalExit);
     QCOMPARE(child.exitCode(), 0);
     qInfo().noquote() << output;
+}
+
+void ProjectTest::secondWriter() {
+    using mapp::Project;
+    const auto childPath = qEnvironmentVariable("MAPP_TEST_WRITER");
+    if (!childPath.isEmpty()) {
+        Project writer(QFile(childPath).filesystemFileName());
+        QCOMPARE(writer.save(texts("ice", "snow"))->number, 1);
+        std::cout << "WRITER_READY" << std::endl;
+        std::string action;
+        QVERIFY(std::getline(std::cin, action));
+        QCOMPARE(writer.save(texts("snow", "ice"))->number, 2);
+        if (action == "interrupt") {
+            // Leave an uncommitted revision and skip both SQLite close and lease teardown.
+            sqlite3* db = nullptr;
+            QCOMPARE(sqlite3_open(childPath.toUtf8().constData(), &db), SQLITE_OK);
+            QCOMPARE(sqlite3_exec(db,
+                                  "BEGIN IMMEDIATE; INSERT INTO revision(policy) "
+                                  "VALUES('uncommitted')",
+                                  nullptr, nullptr, nullptr),
+                     SQLITE_OK);
+            QCOMPARE(sqlite3_db_cacheflush(db), SQLITE_OK);
+            std::_Exit(0);
+        }
+        return;
+    }
+
+    for (const auto& action : {QByteArray("close\n"), QByteArray("interrupt\n")}) {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto path = root.filePath("local.db");
+        QProcess child;
+        auto env = QProcessEnvironment::systemEnvironment();
+        env.insert("MAPP_TEST_WRITER", path);
+        child.setProcessEnvironment(env);
+        child.start(QCoreApplication::applicationFilePath(), {"secondWriter"});
+        QVERIFY(child.waitForStarted());
+        QTRY_VERIFY_WITH_TIMEOUT(child.peek(65536).contains("WRITER_READY"), 10000);
+
+        Preferences prefs(root.filePath("preferences.json"));
+        Workspace viewer(prefs);
+        QVERIFY(viewer.createProject(root.filePath("original.db")));
+        focus(viewer);
+        const auto original = state(viewer);
+        auto open = [&](bool accept) {
+            bool offered = false;
+            QTimer answer;
+            answer.setSingleShot(true);
+            connect(&answer, &QTimer::timeout, &viewer, [&] {
+                auto* prompt = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                QVERIFY(prompt);
+                QTimer::singleShot(2000, prompt, &QDialog::reject);
+                QCOMPARE(prompt->standardButton(prompt->defaultButton()), QMessageBox::Cancel);
+                QVERIFY(prompt->informativeText().contains("reopen"));
+                for (auto* button : prompt->buttons())
+                    if (button->text() == "Open read-only") {
+                        offered = true;
+                        (accept ? button : prompt->button(QMessageBox::Cancel))->click();
+                        return;
+                    }
+                QFAIL("No read-only choice");
+            });
+            answer.start(30);
+            QCOMPARE(viewer.openProject(path), accept);
+            QVERIFY(offered);
+        };
+        open(false);
+        QCOMPARE(state(viewer), original);
+        open(true);
+        const auto first = model(viewer).revision();
+        const auto layoutPath = prefs.workspacePath(first.project);
+        QVERIFY(!QFile::exists(layoutPath));
+        QCOMPARE(first.number, 1);
+        QCOMPARE(previewId(viewer), "ice");
+        QVERIFY(viewer.windowTitle().contains("Read-only"));
+        focus(viewer);
+        QTest::keyClick(history(viewer), Qt::Key_B, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(viewer.statusBar()->currentMessage().contains("No snapshots"));
+        QVERIFY(!viewer.statusBar()->currentMessage().contains("Ctrl+Alt+N"));
+        auto writable = [&](bool allowed) {
+            int found = 0;
+            for (auto* command : viewer.findChildren<QAction*>())
+                if (command->text() == "Commit text pair" ||
+                    command->text() == "Save comparison snapshot…") {
+                    ++found;
+                    QCOMPARE(command->isEnabled(), allowed);
+                }
+            QCOMPARE(found, 2);
+        };
+        writable(false);
+        // A short, overlapping SELECT in this process must not lose the owner's commit.
+        sqlite3* shared = nullptr;
+        QCOMPARE(sqlite3_open_v2(path.toUtf8().constData(), &shared, SQLITE_OPEN_READONLY, nullptr),
+                 SQLITE_OK);
+        std::unique_ptr<sqlite3, decltype(&sqlite3_close)> reader(shared, sqlite3_close);
+        QCOMPARE(sqlite3_exec(shared, "BEGIN; SELECT id FROM project", nullptr, nullptr, nullptr),
+                 SQLITE_OK);
+        QCOMPARE(child.write(action), action.size());
+        QVERIFY(child.waitForBytesWritten());
+        QTest::qWait(50);
+        reader.reset();
+        QVERIFY(child.waitForFinished());
+        QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(child.exitCode(), 0);
+
+        // Recovery of a hot journal needs a writer. This session cannot silently become one.
+        writable(false);
+        {
+            Workspace owner(prefs);
+            QVERIFY(owner.openProject(path));
+            QCOMPARE(model(owner).revision().number, 2);
+            QVERIFY(!owner.windowTitle().contains("Read-only"));
+            Project recovered(QFile(path).filesystemFileName(), Project::Open::read_only);
+            QCOMPARE(recovered.latest()->number, 2);
+            QCOMPARE(recovered.load(first).rows.front().text, "ice");
+            QCOMPARE(recovered.load(*recovered.latest()).rows.front().text, "snow");
+            focus(viewer);
+            QTest::keyClick(&viewer, Qt::Key_T, Qt::ControlModifier | Qt::AltModifier);
+            QCOMPARE(model(viewer).revision().number, 2);
+            QTest::keyClick(&viewer, Qt::Key_Tab, Qt::ControlModifier);
+            QCOMPARE(model(viewer).revision().number, 1);
+            viewer.recoverProject();
+            QTRY_COMPARE(model(viewer).revision().number, 2);
+            QCOMPARE(previewId(viewer), "snow");
+            writable(false);
+            viewer.closeProject();
+            QVERIFY(!QFile::exists(layoutPath));
+            open(true); // The same file in another local window also offers inspection.
+            writable(false);
+            owner.closeProject();
+        }
+        const auto ownerLayout = contents(layoutPath);
+        QVERIFY(!ownerLayout.isEmpty());
+        focus(viewer);
+        QTest::keyClick(&viewer, Qt::Key_T, Qt::ControlModifier | Qt::AltModifier);
+        viewer.closeProject();
+        QCOMPARE(contents(layoutPath), ownerLayout);
+        QVERIFY(viewer.openProject(path));
+        QVERIFY(!viewer.windowTitle().contains("Read-only"));
+        writable(true);
+        QCOMPARE(model(viewer).revision().number, 2);
+        QCOMPARE(previewId(viewer), "snow");
+    }
 }
 
 void ProjectTest::errors() {

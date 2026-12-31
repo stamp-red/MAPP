@@ -59,6 +59,8 @@ class Workspace final : public QMainWindow {
     std::string projectId() const;
     std::optional<Identity> chosen, slotA, slotB;
     std::unique_ptr<mapp::Project> project;
+    std::filesystem::path projectPath;
+    QAction *commitAction, *saveNoteAction;
     bool draft = false;
     void commitPair();
     void chooseProject(bool create);

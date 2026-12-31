@@ -302,6 +302,9 @@ void ProjectTabs::place(QRect bounds, QList<int> sizes) {
 }
 
 bool ProjectTabs::save() {
+    // A reader can adjust its own view without replacing the writer's saved layout.
+    if (w.project && w.project->read_only())
+        return true;
     remember();
     if (!writable)
         return false;
