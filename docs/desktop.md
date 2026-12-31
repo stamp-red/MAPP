@@ -315,6 +315,16 @@ The command removes the local layout, retention policy, saved searches and proje
 
 If cleanup stops, the dialog reports the step and any completed removals. Check access, close other views and choose **Retry**. Cancel stops further work and cannot undo completed steps. Changed or unrecognized files require a new review. Leave SQLite recovery files and writer locks in place. If the final database removal fails after closing, reopen the original file for editing, verify its path and repeat the confirmation.
 
+## Review diagnostics
+
+Choose **File → Review diagnostics** or use Ctrl+K and search for “diagnostics”. Review the complete UTF-8 text before saving. It contains MAPP and Qt versions, the supported project schema, counts for the current source before display filters, and the most recent import failure code since the source opened. Reopen the preview to refresh it. Changing the source closes the dialog.
+
+The counts distinguish invalid, oversized and excluded records from admissions, evictions and retained rows. A failed import leaves the prior source in place. Its counts remain visible alongside the failure code. The possible codes are `text_limit`, `retention_unreadable`, `large_start_failed`, `large_read_failed` and `none`. Paths, project identifiers, original content, notes, settings, log output and exception text stay out of the report.
+
+Enter a full path to a **new .txt file** in a private local folder and choose **Save**. Escape cancels. MAPP never uploads the file. A folder synchronization service may copy it independently. Saving requires a writable folder outside managed settings on a filesystem that supports hard links. MAPP publishes the complete preview under a new name, refusing existing files and links.
+
+Run `build/ui/apps/desktop/test_projects diagnostics` to inject a synthetic loader error with private markers, verify the preview and file match byte for byte, and check cancellation, failed saves and source changes. Set `MAPP_SHOTS` to an existing temporary directory to capture `diagnostics.png`.
+
 ## Preferences
 
 Open History → Preferences with Ctrl+, choose User or the open Project, and select a setting. Enter 10–500 for **Visible rows**. Changes remain in a local draft while switching settings and scopes. Reset setting or reset category stages the removal of explicit overrides only in the selected scope. The preview shows stored and effective values before and after, including their sources, even if a reset does not change the effective numeric value. Apply saves all staged changes together, and Cancel or closing the dialog discards them without writing either scope. If preferences changed since the draft was opened, reopen the dialog. The label beside the History filter shows the current effective value and its source, following the [V2 registry](settings.md). Applying a user value updates inheriting windows; applying a project override changes only that project. History column layouts can also be reset here; use the dedicated editor to customize them. Appearance changes apply to all windows. The keymap and project default row setting remain stored preferences.
