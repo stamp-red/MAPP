@@ -1,3 +1,4 @@
+#include "mapp/accounting.hpp"
 #include "mapp/detail/classify.hpp"
 #include "mapp/import_revision.hpp"
 #include "workspace.hpp"
@@ -1704,7 +1705,7 @@ void DesktopTest::emptyViews() {
     QVERIFY(w.openProject(path));
     QCOMPARE(history->model()->rowCount(), 0);
     filter->setText("still excluded");
-    QVERIFY(hint->text().contains("skipped during import"));
+    QVERIFY(hint->text().contains("skipped entries"));
     QCOMPARE(recover->text(), "Review import exclusions");
     press(recover);
     QTRY_VERIFY(QApplication::activeModalWidget());
@@ -1725,7 +1726,20 @@ void DesktopTest::emptyViews() {
         QVERIFY(saved.rows.empty());
         QCOMPARE(saved.skipped.size(), 1U);
         QVERIFY(saved.skipped.front().reason == mapp::har::Reason::excluded);
+        const auto first = mapp::freeze_bounded(texts("one", "two"), 1);
+        QVERIFY(file.save(mapp::freeze_bounded(first, 0)));
     }
+    QVERIFY(w.openProject(path));
+    press(recover);
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    report = QApplication::activeModalWidget()->findChild<QPlainTextEdit*>("exclusionReport");
+    QVERIFY(report && report->isReadOnly());
+    QVERIFY(report->toPlainText().contains("revision 2 | admitted 1 | skipped 1"));
+    QVERIFY(report->toPlainText().contains("evicted 1 | retained 0"));
+    QVERIFY(report->toPlainText().contains("ordinal 2 | entry.oversize"));
+    key(Qt::Key_Escape);
+    QTRY_VERIFY(recover->hasFocus());
+    w.closeProject();
 
     auto data = texts("available", std::nullopt);
     data.skipped = {{3, mapp::har::Reason::excluded}};

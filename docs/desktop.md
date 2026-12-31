@@ -25,7 +25,7 @@ For an independent check, run `build/core-debug/mapp compare fixtures/lines-v1/b
 ## Empty views
 
 - **Clear filter** appears when the filter hides every retained row. It restores those rows and focuses the filter. The pinned records stay assigned.
-- **Review import exclusions** appears when no rows remain and the import recorded skipped entries. The read-only report lists the revision, counts, original entry numbers and reason codes. Escape returns without importing anything.
+- **Review import exclusions** appears when no rows remain and the snapshot records skipped entries. The read-only report lists the revision, counts, original entry numbers and reason codes. When retention evicted earlier admissions, the report also shows evicted and retained counts. Escape returns without importing anything.
 - **Show A in History** or **Show B in History** selects a pinned record whose required text is unavailable. This clears a filter only if it hides that record. Choose a record with available text and use Alt+A or Alt+B to replace the pin. A present, zero-byte text is valid input.
 - **Choose another profile** focuses the profile tabs when a rule cannot process the inputs. Use the arrow keys to try another comparison of the same records.
 

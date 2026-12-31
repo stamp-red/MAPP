@@ -1,5 +1,6 @@
 #include "workspace.hpp"
 #include "history_table.hpp"
+#include "mapp/accounting.hpp"
 #include "mapp/import_revision.hpp"
 #include "preference_transfer_dialog.hpp"
 #include <QAction>
@@ -433,7 +434,7 @@ void Workspace::refresh() {
             recoverHistory->setText("Clear filter");
         } else if (rows.hasSource() && !rows.snapshot().skipped.empty()) {
             emptyHistory->setText(
-                "No rows were retained. Review the entries skipped during import.");
+                "No rows were retained. Review skipped entries and retention limits.");
             recoverHistory->setText("Review import exclusions");
         } else {
             emptyHistory->setText(startHistory);
@@ -459,15 +460,20 @@ void Workspace::reviewExclusions() {
     dialog->resize(520, 360);
     auto* layout = new QVBoxLayout(dialog);
     layout->addWidget(label("Excluded entries did not pass import review. Invalid entries could "
-                            "not be read. Oversized entries exceeded an import limit.",
+                            "not be read. Oversized entries exceeded an import or retention limit.",
                             "exclusionHelp"));
     auto* report = new QPlainTextEdit;
     report->setObjectName("exclusionReport");
     report->setAccessibleName("Skipped entries by source number");
     report->setReadOnly(true);
     report->setTabChangesFocus(true);
-    report->setPlainText(QString::fromStdString(mapp::describe_import(
-        mapp::ImportedRevision{rows.revision(), source.rows.size(), source.skipped})));
+    const auto counts = mapp::account(source);
+    auto text = QString::fromStdString(mapp::describe_import(
+        mapp::ImportedRevision{rows.revision(), counts.admitted, source.skipped}));
+    if (counts.evicted)
+        text.prepend(
+            QString("evicted %1 | retained %2\n").arg(counts.evicted).arg(counts.retained));
+    report->setPlainText(text);
     layout->addWidget(report);
     auto* close = new QDialogButtonBox(QDialogButtonBox::Close);
     layout->addWidget(close);
