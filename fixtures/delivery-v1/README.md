@@ -44,3 +44,11 @@ mapp compare-saved cases.db 1 7 2 2
 ```
 
 Expect `status agree | body different | overall different` and exit 1. The fixture test also checks that the two lists have exactly the same members and multiplicities.
+
+## Equivalent exporter layouts
+
+[interop-with-pages.har](interop-with-pages.har) contains the same seven observations
+in the same source order as `before.har`, with optional page references, vendor fields
+and reordered JSON object members. It is a separate `review-v1` importer regression,
+not another archive approved by `selection.json`. See the
+[exporter layout test](../../docs/har-v1.md#exporter-layouts).

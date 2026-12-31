@@ -104,6 +104,26 @@ For this exact fixture the local reviewer approves all four rows with the label 
 
 Run `ctest --preset core-debug -R har_policy` after the [headless build](toolchain.md). This checks matrix coverage and the four source cases.
 
+## Exporter layouts
+
+The seven fictional delivery observations in [before.har](../fixtures/delivery-v1/before.har)
+and [interop-with-pages.har](../fixtures/delivery-v1/interop-with-pages.har) retain the same
+entry order and selected values. The second file adds an optional page group, references
+that page from the entries, includes synthetic vendor extensions at several depths and
+reverses JSON object member order. Array order is unchanged.
+
+Run `ctest --preset core-debug -R '^har_interop$'` after the headless build. The offline
+test makes a fresh `review-v1` approval for each exact input, imports both into distinct
+projects and reopens them. Both must match all seven independently specified records,
+their route index and empty exclusion list. It checks diagnostics and project artifacts
+for omitted page and vendor metadata. A separate local control changes one approved
+status and must yield that difference. Neither source archive is modified.
+
+This verifies these two fictional layouts against the default field policy, not general
+HAR or particular exporter compatibility. No URL is followed, no case ID is approved
+for storage, and the distinct layout is not added to the six-file `delivery-v1` field
+selection.
+
 ## Bounded import
 
 Pass a binary input stream and an ordinal review function to [`mapp::har::import_archive`](../libs/import/include/mapp/har.hpp). The caller must bind the review to the exact file and provide trusted route labels of 1–128 bytes. Do not reuse a review across different inputs. With no review, every valid entry is excluded.
