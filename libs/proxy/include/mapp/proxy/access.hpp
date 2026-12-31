@@ -18,6 +18,16 @@ struct AllowedOrigin {
     std::uint16_t port = 0;
 };
 
+// An explicit HTTP authority override. The requested Host remains the
+// application authority, while the loopback pin is the only address dialed.
+// The pin must already be listed in AccessConfig::origins. This is not an
+// ambient DNS resolver or a wildcard destination grant.
+struct HttpHostRule {
+    std::string host;
+    std::uint16_t port = 0;
+    AllowedOrigin origin;
+};
+
 // Matches only the observable outer CONNECT authority. The destination is an
 // explicitly pinned numeric loopback address and port; no DNS or inspection of
 // the encrypted stream is performed. A rule cannot enforce inner SNI/Host.
@@ -46,6 +56,7 @@ struct AccessConfig {
     std::vector<AllowedOrigin> origins;
     std::vector<TlsPassthroughRule> tls_passthrough;
     std::vector<TlsInspectionRule> tls_inspection{};
+    std::vector<HttpHostRule> http_hosts{};
 };
 
 enum class AccessError {
@@ -64,16 +75,20 @@ enum class ConnectMode { none, passthrough, inspect };
 struct Authorization {
     Authorization() = default;
     Authorization(AccessError error_value, std::string target_value, AllowedOrigin origin_value,
-                  ConnectMode mode_value = ConnectMode::none, std::string hostname_value = {})
+                  ConnectMode mode_value = ConnectMode::none, std::string hostname_value = {},
+                  std::string logical_host_value = {})
         : error(error_value), origin_target(std::move(target_value)),
           origin(std::move(origin_value)), connect_mode(mode_value),
-          tls_hostname(std::move(hostname_value)) {}
+          tls_hostname(std::move(hostname_value)), logical_host(std::move(logical_host_value)) {}
 
     AccessError error = AccessError::not_configured;
     std::string origin_target;
     AllowedOrigin origin;
     ConnectMode connect_mode = ConnectMode::none;
     std::string tls_hostname{};
+    // The authorized application authority; distinct from the pinned socket
+    // address when an explicit HTTP host override is configured.
+    std::string logical_host{};
 
     [[nodiscard]] explicit operator bool() const noexcept {
         return error == AccessError::none;

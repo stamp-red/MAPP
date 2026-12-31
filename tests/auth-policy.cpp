@@ -47,6 +47,7 @@ int main() {
 
         mapp::proxy::AccessConfig config{
             std::string(project), 7, token, {{"127.0.0.1", 31337}, {"::1", 31337}}, {}};
+        config.http_hosts.push_back({"fixture.invalid", 31337, {"127.0.0.1", 31337}});
         config.tls_passthrough.push_back({"service.test", 443, {"127.0.0.1", 443}});
         config.tls_inspection.push_back({"Inspect.Test", 443, {"127.0.0.1", 443}});
         const mapp::proxy::AccessGate gate(config);
@@ -59,6 +60,21 @@ int main() {
                 "authorization must return the exact permitted dial endpoint");
         require(allowed.origin_target == "/ok?case=one",
                 "authorization must return the origin-form target");
+        require(allowed.logical_host == "127.0.0.1",
+                "numeric HTTP authority must retain its logical host");
+        const auto overridden = copy.authorize_http(
+            project, 7, valid, "http://FIXTURE.INVALID:31337/ok", "fixture.invalid:31337");
+        require(static_cast<bool>(overridden) && overridden.origin.address == "127.0.0.1" &&
+                    overridden.origin.port == 31337 &&
+                    overridden.logical_host == "fixture.invalid" &&
+                    overridden.origin_target == "/ok",
+                "an explicit HTTP hostname must resolve only to its authorized loopback pin");
+        expect(mapp::proxy::AccessError::authority_mismatch, gate, project, 7, valid,
+               "http://fixture.invalid:31337/ok", "other.invalid:31337",
+               "override target and Host must agree");
+        expect(mapp::proxy::AccessError::destination_denied, gate, project, 7, valid,
+               "http://other.invalid:31337/ok", "other.invalid:31337",
+               "an unconfigured hostname cannot dial");
 
         expect(mapp::proxy::AccessError::missing_or_duplicate_credential, gate, project, 7, missing,
                "http://127.0.0.1:31337/ok", "127.0.0.1:31337", "missing credential must deny");
@@ -80,9 +96,12 @@ int main() {
         expect(mapp::proxy::AccessError::destination_denied, gate, project, 7, valid,
                "http://127.0.0.2:31337/ok", "127.0.0.2:31337",
                "another loopback address must deny");
-        expect(mapp::proxy::AccessError::malformed_target, gate, project, 7, valid,
+        expect(mapp::proxy::AccessError::destination_denied, gate, project, 7, valid,
                "http://localhost:31337/ok", "localhost:31337",
-               "DNS name must not trigger resolution");
+               "an unconfigured DNS name must not trigger resolution");
+        expect(mapp::proxy::AccessError::malformed_target, gate, project, 7, valid,
+               "http://127.0.0.01:31337/ok", "127.0.0.01:31337",
+               "ambiguous numeric hostname must not become an override");
         expect(mapp::proxy::AccessError::malformed_target, gate, project, 7, valid,
                "http://user@127.0.0.1:31337/ok", "127.0.0.1:31337", "userinfo must deny");
         expect(mapp::proxy::AccessError::malformed_target, gate, project, 7, valid,
@@ -246,6 +265,24 @@ int main() {
         bad_inspection.tls_inspection.front().origin = {"192.0.2.1", 443};
         require(!mapp::proxy::AccessGate(bad_inspection).configured(),
                 "inspection must reject a non-loopback pin");
+        auto duplicate_override = config;
+        duplicate_override.http_hosts.push_back(
+            {"FIXTURE.INVALID", 31337, {"127.0.0.1", 31337}});
+        require(!mapp::proxy::AccessGate(duplicate_override).configured(),
+                "duplicate HTTP authority overrides must fail closed");
+        auto remote_override = config;
+        remote_override.http_hosts.front().origin.address = "192.0.2.1";
+        require(!mapp::proxy::AccessGate(remote_override).configured(),
+                "HTTP override must reject a non-loopback pin");
+        auto wrong_override_port = config;
+        wrong_override_port.http_hosts.front().origin.port = 31338;
+        require(!mapp::proxy::AccessGate(wrong_override_port).configured(),
+                "HTTP override cannot silently change the authorized port");
+        auto extra_override = config;
+        extra_override.http_hosts.front() =
+            {"extra.example.test", 31338, {"127.0.0.1", 31338}};
+        require(!mapp::proxy::AccessGate(extra_override).configured(),
+                "HTTP override cannot grant a second unapproved origin port");
 
         config.bearer_token = "short";
         const mapp::proxy::AccessGate weak(config);

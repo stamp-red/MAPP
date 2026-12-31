@@ -148,6 +148,10 @@ class _OriginServer(ThreadingHTTPServer):
             role = (tls_roles()["roles"] | inspection_origin_roles())[fixture.tls_role]
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.load_cert_chain(str(role["certificate"]), str(role["private_key"]))
+            if fixture.require_client_certificate:
+                context.load_verify_locations(
+                    cafile=str(FIXTURE_ROOT / "mtls-client-test.crt"))
+                context.verify_mode = ssl.CERT_REQUIRED
             context.set_servername_callback(
                 lambda _socket, server_name, _context: fixture._record_sni(server_name))
             self.tls_context = context
@@ -163,7 +167,10 @@ class _OriginServer(ThreadingHTTPServer):
         if self.tls_context is None:
             return connection, address
         try:
-            return self.tls_context.wrap_socket(connection, server_side=True), address
+            secured = self.tls_context.wrap_socket(connection, server_side=True)
+            if self.fixture.require_client_certificate and secured.getpeercert(binary_form=True):
+                self.fixture._record_client_certificate()
+            return secured, address
         except Exception:
             connection.close()
             raise
@@ -522,9 +529,11 @@ class _OriginHandler(BaseHTTPRequestHandler):
 class OriginFixture:
     """Two local origins sharing one isolated project transcript."""
 
-    def __init__(self, project: str, tls_role: str = "origin"):
+    def __init__(self, project: str, tls_role: str = "origin",
+                 require_client_certificate: bool = False):
         self.project = project
         self.tls_role = tls_role
+        self.require_client_certificate = require_client_certificate
         self.transcript = Transcript(project)
         self.first_event_sent = threading.Event()
         self.release_events = threading.Event()
@@ -538,6 +547,7 @@ class OriginFixture:
         self._accept_counts = {"http": 0, "https": 0}
         self._accept_lock = threading.Lock()
         self._server_names: list[Optional[str]] = []
+        self._client_certificate_count = 0
         self._servers: dict[str, _OriginServer] = {}
         self._threads: list[threading.Thread] = []
         self._started: set[str] = set()
@@ -583,6 +593,15 @@ class OriginFixture:
         """Observed origin TLS SNI, including handshakes rejected by a client."""
         with self._accept_lock:
             return tuple(self._server_names)
+
+    def _record_client_certificate(self) -> None:
+        with self._accept_lock:
+            self._client_certificate_count += 1
+
+    def accepted_client_certificates(self) -> int:
+        """Count origin TLS handshakes that supplied the trusted test identity."""
+        with self._accept_lock:
+            return self._client_certificate_count
 
     def close(self) -> None:
         if not self._servers:

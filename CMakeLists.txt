@@ -58,7 +58,8 @@ mapp_add_boost_beast_headers()
 include(cmake/OpenSSL.cmake)
 mapp_add_openssl()
 add_library(mapp_proxy STATIC libs/proxy/src/listener.cpp libs/proxy/src/access.cpp
-    libs/proxy/src/ca.cpp libs/proxy/src/scope.cpp)
+    libs/proxy/src/ca.cpp libs/proxy/src/scope.cpp libs/proxy/src/upstream.cpp
+    libs/proxy/src/credential_store.cpp)
 target_include_directories(mapp_proxy PUBLIC libs/proxy/include)
 target_link_libraries(mapp_proxy PRIVATE mapp_boost_beast)
 target_link_libraries(mapp_proxy PUBLIC mapp_model OpenSSL::SSL OpenSSL::Crypto)
@@ -167,6 +168,11 @@ if(BUILD_TESTING)
 
     add_executable(test_project tests/project.cpp)
     target_link_libraries(test_project PRIVATE mapp_project)
+    if(MSVC)
+        target_link_libraries(test_project PRIVATE winsqlite3)
+    else()
+        target_link_libraries(test_project PRIVATE SQLite::SQLite3)
+    endif()
     add_test(NAME project COMMAND test_project)
 
     add_test(NAME har_policy COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/har-policy.cmake")

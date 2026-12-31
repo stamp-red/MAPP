@@ -26,6 +26,12 @@ void require(bool ok) {
         throw ProjectError{};
 }
 
+bool valid_project_id(std::string_view id) {
+    return id.size() == 32 && std::all_of(id.begin(), id.end(), [](unsigned char c) {
+               return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+           });
+}
+
 void execute(sqlite3* db, const char* sql) {
     require(sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK);
 }
@@ -428,6 +434,27 @@ Project::Project(const std::filesystem::path& file, Open mode, std::span<const s
     tx.commit();
 }
 Project::~Project() = default;
+
+std::string Project::read_existing_id(const std::filesystem::path& file) {
+    const auto name = file.u8string();
+    require(!name.empty() && name != u8":memory:" && !name.starts_with(u8"file:") &&
+            name.find(u8'\0') == name.npos);
+
+    sqlite3* raw = nullptr;
+    const int opened = sqlite3_open_v2(reinterpret_cast<const char*>(name.c_str()), &raw,
+                                       SQLITE_OPEN_READONLY, nullptr);
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+    require(opened == SQLITE_OK && db != nullptr);
+    const auto version = scalar(db.get(), "PRAGMA user_version");
+    require(version >= 1 && version <= schema_version &&
+            scalar(db.get(), "PRAGMA application_id") == 0x4D415050);
+    Statement query(db.get(), "SELECT id FROM project");
+    require(query.next());
+    auto id = query.string(0);
+    require(valid_project_id(id) && !query.next());
+    return id;
+}
+
 const std::string& Project::id() const noexcept {
     return storage->id;
 }
