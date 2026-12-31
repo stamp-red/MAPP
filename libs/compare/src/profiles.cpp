@@ -118,6 +118,24 @@ struct JsonValue {
     }
 };
 
+std::string member_step(const std::string& key) {
+    return "[\"" + visible(key) + "\"]";
+}
+
+JsonDisplay display(const JsonValue& item, std::string step) {
+    using enum JsonValue::Kind;
+    if (item.kind == scalar)
+        return {std::move(step), item.token, {}};
+    JsonDisplay out{std::move(step), item.kind == object ? "{}" : "[]", {}};
+    out.children.reserve(item.children.size());
+    for (std::size_t i = 0; i < item.children.size(); ++i) {
+        const auto& child = item.children[i];
+        out.children.push_back(display(child, item.kind == object ? member_step(child.name)
+                                                                  : '[' + std::to_string(i) + ']'));
+    }
+    return out;
+}
+
 // Traverse the union of keys (or indices) in the same order in either direction.
 // A missing child is a difference at that child's path, even for JSON null.
 bool differs(const JsonValue& a, const JsonValue& b, std::string& path) {
@@ -129,7 +147,7 @@ bool differs(const JsonValue& a, const JsonValue& b, std::string& path) {
         const auto* y = i < b.children.size() ? &b.children[i] : nullptr;
         if (a.kind == JsonValue::Kind::object) {
             const auto& key = !x ? y->name : !y ? x->name : std::min(x->name, y->name);
-            path += "[\"" + visible(key) + "\"]";
+            path += member_step(key);
         } else {
             path += '[' + std::to_string(i) + ']';
         }
@@ -349,6 +367,15 @@ void validate(std::string_view input) {
     }
 }
 } // namespace
+
+std::variant<JsonDisplay, ProfileError> display_json(std::string_view input) {
+    try {
+        validate(input);
+        return display(JsonValues(input).read(), "$");
+    } catch (ProfileError reason) {
+        return reason;
+    }
+}
 
 ValueResult compare_values(ValueProfile profile, std::string_view before, std::string_view after) {
     Side side = Side::left;

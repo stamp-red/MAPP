@@ -212,6 +212,24 @@ Use Up and Down to follow the review in source order. Tab moves from the table t
 
 Escape returns to History. Replacing the project dismisses the inspector. To try the synthetic reopen case, run `build/ui/apps/desktop/test_desktop savedFields` on a display. The second reviewed request occurrence is at position 3. The next two values are withheld.
 
+## Inspect a document
+
+Select a visible History row and press Ctrl+Alt+I or choose **History → Inspect document…**. **Source** (Ctrl+1) shows the approved text. Qt normalizes line endings on screen. **Formatted** (Ctrl+2) shows a derived outline with a read-only value pane. Switching views keeps the selected path. Escape returns to History. Neither view changes the saved text, separate preserved bytes or comparison settings.
+
+Local text pairs start as plain text regardless of filename. Choose **Display as** to interpret the selected text as JSON or XML. An approved `application/json` record starts in JSON mode. Use the arrow keys to select, fold and expand branches. Press Ctrl+L in the outline, enter a complete path and press Return to reveal a folded item.
+
+| Display | Example path | Reading the result |
+| --- | --- | --- |
+| JSON | `$["delivery"]["options"][1]` | [JSON values v1](#json-values-v1) uses decoded key order, zero-based indexes and exact signed integers. A scalar has path `$`. |
+| XML | `/order[1]/item[2]/@id` | Select the second item by qualified name, counting from one. Text nodes use `text()[1]`. Attributes and text show decoded values, including XML whitespace. |
+| Plain text | `line[2]` | Lines start at one. The final column shows LF, CRLF, CR or no ending. An empty input has no lines. |
+
+Markup, links, stylesheet instructions and includes are inert. XML is read from memory. Any `<!DOCTYPE` marker disables XML formatting before parsing. No external entity, stylesheet, file or URL is loaded. Formatting XML does not change archive admission rules.
+
+The inspector accepts up to 64 KiB of complete, approved UTF-8 text. Unknown media, invalid UTF-8 and unavailable or oversized bodies have no document preview. A parse error, unsupported number, duplicate JSON key or display limit leaves the source available with a reason. The outline allows 2,048 rows, 4,096 UTF-16 units per path and JSON or XML element depth 32 with root depth zero. Plain and XML cells escape backslashes and control characters.
+
+Run `ctest --test-dir build/core-debug -R '^profiles$'` and `build/ui/apps/desktop/test_desktop document localDocuments documentFallback`. Set `MAPP_SHOTS` to an existing temporary directory to capture `document.png` with synthetic data.
+
 ## Pair saved cases
 
 Open a project with two or more committed snapshots containing [reviewed case IDs](har-v1.md#approved-case-ids). Choose Compare → Pair saved cases or press Ctrl+Shift+P. The first tab compares the oldest and newest saved revisions using the [seven delivery cases](../fixtures/delivery-v1/README.md). To open another tab, choose snapshots A and B, enter the expected IDs separated by commas and press Ctrl+Enter. Matching is case-sensitive and ignores the current History filter and sort order.

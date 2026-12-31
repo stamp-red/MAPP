@@ -25,6 +25,10 @@ class DesktopTest : public QObject {
     void readingView();
     void navigation();
     void savedFields();
+    void document();
+    void localDocuments();
+    void documentFallback_data();
+    void documentFallback();
     void fieldComparison();
     void timeline();
     void savedTimeline();
@@ -58,6 +62,7 @@ QTEST_MAIN(DesktopTest)
 #include <QStatusBar>
 #include <QTabBar>
 #include <QTableView>
+#include <QTreeWidget>
 
 using namespace desktop;
 namespace {
@@ -1119,6 +1124,233 @@ void DesktopTest::scrolledNavigation() {
     QVERIFY(!table->currentIndex().isValid());
     QCOMPARE(table->model()->rowCount(), 0);
     QCOMPARE(preview->toPlainText(), "new");
+}
+
+void DesktopTest::document() {
+    using namespace mapp::har;
+    applyTheme();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    Preferences prefs(root.filePath("preferences.json"));
+    QVERIFY(prefs.edit("appearance.theme", Scope::user, "", std::string("dark")).isEmpty());
+    Workspace w(prefs);
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    auto data = synthetic(3);
+    auto& json = data.rows[0];
+    json.media_type = MediaType::application_json;
+    json.text =
+        R"({ "order":9007199254740993, "delivery":{"zone":"Central","options":["standard","express"],"available":true},"currency":"EUR" })";
+    json.evidence = PreservedBytes{"OMIT_BYTES"};
+    data.rows[1].text =
+        R"(<order xmlns:x="urn:demo"><x:item>One</x:item><x:item id="A&amp;B"><![CDATA[<img src="local"/>]]></x:item></order>)";
+    data.rows[2].text = "a\r\nb\nc\rd";
+    w.showSource(data, {"demo", 7}, "Delivery");
+    auto* history = w.findChild<QTableView*>("history");
+    auto* rows = static_cast<Rows*>(history->model());
+    QPointer<QWidget> dialog;
+    QTreeWidget* outline;
+    QLineEdit* path;
+    QPlainTextEdit *source, *value;
+    QComboBox* format;
+    auto open = [&](int row) {
+        QTRY_VERIFY(history->hasFocus());
+        if (row)
+            key(Qt::Key_Down);
+        QCOMPARE(history->currentIndex().row(), row);
+        key(Qt::Key_I, Qt::ControlModifier | Qt::AltModifier);
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        dialog = QApplication::activeModalWidget();
+        QCOMPARE(dialog->objectName(), "document");
+        outline = dialog->findChild<QTreeWidget*>("documentOutline");
+        path = dialog->findChild<QLineEdit*>("documentPath");
+        source = dialog->findChild<QPlainTextEdit*>("documentSource");
+        value = dialog->findChild<QPlainTextEdit*>("documentValue");
+        format = dialog->findChild<QComboBox*>("documentFormat");
+        QVERIFY(outline && path && source && value && format);
+        QTRY_VERIFY(outline->hasFocus());
+        QVERIFY(source->isReadOnly() && value->isReadOnly());
+        QCOMPARE(outline->editTriggers(), QAbstractItemView::NoEditTriggers);
+        QCOMPARE(
+            source->toPlainText(),
+            QString::fromStdString(data.rows[row].text).replace("\r\n", "\n").replace('\r', '\n'));
+    };
+    auto jump = [&](const QString& where, const QString& expected) {
+        key(Qt::Key_L, Qt::ControlModifier);
+        QTRY_VERIFY(path->hasFocus());
+        path->setText(where);
+        key(Qt::Key_Return);
+        QTRY_VERIFY(outline->hasFocus());
+        QCOMPARE(path->text(), where);
+        QCOMPARE(value->toPlainText(), expected);
+    };
+    auto switchViews = [&](int row) {
+        const auto selected = path->text();
+        key(Qt::Key_1, Qt::ControlModifier);
+        QTRY_VERIFY(source->hasFocus());
+        QVERIFY(!outline->isVisible());
+        key(Qt::Key_2, Qt::ControlModifier);
+        QTRY_VERIFY(outline->hasFocus());
+        QCOMPARE(path->text(), selected);
+        QCOMPARE(rows->snapshot().rows.at(row), data.rows.at(row));
+    };
+    open(0);
+    QCOMPARE(format->currentText(), "JSON");
+    QCOMPARE(path->text(), "$");
+    key(Qt::Key_Left);
+    QVERIFY(!outline->topLevelItem(0)->isExpanded());
+    jump(R"($["order"])", "9007199254740993");
+    jump(R"($["delivery"]["options"][1])", "\"express\"");
+    QVERIFY(outline->currentItem()->parent()->isExpanded());
+    capture(*dialog, "document");
+    switchViews(0);
+    key(Qt::Key_L, Qt::ControlModifier);
+    path->setText("$[9]");
+    key(Qt::Key_Return);
+    QVERIFY(label(*dialog, "documentStatus").contains("Path not found"));
+    QCOMPARE(value->toPlainText(), "\"express\"");
+    key(Qt::Key_Escape);
+    QTRY_VERIFY(!dialog);
+    open(1);
+    QCOMPARE(format->currentText(), "Plain text");
+    QCOMPARE(value->toPlainText(), source->toPlainText());
+    format->setCurrentText("XML");
+    jump("/order[1]/x:item[2]/@id", "A&B");
+    jump("/order[1]/x:item[2]/text()[1]", "<img src=\"local\"/>");
+    switchViews(1);
+    key(Qt::Key_Escape);
+    QTRY_VERIFY(!dialog);
+    open(2);
+    jump("line[1]", "a");
+    QCOMPARE(outline->currentItem()->text(2), "CRLF");
+    jump("line[4]", "d");
+    QCOMPARE(outline->currentItem()->text(2), "No ending");
+    switchViews(2);
+    w.showSource(texts("new", "source"), {"new", 1}, "Replacement");
+    QTRY_VERIFY(!dialog);
+}
+
+void DesktopTest::localDocuments() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QByteArray first = "  9007199254740993\r\n";
+    const QByteArray second =
+        R"(<?xml-stylesheet href="urn:fixture"?><items xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include href="urn:example"/></items>)";
+    QFile a(root.filePath("first.json")), b(root.filePath("second.xml"));
+    QVERIFY(a.open(QIODevice::WriteOnly) && b.open(QIODevice::WriteOnly));
+    QCOMPARE(a.write(first), first.size());
+    QCOMPARE(b.write(second), second.size());
+    a.close();
+    b.close();
+    Preferences prefs(root.filePath("preferences.json"));
+    Workspace w(prefs);
+    w.openPair(a.fileName(), b.fileName());
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    for (const QString format : {"JSON", "XML"}) {
+        QTRY_VERIFY(w.findChild<QTableView*>("history")->hasFocus());
+        if (format == "XML")
+            key(Qt::Key_Down);
+        key(Qt::Key_I, Qt::ControlModifier | Qt::AltModifier);
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        QPointer<QWidget> dialog = QApplication::activeModalWidget();
+        auto* as = dialog->findChild<QComboBox*>("documentFormat");
+        QCOMPARE(as->currentText(), "Plain text");
+        as->setCurrentText(format);
+        auto* outline = dialog->findChild<QTreeWidget*>("documentOutline");
+        if (format == "JSON") {
+            QCOMPARE(outline->topLevelItemCount(), 1);
+            QCOMPARE(outline->topLevelItem(0)->text(1), "9007199254740993");
+        } else {
+            QCOMPARE(outline->topLevelItemCount(), 2);
+            QCOMPARE(outline->topLevelItem(0)->text(2), "Instruction");
+            auto* include = outline->topLevelItem(1)->child(1);
+            QVERIFY(include);
+            QCOMPARE(include->text(0), "xi:include");
+            QCOMPARE(include->childCount(), 1);
+            QCOMPARE(include->child(0)->text(1), "urn:example");
+        }
+        dialog->close();
+        QTRY_VERIFY(!dialog);
+    }
+    QVERIFY(a.open(QIODevice::ReadOnly) && b.open(QIODevice::ReadOnly));
+    QCOMPARE(a.readAll(), first);
+    QCOMPARE(b.readAll(), second);
+}
+
+void DesktopTest::documentFallback_data() {
+    QTest::addColumn<QString>("format");
+    QTest::addColumn<QByteArray>("bytes");
+    QTest::addColumn<QString>("reason");
+    auto test = [](const char* name, QString format, QByteArray bytes, QString reason) {
+        QTest::newRow(name) << format << bytes << reason;
+    };
+    test("media", "unknown", "<active/>", "Unknown or unsupported");
+    test("removed", "removed", "inaccessible", "Removed");
+    test("utf8", "blocked", "\xff", "Invalid UTF-8");
+    test("size", "blocked", QByteArray(65537, 'x'), "64 KiB");
+    test("rows", "Plain text", QByteArray(2049, '\n'), "2048 display rows");
+    test("key", "JSON", R"({"a":1,"\u0061":2})", "Duplicate JSON");
+    test("decimal", "JSON", "[2.5]", "64-bit integers");
+    test("malformed", "JSON", "[1,]", "complete JSON");
+    test("depth", "JSON", QByteArray(33, '[') + '1' + QByteArray(33, ']'), "depth 32");
+    test("path", "JSON", "{\"" + QByteArray(4096, 'a') + "\":1}", "4096");
+    test("dtd", "XML", R"(<!DOCTYPE sample SYSTEM "urn:fixture"><sample/>)",
+         "declarations are disabled");
+    test("external", "XML",
+         R"(<!DOCTYPE sample [<!ENTITY example SYSTEM "urn:demo">]><sample>&example;</sample>)",
+         "No references resolved");
+    test("unresolved", "XML", "<sample>&external;</sample>", "Invalid XML");
+    test("broken", "XML", "<a><b></a>", "Invalid XML");
+    test("deep", "XML", QByteArray("<a>").repeated(34) + QByteArray("</a>").repeated(34),
+         "depth 32");
+}
+
+void DesktopTest::documentFallback() {
+    using namespace mapp::har;
+    QFETCH(QString, format);
+    QFETCH(QByteArray, bytes);
+    QFETCH(QString, reason);
+    QTemporaryDir dir;
+    Preferences prefs(dir.filePath("preferences.json"));
+    Workspace w(prefs);
+    auto data = synthetic(1);
+    auto& row = data.rows.front();
+    row.text = bytes.toStdString();
+    if (format == "unknown")
+        row.media_type = MediaType::unsupported;
+    if (format == "removed")
+        row.body = BodyState::removed;
+    if (format == "JSON")
+        row.media_type = MediaType::application_json;
+    w.showSource(data, {"fixture", 1}, "Example");
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    QTRY_VERIFY(w.findChild<QTableView*>("history")->hasFocus());
+    key(Qt::Key_I, Qt::ControlModifier | Qt::AltModifier);
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    auto* dialog = QApplication::activeModalWidget();
+    auto* as = dialog->findChild<QComboBox*>("documentFormat");
+    auto* tabs = dialog->findChild<QTabBar*>("documentTabs");
+    auto* source = dialog->findChild<QPlainTextEdit*>("documentSource");
+    if (format == "XML")
+        as->setCurrentText("XML");
+    const auto status = label(*dialog, "documentStatus");
+    QVERIFY2(status.contains(reason), qPrintable(status));
+    QVERIFY(!tabs->isTabEnabled(1));
+    QCOMPARE(tabs->currentIndex(), 0);
+    QCOMPARE(dialog->findChild<QTreeWidget*>("documentOutline")->topLevelItemCount(), 0);
+    const bool withheld = format == "unknown" || format == "removed" || format == "blocked";
+    QCOMPARE(as->isEnabled(), !withheld);
+    QCOMPARE(source->toPlainText(), withheld ? QString{} : QString::fromUtf8(bytes));
+    if (format == "XML" || format == "JSON") {
+        as->setCurrentText("Plain text");
+        QCOMPARE(tabs->currentIndex(), 1);
+    }
+    dialog->close();
 }
 
 void DesktopTest::savedFields() {
