@@ -514,7 +514,12 @@ void Workspace::jump(bool a) {
     layout->addWidget(back);
     connect(back, &QPushButton::clicked, dialog, &QDialog::accept);
     auto* table = diff->table;
-    connect(table->model(), &QAbstractItemModel::modelAboutToBeReset, dialog, &QDialog::reject);
+    // A source replacement is not a user return. Dismiss without asking
+    // the window manager to activate this workspace over another project.
+    connect(table->model(), &QAbstractItemModel::modelAboutToBeReset, dialog, [dialog] {
+        dialog->hide();
+        dialog->deleteLater();
+    });
     const QPersistentModelIndex selected(table->currentIndex());
     const int y = table->verticalScrollBar()->value();
     const int x = table->horizontalScrollBar()->value();

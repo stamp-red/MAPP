@@ -24,6 +24,7 @@ QTEST_MAIN(DesktopTest)
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QScrollBar>
+#include <QSplitter>
 #include <QStatusBar>
 #include <QTabBar>
 #include <QTableView>
@@ -374,6 +375,20 @@ void DesktopTest::scrolledNavigation() {
         if (choice)
             capture(w, "scrolled-return");
     }
+    // A direction-specific explanation can rewrap and clamp a scrollbar
+    // that was already at its maximum. Let layout settle between swaps.
+    w.resize(1050, 700);
+    w.findChild<QSplitter*>()->setSizes({365, 660});
+    table->setCurrentIndex(table->model()->index(table->model()->rowCount() - 1, 1));
+    table->scrollToBottom();
+    QCoreApplication::processEvents();
+    const int bottom = table->verticalScrollBar()->value();
+    QVERIFY(bottom > 0);
+    const auto explanation = label(w, "certainty");
+    key(Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
+    QCOMPARE(label(w, "certainty"), explanation);
+    key(Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
+    QCOMPARE(table->verticalScrollBar()->value(), bottom);
     // A new snapshot must close any open source and must not restore its cell.
     key(Qt::Key_1, Qt::ControlModifier);
     QTRY_VERIFY(QApplication::activeModalWidget());

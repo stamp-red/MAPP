@@ -411,11 +411,11 @@ void Comparison::describeLines() {
         }
         pairing->setCurrentIndex(preferred == Tie::last ? 1 : 0);
         pairing->show();
-        if (deleted == 1 && added == 0 &&
-            (evidence->swapped ? chosen[at].left == (*other)[at].left
-                               : chosen[at].right == (*other)[at].right))
-            note += "\nOne copy is gone. Either original can match here. The texts cannot tell us "
-                    "which copy disappeared.";
+        // Keep the explanation independent of direction so swapping does
+        // not resize the viewport and clamp the final scroll position.
+        if (deleted + added == 1)
+            note += "\nOptional links show possible matches. The texts cannot tell us which "
+                    "copy was added or removed.";
         else
             note += "\nTwo optimal pairings shown. Optional links can change. Required links hold "
                     "in every optimum.";
