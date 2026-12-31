@@ -21,6 +21,43 @@ else
         --shell /usr/sbin/nologin mapp
 fi
 
+# Administration is opt-in. Installation creates the group but enrolls no
+# operators; the daemon still checks each Unix peer's UID and current group
+# membership before accepting a control packet.
+if getent group mapp-admin >/dev/null; then
+    admin_gid=$(getent group mapp-admin | cut -d: -f3)
+    case "$admin_gid" in
+        ''|*[!0-9]*) echo 'E_ADMIN_GROUP: invalid mapp-admin GID' >&2; exit 1 ;;
+    esac
+    if [ "$admin_gid" -eq 0 ] || [ "$admin_gid" -eq "$(id -g mapp)" ]; then
+        echo 'E_ADMIN_GROUP: mapp-admin requires a separate non-root GID' >&2
+        exit 1
+    fi
+else
+    addgroup --system mapp-admin
+fi
+admin_gid=$(getent group mapp-admin | cut -d: -f3)
+
+# Pin administration to one local named group. A numeric GID alias or an NSS
+# shadow group must never turn another group's members into MAPP operators.
+admin_record=$(getent group mapp-admin)
+local_admin_record=$(awk -F: '$1 == "mapp-admin" { print }' /etc/group)
+if [ "$admin_record" != "$local_admin_record" ] ||
+   ! awk -F: -v gid="$admin_gid" '
+       $1 == "mapp-admin" { if ($3 != gid || seen++) bad = 1 }
+       $3 == gid && $1 != "mapp-admin" { bad = 1 }
+       END { if (bad || seen != 1) exit 1 }
+   ' /etc/group; then
+    echo 'E_ADMIN_GROUP: mapp-admin must be a unique local named group' >&2
+    exit 1
+fi
+admin_members=$(printf '%s\n' "$admin_record" | cut -d: -f4)
+if [ -n "$admin_members" ] &&
+   { [ -z "${2-}" ] || dpkg --compare-versions "${2-}" lt 0.2.0; }; then
+    echo 'E_ADMIN_GROUP: first admin-capable install requires an empty group' >&2
+    exit 1
+fi
+
 # Package installation never enables or starts a listener or service.
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
