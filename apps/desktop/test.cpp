@@ -196,6 +196,7 @@ void DesktopTest::profiles() {
     QCOMPARE(cell(2, 0), "3");
     QCOMPARE(cell(2, 2), "● Required");
     QCOMPARE(cell(2, 3), "2");
+    QVERIFY(!w.statusBar()->currentMessage().contains("No alternative pairing"));
     capture(w, "restored");
     key(Qt::Key_J, Qt::ControlModifier);
     QCOMPARE(cell(0, 2), "○ Optional");
@@ -225,7 +226,7 @@ void DesktopTest::profiles() {
         QVERIFY(label(w, "certainty").contains("duplicate", Qt::CaseInsensitive));
         QVERIFY(left->toPlainText().isEmpty() && right->toPlainText().isEmpty());
         QVERIFY(!table->isVisible());
-        capture(w, "duplicate");
+        capture(w, bad.find("obj") == std::string::npos ? "duplicate" : "nested");
     }
     w.showSource(texts("<b>ice</b>", "<b>ice</b>"), {"literal", 5}, "Markup");
     compare();

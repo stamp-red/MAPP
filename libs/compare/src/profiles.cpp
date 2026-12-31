@@ -14,18 +14,23 @@ std::string visible(std::string_view input, bool split = false) {
     constexpr char hex[] = "0123456789abcdef";
     std::string out;
     while (!input.empty()) {
-        // Text widgets can discard a leading BOM or replace separators with ASCII.
-        if (input.starts_with("\uFEFF") || input.starts_with("\u2028") ||
-            input.starts_with("\u2029") || input.starts_with("\u00a0")) {
-            if (input.starts_with("\uFEFF"))
-                out += "\\ufeff";
-            else if (input.starts_with("\u2028"))
-                out += "\\u2028";
-            else if (input.starts_with("\u2029"))
-                out += "\\u2029";
-            else
-                out += "\\u00a0";
-            input.remove_prefix(scalar_width(input));
+        // Input is valid UTF-8. Keep separators and direction controls from
+        // changing the layout of text and its occurrence count in a widget.
+        const auto width = scalar_width(input);
+        if (width > 1) {
+            const auto scalar = input.substr(0, width);
+            input.remove_prefix(width);
+            unsigned cp = static_cast<unsigned char>(scalar.front()) & (0x7f >> width);
+            for (char byte : scalar.substr(1))
+                cp = (cp << 6) | (byte & 63);
+            if (cp <= 0xa0 || cp == 0x061c || cp == 0x200e || cp == 0x200f ||
+                (cp >= 0x2028 && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069) || cp == 0xfeff) {
+                out += "\\u";
+                for (auto shift : {12, 8, 4, 0})
+                    out += hex[(cp >> shift) & 15];
+            } else {
+                out += scalar;
+            }
             continue;
         }
         auto c = static_cast<unsigned char>(input.front());

@@ -241,7 +241,7 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     button(actions, add(compareMenu, "Compare texts", "Ctrl+Return", [this] { compare(); }),
            "Compare   Ctrl+Enter");
     add(compareMenu, "Switch pairing", "Ctrl+J", [this] {
-        if (!diff->flip())
+        if (diff->table->isVisible() && !diff->flip())
             statusBar()->showMessage("No alternative pairing for this result.");
     });
     auto* paletteAction = view->addAction("Command palette");

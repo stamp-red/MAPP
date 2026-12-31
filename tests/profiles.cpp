@@ -55,6 +55,18 @@ int main() {
         std::cerr << "Unicode separators and a leading BOM must stay visible\n";
         return 1;
     }
+    const auto controls = compare_values(distinct, "a\xc2\x85\u202e", "a\u2066");
+    const auto* counts = std::get_if<ValueView>(&controls);
+    const auto bidi = compare_values(json, R"("\u061c\u200f\u202e\u2069\u009f")",
+                                     "\"\u061c\u200f\u202e\u2069\xc2\x9f\"");
+    const auto* decoded = std::get_if<ValueView>(&bidi);
+    if (!counts || counts->agree || counts->before != "a\\u0085\\u202e × 1" ||
+        counts->after != "a\\u2066 × 1" || !decoded || !decoded->agree ||
+        decoded->before != R"("\u061c\u200f\u202e\u2069\u009f")" ||
+        decoded->after != decoded->before) {
+        std::cerr << "Show control and direction marks without changing the display order\n";
+        return 1;
+    }
     using enum ProfileError;
     for (auto profile : {preserved, distinct, json}) {
         if (!rejects(profile, "\xc0\x80"sv, invalid_text) ||

@@ -28,7 +28,7 @@ Compare two available texts with Ctrl+Enter, then use the tabs above the result.
 | View | What to look for |
 | --- | --- |
 | Ordered lines · Lines v1 | Open the delivery example. Two lines survive and one is deleted. With Ctrl+J, change the optional match from A1→B1 to A2→B1. The required A3→B2 match stays in both alignments. |
-| Preserved text v1 | Compare all available UTF-8 bytes. The texts ending in `a\r\n` and `a\n` agree as lines but differ here. The display escapes controls, quotes, backslashes, the byte order mark, nonbreaking spaces and Unicode line and paragraph separators. Each LF also starts a new display line. A saved text comparison cannot establish equality of original wire bytes. |
+| Preserved text v1 | Compare all available UTF-8 bytes. The texts ending in `a\r\n` and `a\n` agree as lines but differ here. The display escapes controls, bidirectional formatting marks, quotes, backslashes, the byte order mark, nonbreaking spaces and Unicode line and paragraph separators. Each LF also starts a new display line. A saved text comparison cannot establish equality of original wire bytes. |
 | Distinct values v1 | The delivery texts agree on `express` and `standard`. Sorting removes order. Each value counts once for equality, while the numbers after × show how often it occurred. `standard` occurs twice in A and once in B. Click Ordered lines once to recover the selected alignment and original line numbers. |
 | JSON values v1 | Compare `{"x":"ice","y":2}` with `{ "y":2, "x":"\u0069ce" }`. Decoding escapes, sorting object keys and removing formatting give the same result. Array positions still matter. Each container or scalar counts as one value. |
 

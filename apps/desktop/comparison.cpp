@@ -237,7 +237,7 @@ void Comparison::selectProfile(int index) {
         summary->setText(verdict + "  ·  " + counts + " bytes");
         certainty->setText(
             "Preserved text v1  ·  Compare every saved UTF-8 byte, including line "
-            "endings. Escapes show control characters. Source wire bytes are unknown.");
+            "endings. Escapes show control characters. This view compares saved text only.");
         break;
     case ValueProfile::distinct:
         if (view.agree)
