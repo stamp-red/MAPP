@@ -291,10 +291,7 @@ void Workspace::showTimeline() {
     connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
     layout->addWidget(buttons);
     connect(&rows, &QAbstractItemModel::modelAboutToBeReset, dialog, &QDialog::reject);
-    connect(dialog, &QDialog::finished, this, [this] {
-        activateWindow();
-        history->setFocus();
-    });
+    restoreFocusOnClose(dialog);
     dialog->open();
     dialog->activateWindow();
     chart->setFocus();

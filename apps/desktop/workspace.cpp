@@ -187,9 +187,12 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     })->setObjectName("preferencesImportAction");
     auto* layoutAction = add(view, "Customize history table", "", [this] {
         const auto id = projectId();
+        QPointer<QWidget> prior = focusWidget();
+        const auto source = rows.revision();
         customizeHistory(this, preferences, id, [this, id] { return projectId() == id; });
         activateWindow();
-        history->setFocus();
+        if (prior && prior->isVisible() && source == rows.revision())
+            prior->setFocus();
     });
     layoutAction->setObjectName("historyLayoutAction");
     add(view, "Use configured sorting", "", [this] {
@@ -220,6 +223,8 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
            "Compare   Ctrl+Enter");
     add(compareMenu, "Compare preserved bytes", "Ctrl+B", [this] { compareBytes(); });
     add(compareMenu, "Linear reading view", "Ctrl+Shift+L", [this] { readingView(); });
+    add(compareMenu, "Next comparison region", "F6", [this] { diff->focusRegion(false); });
+    add(compareMenu, "Previous comparison region", "Shift+F6", [this] { diff->focusRegion(true); });
     auto* enlarge = add(compareMenu, "Zoom in", "Ctrl++", [this] { zoom(magnification + 25); });
     enlarge->setShortcuts({QKeySequence("Ctrl++"), QKeySequence("Ctrl+=")});
     add(compareMenu, "Zoom out", "Ctrl+-", [this] { zoom(magnification - 25); });
@@ -459,6 +464,17 @@ void Workspace::swapSides() {
         compare();
 }
 
+void Workspace::restoreFocusOnClose(QDialog* dialog) {
+    QPointer<QWidget> prior = focusWidget();
+    const auto source = rows.revision();
+    connect(dialog, &QDialog::finished, this, [this, prior, source] {
+        if (prior && prior->isVisible() && rows.revision() == source) {
+            activateWindow();
+            prior->setFocus();
+        }
+    });
+}
+
 void Workspace::jump(bool a) {
     const auto& id = a ? slotA : slotB;
     const auto* record = id ? rows.lookup(*id) : nullptr;
@@ -522,11 +538,10 @@ void Workspace::jump(bool a) {
     const auto selection = table->selectionModel()->selection();
     const int y = table->verticalScrollBar()->value();
     const int x = table->horizontalScrollBar()->value();
+    restoreFocusOnClose(dialog);
     connect(dialog, &QDialog::finished, this, [table, current, selection, y, x] {
         if (!current.isValid())
             return;
-        table->window()->activateWindow();
-        table->setFocus();
         // The current column and the highlighted rows can change independently.
         // Restore both before the scrollbars, since moving the cell can scroll.
         auto* model = table->selectionModel();
@@ -644,6 +659,7 @@ void Workspace::settingsDialog() {
     auto draft = preferences.begin(id);
     QDialog dialog(this);
     dialog.setWindowTitle("Preferences");
+    restoreFocusOnClose(&dialog);
     auto* form = new QFormLayout(&dialog);
     auto* source = label(visible->text(), "effective");
     form->addRow(source);

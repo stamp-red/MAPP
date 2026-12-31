@@ -32,6 +32,12 @@ Alt+A and Alt+B pin the selected History occurrence in each slot until you repla
 
 Try the delivery pair. Use Ctrl+J to show the alternative match and select the second standard. Ctrl+1 points to line 2 at bytes `[9, 17)`. After returning, swap twice. Switch back to the first alignment and select the first standard. Ctrl+1 now points to line 1 at `[0, 8)`. Both match B line 1. The revision stays the same.
 
+## Comparison keyboard regions
+
+Press F6 to move from the change list to Before, After and the explanation, then back to the list. Shift+F6 reverses the order. The same shortcuts work in a saved comparison. In profiles without a change list the cycle starts with the result summary. Use Tab and Shift+Tab to reach individual controls.
+
+On Ordered lines, select a row with the arrow keys. The read-only panes show its two source lines, with a gap marked on a missing side. You can select and copy text in either pane. Press Ctrl+1 or Ctrl+2 to visit the corresponding source. Escape returns to the control you left and keeps the selected occurrence when the comparison is unchanged.
+
 ## Appearance and reading
 
 History → Preferences → User offers **Theme** (`system`, `light`, `dark`), **High contrast** and **Reduced motion**. System follows the Qt palette. Explicit high contrast uses black and white. Native high contrast takes precedence on Qt 6.10 and later. Reduced motion disables Qt interface effects across windows and persists in local preferences. Qt 6.12 and later also honor the platform reduced-motion hint. No new keys are added to portable v1.

@@ -200,10 +200,7 @@ void Workspace::inspectFields() {
         dialog->hide();
         dialog->deleteLater();
     });
-    connect(dialog, &QDialog::finished, this, [this] {
-        activateWindow();
-        history->setFocus();
-    });
+    restoreFocusOnClose(dialog);
     table->setCurrentCell(0, 0);
     dialog->open();
     dialog->activateWindow();

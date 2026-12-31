@@ -208,12 +208,7 @@ void Workspace::readingView() {
     connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
     layout->addWidget(buttons);
     connect(source, &QAbstractItemModel::modelAboutToBeReset, dialog, &QDialog::reject);
-    auto* previous = focusWidget();
-    if (previous)
-        connect(dialog, &QDialog::finished, previous, [this, previous] {
-            activateWindow();
-            previous->setFocus();
-        });
+    restoreFocusOnClose(dialog);
     dialog->open();
     resizeText();
     dialog->activateWindow();

@@ -21,12 +21,14 @@ class Comparison final : public QWidget {
     bool flip();
     bool swapSides();
     void zoom(int percent);
+    void focusRegion(bool backward);
     const mapp::Occurrence* currentLine(bool a) const;
     std::optional<mapp::ResultSelection> selection() const;
     bool preview(const Record& a, const Record& b, const mapp::ResultSelection& saved);
     QTableView* table;
 
   private:
+    void updateLinePanes();
     void discardResult();
     void ordered();
     void describeLines();
@@ -36,6 +38,7 @@ class Comparison final : public QWidget {
     QWidget* difference;
     QLineEdit* path;
     QPlainTextEdit *before, *after;
+    QLabel *beforeHeading, *afterHeading;
     std::string rawA, rawB;
     Matcher match;
     quint64 generation = 0;
