@@ -7,6 +7,7 @@ reads live and frozen paired history from the actual product command.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 
 import gzip
 import http.client
@@ -23,6 +24,7 @@ import time
 import unittest
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,7 +97,9 @@ def product_directory(parent: Optional[Path] = None):
 class ProductProxy:
     def __init__(self, project: Path, bearer_file: Path, origin: fixture.OriginFixture,
                  ca_store: Optional[Path] = None, public_ca: Optional[Path] = None,
-                 origin_ca: Optional[Path] = None, scope_file: Optional[Path] = None):
+                 origin_ca: Optional[Path] = None, scope_file: Optional[Path] = None,
+                 intercept_queue_limit: Optional[int] = None,
+                 intercept_timeout_ms: Optional[int] = None):
         self.project = project
         self.public_ca = public_ca
         if (ca_store is None) != (public_ca is None) or (ca_store is None) != (origin_ca is None):
@@ -105,6 +109,10 @@ class ProductProxy:
                 "--http-origin", str(origin.port("http"))]
         if scope_file is not None:
             args += ["--scope-file", str(scope_file)]
+        if intercept_queue_limit is not None:
+            args += ["--intercept-queue-limit", str(intercept_queue_limit)]
+        if intercept_timeout_ms is not None:
+            args += ["--intercept-timeout-ms", str(intercept_timeout_ms)]
         if ca_store is not None:
             args += ["--https-origin", str(origin.port("https")),
                      "--origin-ca", str(origin_ca), "--ca-store", str(ca_store),
@@ -251,6 +259,56 @@ def wait_for_idle(product: ProductProxy) -> None:
             return
         time.sleep(0.02)
     raise AssertionError("product listener did not become idle")
+
+
+def wait_for_intercepts(product: ProductProxy, count: int) -> dict:
+    deadline = time.monotonic() + fixture.SOCKET_TIMEOUT * 2
+    while time.monotonic() < deadline:
+        pending = product.command("INTERCEPT LIST", "intercept")
+        if pending.get("available") is not True:
+            raise AssertionError(f"interception queue unavailable: {pending!r}")
+        if len(pending["queued"]) == count:
+            return pending
+        time.sleep(0.02)
+    raise AssertionError(f"interception queue did not reach {count} items")
+
+
+def authorized_http_request(origin: fixture.OriginFixture, proxy_port: int,
+                            path: str,
+                            headers: tuple[tuple[str, str], ...] = ()) -> tuple[int, tuple, bytes]:
+    return fixture.request_via_proxy_once(
+        origin, "http", proxy_port, "GET", path, headers=headers,
+        proxy_headers=(("Proxy-Authorization", "Bearer " + TOKEN),))
+
+
+def raw_authorized_http_request(origin: fixture.OriginFixture, proxy_port: int,
+                                path: str) -> socket.socket:
+    authority = f"{fixture.HOST}:{origin.port('http')}"
+    client = socket.create_connection((fixture.HOST, proxy_port),
+                                      timeout=fixture.SOCKET_TIMEOUT)
+    client.settimeout(fixture.SOCKET_TIMEOUT)
+    wire = (f"GET http://{authority}{path} HTTP/1.1\r\n"
+            f"Host: {authority}\r\nProxy-Authorization: Bearer {TOKEN}\r\n"
+            "Connection: close\r\n\r\n").encode("ascii")
+    client.sendall(wire)
+    return client
+
+
+def raw_authorized_http_bytes(origin: fixture.OriginFixture, proxy_port: int,
+                              target: bytes) -> socket.socket:
+    authority = f"{fixture.HOST}:{origin.port('http')}".encode("ascii")
+    client = socket.create_connection((fixture.HOST, proxy_port),
+                                      timeout=fixture.SOCKET_TIMEOUT)
+    client.settimeout(fixture.SOCKET_TIMEOUT)
+    client.sendall(b"GET " + target + b" HTTP/1.1\r\nHost: " + authority +
+                   b"\r\nProxy-Authorization: Bearer " + TOKEN.encode("ascii") +
+                   b"\r\nCookie: " + APP_SECRET.encode("ascii") +
+                   b"\r\nConnection: close\r\n\r\n")
+    return client
+
+
+def request_path(target: str) -> str:
+    return urlsplit(target).path
 
 
 def private_scope_file(root: Path, rules: tuple[str, ...]) -> Path:
@@ -1363,6 +1421,571 @@ class ProductScopeTests(unittest.TestCase):
                 saved = product.command("HISTORY", "history")
                 self.assertEqual(saved["admitted"], 1)
                 self.assertEqual(saved["rows"][0]["received_response"]["status"], 200)
+
+
+class ProductInterceptionTests(unittest.TestCase):
+    @staticmethod
+    def item_for(snapshot: dict, target: str) -> dict:
+        matching = [item for item in snapshot["queued"]
+                    if request_path(item["target"]) == target]
+        if len(matching) != 1:
+            raise AssertionError(f"expected one queued {target}: {snapshot!r}")
+        return matching[0]
+
+    @staticmethod
+    def dropped_client(future) -> None:
+        try:
+            result = future.result(timeout=fixture.SOCKET_TIMEOUT * 2)
+        except socket.timeout as error:
+            raise AssertionError("dropped client remained open until socket timeout") from error
+        except (OSError, http.client.HTTPException):
+            return
+        raise AssertionError(f"dropped client received a proxy response: {result!r}")
+
+    def test_selected_request_actions_bulk_forward_and_private_queue(self):
+        with product_directory() as root, fixture.OriginFixture("intercept-requests-A") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            scope_file = private_scope_file(root, (
+                f"pause-requests intercept request include 127.0.0.1 {origin.port('http')} * GET * *",
+            ))
+            project = root / "project.db"
+            with ProductProxy(project, token_file, origin, scope_file=scope_file,
+                              intercept_queue_limit=4) as product:
+                self.assertEqual(product.command("INTERCEPT ON", "intercept-action")["affected"], 0)
+                unauthenticated, _, _ = fixture.request_via_proxy_once(
+                    origin, "http", product.port, "GET", "/ok")
+                self.assertEqual(unauthenticated, 407)
+                self.assertEqual(wait_for_intercepts(product, 0)["queued"], [])
+                self.assertEqual(origin.accepted_connections("http"), 0)
+                with ThreadPoolExecutor(max_workers=3) as clients:
+                    futures = {
+                        "/ok": clients.submit(authorized_http_request, origin, product.port,
+                                              "/ok?key=" + QUERY_SECRET,
+                                              (("Cookie", APP_SECRET),)),
+                        "/binary": clients.submit(authorized_http_request, origin,
+                                                  product.port, "/binary"),
+                        "/cookie": clients.submit(authorized_http_request, origin,
+                                                  product.port, "/cookie"),
+                    }
+                    queued = wait_for_intercepts(product, 3)
+                    self.assertTrue(queued["enabled"])
+                    self.assertEqual(queued["queue_limit"], 4)
+                    self.assertEqual({item["phase"] for item in queued["queued"]}, {"request"})
+                    self.assertEqual(len({item["id"] for item in queued["queued"]}), 3)
+                    self.assertEqual(origin.accepted_connections("http"), 0)
+                    exposed = json.dumps(queued)
+                    for secret in (TOKEN, QUERY_SECRET, APP_SECRET, "Cookie"):
+                        self.assertNotIn(secret, exposed)
+
+                    selected = self.item_for(queued, "/ok")
+                    self.assertEqual(product.command(
+                        f"INTERCEPT FORWARD {selected['id']}", "intercept-action")["affected"], 1)
+                    self.assertEqual((futures["/ok"].result(timeout=fixture.SOCKET_TIMEOUT)[0],
+                                      origin.accepted_connections("http")), (200, 1))
+                    remaining = wait_for_intercepts(product, 2)
+                    self.assertEqual({request_path(item["target"])
+                                      for item in remaining["queued"]},
+                                     {"/binary", "/cookie"})
+                    dropped = self.item_for(remaining, "/cookie")
+                    self.assertEqual(product.command(
+                        f"INTERCEPT DROP {dropped['id']}", "intercept-action")["affected"], 1)
+                    self.dropped_client(futures["/cookie"])
+                    self.assertEqual(origin.accepted_connections("http"), 1)
+                    self.assertEqual(product.command(
+                        "INTERCEPT FORWARD ALL", "intercept-action")["affected"], 1)
+                    self.assertEqual(futures["/binary"].result(timeout=fixture.SOCKET_TIMEOUT)[::2],
+                                     (200, b"\x00\xffOK"))
+                    self.assertEqual(wait_for_intercepts(product, 0)["queued"], [])
+                wait_for_idle(product)
+                self.assertEqual(origin.accepted_connections("http"), 2)
+                rows = product.command("HISTORY", "history")["rows"]
+                by_target = {request_path(row["original_request"]["target"]): row
+                             for row in rows}
+                self.assertEqual({path: row["outcome"] for path, row in by_target.items()},
+                                 {"/ok": "complete", "/binary": "complete",
+                                  "/cookie": "dropped"})
+                self.assertIsNone(by_target["/cookie"]["received_response"])
+                self.assertIsNone(by_target["/cookie"]["transmitted_request"])
+                product.command("STOP", "stopped")
+                revision = product.command("FREEZE", "frozen")["revision"]
+
+            reopened = subprocess.run(
+                [MAPP, "proxy", "reopen", "--project", str(project),
+                 "--revision", str(revision)], text=True, capture_output=True,
+                timeout=fixture.SOCKET_TIMEOUT)
+            self.assertEqual(reopened.returncode, 0, reopened.stderr)
+            saved = json.loads(reopened.stdout)
+            self.assertEqual(sorted(row["outcome"] for row in saved["rows"]),
+                             ["complete", "complete", "dropped"])
+
+    def test_response_pause_selected_forward_bulk_drop_and_history(self):
+        with product_directory() as root, fixture.OriginFixture("intercept-responses-A") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            scope_file = private_scope_file(root, (
+                f"pause-responses intercept response include 127.0.0.1 {origin.port('http')} * GET 200 *",
+            ))
+            with ProductProxy(root / "project.db", token_file, origin,
+                              scope_file=scope_file, intercept_queue_limit=4) as product:
+                product.command("INTERCEPT ON", "intercept-action")
+                with ThreadPoolExecutor(max_workers=2) as clients, \
+                        raw_authorized_http_request(origin, product.port, "/ok") as selected:
+                    futures = {
+                        "/binary": clients.submit(authorized_http_request, origin,
+                                                  product.port, "/binary"),
+                        "/cookie": clients.submit(authorized_http_request, origin,
+                                                  product.port, "/cookie"),
+                    }
+                    queued = wait_for_intercepts(product, 3)
+                    self.assertEqual({item["phase"] for item in queued["queued"]}, {"response"})
+                    self.assertEqual(origin.accepted_connections("http"), 3)
+                    selected.settimeout(0.15)
+                    with self.assertRaises(socket.timeout):
+                        selected.recv(1)  # No final response header leaves MAPP while paused.
+                    selected.settimeout(fixture.SOCKET_TIMEOUT)
+                    item = self.item_for(queued, "/ok")
+                    self.assertEqual(item["status"], 200)
+                    self.assertEqual(product.command(
+                        f"INTERCEPT FORWARD {item['id']}", "intercept-action")["affected"], 1)
+                    response = http.client.HTTPResponse(selected)
+                    response.begin()
+                    self.assertEqual((response.status, response.read()), (200, b"OK"))
+                    response.close()
+                    self.assertEqual(len(wait_for_intercepts(product, 2)["queued"]), 2)
+                    self.assertEqual(product.command(
+                        "INTERCEPT DROP ALL", "intercept-action")["affected"], 2)
+                    for future in futures.values():
+                        self.dropped_client(future)
+                wait_for_idle(product)
+                rows = product.command("HISTORY", "history")["rows"]
+                by_target = {request_path(row["original_request"]["target"]): row
+                             for row in rows}
+                self.assertEqual({path: row["outcome"] for path, row in by_target.items()},
+                                 {"/ok": "complete", "/binary": "dropped",
+                                  "/cookie": "dropped"})
+                for path in ("/binary", "/cookie"):
+                    self.assertEqual(by_target[path]["received_response"]["status"], 200)
+                    self.assertIsNone(by_target[path]["delivered_response"])
+
+    def test_request_and_response_can_pause_together(self):
+        with product_directory() as root, fixture.OriginFixture("intercept-mixed-A") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            scope_file = private_scope_file(root, (
+                f"pause-cookie intercept request include 127.0.0.1 {origin.port('http')} /cookie GET * *",
+                f"pause-ok intercept response include 127.0.0.1 {origin.port('http')} /ok GET 200 text/plain",
+            ))
+            with ProductProxy(root / "project.db", token_file, origin,
+                              scope_file=scope_file) as product:
+                product.command("INTERCEPT ON", "intercept-action")
+                with raw_authorized_http_request(origin, product.port, "/cookie") as request, \
+                        raw_authorized_http_request(origin, product.port, "/ok") as response_client:
+                    queued = wait_for_intercepts(product, 2)
+                    request_item = self.item_for(queued, "/cookie")
+                    response_item = self.item_for(queued, "/ok")
+                    self.assertEqual((request_item["phase"], response_item["phase"]),
+                                     ("request", "response"))
+                    self.assertEqual(origin.accepted_connections("http"), 1)
+                    product.command(f"INTERCEPT FORWARD {response_item['id']}",
+                                    "intercept-action")
+                    delivered = http.client.HTTPResponse(response_client)
+                    delivered.begin()
+                    self.assertEqual((delivered.status, delivered.read()), (200, b"OK"))
+                    delivered.close()
+                    self.assertEqual(self.item_for(wait_for_intercepts(product, 1),
+                                                   "/cookie")["id"], request_item["id"])
+                    self.assertEqual(origin.accepted_connections("http"), 1)
+                    product.command(f"INTERCEPT DROP {request_item['id']}",
+                                    "intercept-action")
+                    request.settimeout(1)
+                    try:
+                        closed = request.recv(1)
+                    except socket.timeout:
+                        self.fail("dropped request client remained open")
+                    except OSError:
+                        closed = b""
+                    self.assertEqual(closed, b"")
+                wait_for_idle(product)
+                self.assertEqual({request_path(row["original_request"]["target"]):
+                                  row["outcome"] for row in product.command(
+                                      "HISTORY", "history")["rows"]},
+                                 {"/ok": "complete", "/cookie": "dropped"})
+
+    def test_complete_request_half_close_can_still_be_forwarded(self):
+        with product_directory() as root, fixture.OriginFixture("intercept-half-close-A") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            scope_file = private_scope_file(root, (
+                f"pause-ok intercept request include 127.0.0.1 {origin.port('http')} /ok GET * *",
+            ))
+            with ProductProxy(root / "project.db", token_file, origin,
+                              scope_file=scope_file) as product:
+                product.command("INTERCEPT ON", "intercept-action")
+                with raw_authorized_http_request(origin, product.port, "/ok") as client:
+                    client.shutdown(socket.SHUT_WR)
+                    queued = wait_for_intercepts(product, 1)
+                    self.assertEqual(origin.accepted_connections("http"), 0)
+                    product.command(
+                        f"INTERCEPT FORWARD {self.item_for(queued, '/ok')['id']}",
+                        "intercept-action")
+                    response = http.client.HTTPResponse(client)
+                    response.begin()
+                    self.assertEqual((response.status, response.read()), (200, b"OK"))
+                    response.close()
+                wait_for_idle(product)
+                self.assertEqual(origin.accepted_connections("http"), 1)
+                self.assertEqual(product.command("HISTORY", "history")["rows"][0]["outcome"],
+                                 "complete")
+
+    def test_queue_list_utf8_boundary_plain_http_does_not_dial_origin(self):
+        with product_directory() as root, fixture.OriginFixture("intercept-utf8-http-A") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            scope_file = private_scope_file(root, (
+                f"pause-long intercept request include 127.0.0.1 {origin.port('http')} * GET * *",
+            ))
+            with ProductProxy(root / "project.db", token_file, origin,
+                              scope_file=scope_file) as product:
+                product.command("INTERCEPT ON", "intercept-action")
+                prefix = f"http://{fixture.HOST}:{origin.port('http')}".encode("ascii")
+                path_prefix = b"/" + b"a" * 510
+                raw_target = (prefix + path_prefix + "é".encode("utf-8") +
+                              b"?key=" + QUERY_SECRET.encode("ascii"))
+                self.assertEqual(raw_target[len(prefix) + 511:len(prefix) + 513],
+                                 "é".encode("utf-8"))
+                with raw_authorized_http_bytes(origin, product.port, raw_target) as rejected:
+                    response = http.client.HTTPResponse(rejected)
+                    response.begin()
+                    self.assertEqual(response.status, 503)
+                    response.read()
+                    response.close()
+                wait_for_idle(product)
+                self.assertEqual(product.command("STATUS", "status")[
+                    "capture_admission_failures"], 1)
+                self.assertEqual(wait_for_intercepts(product, 0)["queued"], [])
+                self.assertEqual(origin.accepted_connections("http"), 0)
+
+                # The project journal intentionally rejects raw high bytes.
+                # Percent-encoded bytes are admissible and still exercise the
+                # LIST byte bound at the same display position.
+                target = prefix + path_prefix + b"%c3%a9?key=" + QUERY_SECRET.encode("ascii")
+                self.assertEqual(target[len(prefix) + 511:len(prefix) + 517], b"%c3%a9")
+                with raw_authorized_http_bytes(origin, product.port, target) as client:
+                    queued = wait_for_intercepts(product, 1)  # LIST must decode as JSON.
+                    item = queued["queued"][0]
+                    self.assertEqual(item["phase"], "request")
+                    self.assertTrue(item["target"].isascii())
+                    self.assertLessEqual(len(item["target"].encode("utf-8")), 512)
+                    for secret in (TOKEN, APP_SECRET, QUERY_SECRET):
+                        self.assertNotIn(secret, json.dumps(queued))
+                    self.assertEqual(origin.accepted_connections("http"), 0)
+                    self.assertEqual(product.command(
+                        f"INTERCEPT DROP {item['id']}", "intercept-action")["affected"], 1)
+                    client.settimeout(1)
+                    try:
+                        closed = client.recv(1)
+                    except socket.timeout:
+                        self.fail("dropped UTF-8 boundary client remained open")
+                    except OSError:
+                        closed = b""
+                    self.assertEqual(closed, b"")
+                wait_for_idle(product)
+                self.assertEqual(origin.accepted_connections("http"), 0)
+                self.assertEqual(product.command("HISTORY", "history")["rows"][0]["outcome"],
+                                 "dropped")
+
+    def test_queue_list_raw_utf8_boundary_with_capture_exclusion(self):
+        with product_directory() as root, fixture.OriginFixture("intercept-utf8-omit-A") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            scope_file = private_scope_file(root, (
+                f"omit-long capture request exclude 127.0.0.1 {origin.port('http')} * GET * *",
+                f"pause-long intercept request include 127.0.0.1 {origin.port('http')} * GET * *",
+            ))
+            with ProductProxy(root / "project.db", token_file, origin,
+                              scope_file=scope_file) as product:
+                product.command("INTERCEPT ON", "intercept-action")
+                prefix = f"http://{fixture.HOST}:{origin.port('http')}".encode("ascii")
+                target = (prefix + b"/" + b"a" * 510 + "é".encode("utf-8") +
+                          b"?key=" + QUERY_SECRET.encode("ascii"))
+                self.assertEqual(target[len(prefix) + 511:len(prefix) + 513],
+                                 "é".encode("utf-8"))
+                with raw_authorized_http_bytes(origin, product.port, target) as client:
+                    queued = wait_for_intercepts(product, 1)
+                    item = queued["queued"][0]
+                    self.assertEqual(item["phase"], "request")
+                    self.assertTrue(item["target"].isascii())
+                    self.assertLessEqual(len(item["target"].encode("utf-8")), 512)
+                    for secret in (TOKEN, APP_SECRET, QUERY_SECRET):
+                        self.assertNotIn(secret, json.dumps(queued))
+                    self.assertEqual(origin.accepted_connections("http"), 0)
+                    self.assertEqual(product.command(
+                        f"INTERCEPT DROP {item['id']}", "intercept-action")["affected"], 1)
+                    client.settimeout(1)
+                    try:
+                        closed = client.recv(1)
+                    except socket.timeout:
+                        self.fail("dropped capture-excluded client remained open")
+                    except OSError:
+                        closed = b""
+                    self.assertEqual(closed, b"")
+                wait_for_idle(product)
+                self.assertEqual(origin.accepted_connections("http"), 0)
+                self.assertEqual(product.command("STATUS", "status")["capture_excluded"], 1)
+                self.assertEqual(product.command("HISTORY", "history")["admitted"], 0)
+
+    def test_queue_list_utf8_boundary_inspected_origin_form(self):
+        with product_directory() as root, \
+                fixture.OriginFixture("intercept-utf8-https-A",
+                                      "inspection_origin_valid") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            public_ca = root / "public-local-ca.crt"
+            origin_ca = fixture.inspection_origin_roles()["inspection_origin_valid"]["trust_certificate"]
+            scope_file = private_scope_file(root, (
+                f"omit-long capture request exclude localhost {origin.port('https')} * GET * *",
+                f"pause-long intercept request include localhost {origin.port('https')} * GET * *",
+            ))
+            with ProductProxy(root / "project.db", token_file, origin,
+                              root / "installation-ca", public_ca, origin_ca,
+                              scope_file) as product:
+                product.command("INTERCEPT ON", "intercept-action")
+                authority = f"localhost:{origin.port('https')}".encode("ascii")
+
+                def send_inner(tls: ssl.SSLSocket, target: bytes) -> None:
+                    tls.sendall(b"GET " + target + b" HTTP/1.1\r\nHost: " + authority +
+                                b"\r\nCookie: " + APP_SECRET.encode("ascii") +
+                                b"\r\nConnection: close\r\n\r\n")
+
+                connection, status = inspection_connect(product.port, origin.port("https"))
+                self.assertEqual(status, 200)
+                with connection, strict_client_context(public_ca).wrap_socket(
+                        connection, server_hostname="localhost") as tls:
+                    raw_target = (b"/" + b"a" * 510 + "é".encode("utf-8") +
+                                  b"?key=" + QUERY_SECRET.encode("ascii"))
+                    self.assertEqual(raw_target[511:513], "é".encode("utf-8"))
+                    send_inner(tls, raw_target)
+                    queued = wait_for_intercepts(product, 1)
+                    item = queued["queued"][0]
+                    self.assertEqual(item["phase"], "request")
+                    self.assertTrue(item["target"].isascii())
+                    self.assertLessEqual(len(item["target"].encode("utf-8")), 512)
+                    for secret in (TOKEN, APP_SECRET, QUERY_SECRET):
+                        self.assertNotIn(secret, json.dumps(queued))
+                    # CONNECT verifies and dials the origin first; the inner
+                    # application request must remain withheld while paused.
+                    self.assertEqual(origin.accepted_connections("https"), 1)
+                    self.assertEqual(origin.server_names(), ("localhost",))
+                    self.assertEqual(origin.transcript.snapshot(), ())
+                    self.assertEqual(product.command(
+                        f"INTERCEPT DROP {item['id']}", "intercept-action")["affected"], 1)
+                wait_for_idle(product)
+                self.assertEqual(origin.transcript.snapshot(), ())
+                self.assertEqual(product.command("HISTORY", "history")["admitted"], 0)
+
+    def test_queue_limit_off_transition_and_stale_generation_id(self):
+        with product_directory() as root, fixture.OriginFixture("intercept-controls-A") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            scope_file = private_scope_file(root, (
+                f"pause-all intercept request include 127.0.0.1 {origin.port('http')} * GET * *",
+            ))
+            with ProductProxy(root / "project.db", token_file, origin,
+                              scope_file=scope_file, intercept_queue_limit=2) as product:
+                self.assertEqual(product.command("INTERCEPT ON", "intercept-action")["action"],
+                                 "on")
+                with raw_authorized_http_request(origin, product.port, "/ok") as first, \
+                        raw_authorized_http_request(origin, product.port, "/binary") as second:
+                    queued = wait_for_intercepts(product, 2)
+                    old_id = self.item_for(queued, "/ok")["id"]
+                    self.assertEqual(queued["queue_limit"], 2)
+                    with raw_authorized_http_request(origin, product.port, "/cookie") as overflow:
+                        # The third send returns before the worker accepts and
+                        # durably records the saturated-queue decision. Fence
+                        # on that observable outcome before testing the close.
+                        deadline = time.monotonic() + fixture.SOCKET_TIMEOUT * 2
+                        while time.monotonic() < deadline:
+                            live = product.command("HISTORY", "history")
+                            overflow_rows = [row for row in live["rows"]
+                                             if request_path(row["original_request"]["target"])
+                                             == "/cookie"]
+                            if overflow_rows:
+                                self.assertEqual(len(overflow_rows), 1)
+                                self.assertEqual(overflow_rows[0]["outcome"], "dropped")
+                                break
+                            time.sleep(0.02)
+                        else:
+                            self.fail("queue overflow did not record a dropped request")
+                        overflow.settimeout(fixture.SOCKET_TIMEOUT)
+                        try:
+                            failed_closed = overflow.recv(1)
+                        except socket.timeout:
+                            self.fail("queue overflow left a client waiting")
+                        except OSError:
+                            failed_closed = b""
+                        self.assertEqual(failed_closed, b"")
+                    remaining = wait_for_intercepts(product, 2)["queued"]
+                    self.assertEqual({item["id"] for item in remaining},
+                                     {item["id"] for item in queued["queued"]})
+                    self.assertEqual(product.command("STATUS", "status")["active"], 2)
+                    self.assertEqual(origin.accepted_connections("http"), 0)
+                    off = product.command("INTERCEPT OFF", "intercept-action")
+                    self.assertEqual((off["action"], off["affected"]), ("off", 2))
+                    self.assertFalse(wait_for_intercepts(product, 0)["enabled"])
+                    self.assertEqual(origin.accepted_connections("http"), 0)
+                    for pending_client in (first, second):
+                        pending_client.settimeout(1)
+                        try:
+                            closed = pending_client.recv(1)
+                        except socket.timeout:
+                            self.fail("intercept OFF left a client waiting")
+                        except OSError:
+                            closed = b""
+                        self.assertEqual(closed, b"")
+                wait_for_idle(product)
+                self.assertEqual(authorized_http_request(origin, product.port,
+                                                         "/missing")[0], 404)
+                self.assertEqual(origin.accepted_connections("http"), 1)
+                wait_for_idle(product)
+                live = product.command("HISTORY", "history")
+                outcomes = {request_path(row["original_request"]["target"]): row["outcome"]
+                            for row in live["rows"]}
+                self.assertEqual(outcomes["/ok"], "dropped")
+                self.assertEqual(outcomes["/binary"], "dropped")
+                self.assertEqual(outcomes["/cookie"], "dropped")
+                self.assertEqual(outcomes["/missing"], "complete")
+                self.assertNotIn("in_flight", outcomes.values())
+                previous_generation = product.command("STATUS", "status")["generation"]
+                product.command("STOP", "stopped")
+                restarted = product.command("START", "ready")
+                self.assertGreater(restarted["generation"], previous_generation)
+                product.command("INTERCEPT ON", "intercept-action")
+                with raw_authorized_http_request(origin, product.port, "/ok") as current:
+                    new_id = self.item_for(wait_for_intercepts(product, 1), "/ok")["id"]
+                    self.assertNotEqual(new_id, old_id)
+                    rejected = product.command(f"INTERCEPT FORWARD {old_id}", "error")
+                    self.assertIn(rejected["reason"], ("intercept-stale-generation",
+                                                          "intercept-not-found"))
+                    self.assertEqual(self.item_for(wait_for_intercepts(product, 1),
+                                                   "/ok")["id"], new_id)
+                    self.assertEqual(product.command(
+                        f"INTERCEPT DROP {new_id}", "intercept-action")["affected"], 1)
+                    current.settimeout(1)
+                    try:
+                        closed = current.recv(1)
+                    except socket.timeout:
+                        self.fail("dropped restarted client remained open")
+                    except OSError:
+                        closed = b""
+                    self.assertEqual(closed, b"")
+                self.assertEqual(wait_for_intercepts(product, 0)["queued"], [])
+                wait_for_idle(product)
+
+    def test_timeout_and_disconnection_cancel_without_orphans(self):
+        with product_directory() as root, fixture.OriginFixture("intercept-cancel-A") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            scope_file = private_scope_file(root, (
+                f"pause-all intercept request include 127.0.0.1 {origin.port('http')} * GET * *",
+            ))
+            with ProductProxy(root / "project.db", token_file, origin,
+                              scope_file=scope_file, intercept_queue_limit=2,
+                              intercept_timeout_ms=750) as product:
+                product.command("INTERCEPT ON", "intercept-action")
+                with raw_authorized_http_request(origin, product.port, "/ok"):
+                    timed = wait_for_intercepts(product, 1)
+                    self.assertEqual(timed["timeout_ms"], 750)
+                    self.assertEqual(wait_for_intercepts(product, 0)["queued"], [])
+                with raw_authorized_http_request(origin, product.port, "/binary") as leaving:
+                    wait_for_intercepts(product, 1)
+                    leaving.close()
+                    self.assertEqual(wait_for_intercepts(product, 0)["queued"], [])
+                wait_for_idle(product)
+                self.assertEqual(origin.accepted_connections("http"), 0)
+                outcomes = {request_path(row["original_request"]["target"]): row["outcome"]
+                            for row in product.command("HISTORY", "history")["rows"]}
+                self.assertEqual(outcomes, {"/ok": "cancelled", "/binary": "cancelled"})
+
+                previous_generation = product.command("STATUS", "status")["generation"]
+                with raw_authorized_http_request(origin, product.port, "/cookie") as pending:
+                    self.item_for(wait_for_intercepts(product, 1), "/cookie")
+                    stopped = product.command("STOP", "stopped")
+                    self.assertEqual((stopped["state"], stopped["active"]), ("stopped", 0))
+                    after_stop = product.command("INTERCEPT LIST", "intercept")
+                    self.assertFalse(after_stop["available"])
+                    self.assertEqual(after_stop["queued"], [])
+                    pending.settimeout(1)
+                    try:
+                        closed = pending.recv(1)
+                    except socket.timeout:
+                        self.fail("STOP left the paused client waiting")
+                    except OSError:
+                        closed = b""
+                    self.assertEqual(closed, b"")
+                fixture.assert_ports_released((product.port,))
+                after_stop_history = product.command("HISTORY", "history")["rows"]
+                stopped_row = next(row for row in after_stop_history
+                                   if request_path(row["original_request"]["target"]) ==
+                                   "/cookie")
+                self.assertEqual(stopped_row["outcome"], "cancelled")
+                self.assertGreater(product.command("START", "ready")["generation"],
+                                   previous_generation)
+                product.command("INTERCEPT ON", "intercept-action")
+                with ThreadPoolExecutor(max_workers=1) as clients:
+                    current = clients.submit(authorized_http_request, origin, product.port,
+                                             "/missing")
+                    item = self.item_for(wait_for_intercepts(product, 1), "/missing")
+                    product.command(f"INTERCEPT FORWARD {item['id']}", "intercept-action")
+                    self.assertEqual(current.result(timeout=fixture.SOCKET_TIMEOUT)[0], 404)
+                wait_for_idle(product)
+
+    def test_verified_https_response_interception(self):
+        with product_directory() as root, \
+                fixture.OriginFixture("intercept-https-A",
+                                      "inspection_origin_valid") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            public_ca = root / "public-local-ca.crt"
+            origin_ca = fixture.inspection_origin_roles()["inspection_origin_valid"]["trust_certificate"]
+            scope_file = private_scope_file(root, (
+                f"pause-https intercept response include localhost {origin.port('https')} /ok GET 200 text/plain",
+            ))
+            with ProductProxy(root / "project.db", token_file, origin,
+                              root / "installation-ca", public_ca, origin_ca,
+                              scope_file) as product:
+                product.command("INTERCEPT ON", "intercept-action")
+                with ThreadPoolExecutor(max_workers=1) as clients:
+                    request = clients.submit(inspected_request, product.port,
+                                             origin.port("https"), public_ca, "GET", "/ok")
+                    queued = wait_for_intercepts(product, 1)
+                    item = self.item_for(queued, "/ok")
+                    self.assertEqual((item["phase"], item["status"]), ("response", 200))
+                    self.assertEqual(origin.server_names(), ("localhost",))
+                    self.assertEqual(len(origin.transcript.snapshot()), 1)
+                    self.assertEqual(product.command(
+                        f"INTERCEPT FORWARD {item['id']}", "intercept-action")["affected"], 1)
+                    self.assertEqual(request.result(timeout=fixture.SOCKET_TIMEOUT), (200, b"OK"))
+                wait_for_idle(product)
+                status = product.command("STATUS", "status")
+                self.assertEqual((status["origin_tls_verification_failures"],
+                                  status["client_tls_handshake_failures"]), (0, 0))
+                live = product.command("HISTORY", "history")["rows"]
+                self.assertEqual(len(live), 1)
+                self.assertEqual((live[0]["scheme"], live[0]["outcome"],
+                                  live[0]["received_response"]["status"],
+                                  live[0]["delivered_response"]["status"]),
+                                 ("https", "complete", 200, 200))
 
 
 if __name__ == "__main__":

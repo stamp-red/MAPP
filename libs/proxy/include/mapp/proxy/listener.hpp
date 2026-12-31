@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace mapp::proxy {
 
@@ -57,6 +58,10 @@ struct ListenerConfig {
     std::uint16_t port = 0;
     std::size_t connection_limit = 128;
     std::chrono::milliseconds idle_timeout{5000};
+    // Paused items consume a connection slot. A timeout cancels rather than
+    // forwarding; turning interception off drops all currently paused items.
+    std::size_t intercept_queue_limit = 16;
+    std::chrono::milliseconds intercept_timeout{30000};
     std::optional<AccessConfig> forwarding_access;
     // Scope can only narrow the separately authorized destination set. The
     // project and generation must match this listener before it binds.
@@ -81,6 +86,10 @@ struct ListenerStatus {
     std::size_t active_connections = 0;
     std::size_t connection_limit = 0;
     std::chrono::milliseconds idle_timeout{0};
+    bool interception_enabled = false;
+    std::size_t pending_intercepts = 0;
+    std::size_t intercept_queue_limit = 0;
+    std::chrono::milliseconds intercept_timeout{0};
     bool forwarding_enabled = false;
     bool tls_passthrough_enabled = false;
     std::size_t active_tunnels = 0;
@@ -110,6 +119,42 @@ struct StartResult {
     }
 };
 
+enum class InterceptDecision { forward, drop };
+enum class InterceptError {
+    none,
+    not_running,
+    stale_generation,
+    not_found,
+    worker_unavailable,
+};
+
+struct InterceptResult {
+    InterceptError error = InterceptError::none;
+    std::size_t affected = 0;
+    [[nodiscard]] explicit operator bool() const noexcept { return error == InterceptError::none; }
+};
+
+// Metadata is derived from the redacted capture projection. No credentials,
+// request/response headers, bodies, or query values are exposed by the queue.
+struct InterceptItem {
+    std::uint64_t id = 0;
+    std::uint64_t generation = 0;
+    std::uint64_t connection_id = 0;
+    ScopePhase phase = ScopePhase::request;
+    std::string destination;
+    std::string target;
+    std::string method;
+    std::optional<std::uint16_t> status;
+};
+
+struct InterceptSnapshot {
+    bool available = false;
+    bool enabled = false;
+    std::size_t queue_limit = 0;
+    std::chrono::milliseconds timeout{0};
+    std::vector<InterceptItem> pending;
+};
+
 // Socket control and teardown are serialized. emergency_stop() interrupts an
 // ongoing graceful drain. status() may be read concurrently with incoming
 // connections and stop(). Destruction closes all owned sockets.
@@ -122,6 +167,13 @@ class Listener {
 
     [[nodiscard]] StartResult start(const ListenerConfig& config);
     [[nodiscard]] ListenerStatus status() const;
+    [[nodiscard]] InterceptSnapshot interceptions() const;
+    [[nodiscard]] InterceptResult set_interception(std::uint64_t generation, bool enabled);
+    [[nodiscard]] InterceptResult decide_interception(std::uint64_t generation,
+                                                       std::uint64_t id,
+                                                       InterceptDecision decision);
+    [[nodiscard]] InterceptResult decide_all_interceptions(std::uint64_t generation,
+                                                            InterceptDecision decision);
     [[nodiscard]] StopOutcome stop(std::chrono::milliseconds grace = std::chrono::milliseconds{
                                        1000});
     void emergency_stop();

@@ -240,7 +240,7 @@ The self-hosted Linux service has a separate deployment gate. The 24 tasks do no
 #### Interception and desktop integration
 
 - [x] [MAP-184] **M3** · Add project scope and separate routing, capture and interception rules with an effective-rule preview. Keep passthrough and capture exclusions visible. [Scope contract](docs/proxy-scope.md)
-- [ ] [MAP-185] **M3** · Build the interception queue with on/off state, selected and bulk forward/drop actions, cancellation and a documented timeout policy. Changing interception state explains what happens to queued messages.
+- [x] [MAP-185] **M3** · Build the interception queue with on/off state, selected and bulk forward/drop actions, cancellation and a documented timeout policy. Changing interception state explains what happens to queued messages. [Interception contract](docs/proxy-interception.md)
 - [ ] [MAP-186] **M3** · Provide raw, structured field and byte editors for intercepted messages with revert, validation and a before/after diff. Keep source bytes and the sent representation distinguishable.
 - [ ] [MAP-187] **M3** · Add a first-class Proxy tab with Intercept, HTTP history, WebSocket history and Settings views. Use STAMP typography and restrained monochrome controls with explicit state labels.
 - [ ] [MAP-188] **M3** · Provide an Open browser workflow using a dedicated supported browser profile, plus external browser and client setup. Document per-browser trust differences and profile cleanup.

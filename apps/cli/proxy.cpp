@@ -46,10 +46,11 @@ using proxy::ListenerState;
 constexpr std::string_view proxy_usage =
     "Usage: mapp proxy serve --project FILE --bearer-file FILE --http-origin PORT "
     "[--https-origin PORT --origin-ca FILE --ca-store DIR --public-ca FILE] "
-    "[--scope-file FILE]\n"
+    "[--scope-file FILE] [--intercept-queue-limit N] [--intercept-timeout-ms N]\n"
     "       mapp proxy reopen --project FILE --revision NUMBER\n"
-    "Commands while serving: STATUS, SCOPE, HISTORY, FILTER TEXT, CLEAR, STOP, START, "
-    "FREEZE, QUIT\n"
+    "Commands while serving: STATUS, SCOPE, HISTORY, FILTER TEXT, CLEAR, "
+    "INTERCEPT ON|OFF|LIST|FORWARD ID|DROP ID|FORWARD ALL|DROP ALL, "
+    "STOP, START, FREEZE, QUIT\n"
     "Local loopback demo: keep project and CA state private; history includes route metadata.\n";
 
 struct ServeOptions {
@@ -61,6 +62,8 @@ struct ServeOptions {
     fs::path ca_store;
     fs::path public_ca;
     fs::path scope_file;
+    std::size_t intercept_queue_limit = 16;
+    std::chrono::milliseconds intercept_timeout{30000};
 };
 
 #ifdef _WIN32
@@ -254,6 +257,7 @@ bool parse_serve(int argc, char** argv, ServeOptions& options) {
         return false;
     bool project = false, bearer = false, http = false;
     bool https = false, origin_ca = false, ca_store = false, public_ca = false, scope_file = false;
+    bool intercept_queue_limit = false, intercept_timeout = false;
     for (int index = 3; index + 1 < argc; index += 2) {
         const std::string_view name(argv[index]);
         const std::string_view value(argv[index + 1]);
@@ -289,6 +293,22 @@ bool parse_serve(int argc, char** argv, ServeOptions& options) {
         } else if (name == "--scope-file" && !scope_file) {
             options.scope_file = std::string(value);
             scope_file = true;
+        } else if (name == "--intercept-queue-limit" && !intercept_queue_limit) {
+            unsigned int parsed = 0;
+            const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
+            if (result.ec != std::errc{} || result.ptr != value.data() + value.size() ||
+                parsed < 1 || parsed > 16)
+                return false;
+            options.intercept_queue_limit = parsed;
+            intercept_queue_limit = true;
+        } else if (name == "--intercept-timeout-ms" && !intercept_timeout) {
+            unsigned int parsed = 0;
+            const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
+            if (result.ec != std::errc{} || result.ptr != value.data() + value.size() ||
+                parsed < 100 || parsed > 30000)
+                return false;
+            options.intercept_timeout = std::chrono::milliseconds(parsed);
+            intercept_timeout = true;
         } else {
             return false;
         }
@@ -804,6 +824,11 @@ void write_status(const proxy::ListenerStatus& status, const ServeOptions& optio
     std::cout
               << ",\"capture_enabled\":" << (status.capture_enabled ? "true" : "false")
               << ",\"scope_enabled\":" << (status.scope_enabled ? "true" : "false")
+              << ",\"interception_enabled\":"
+              << (status.interception_enabled ? "true" : "false")
+              << ",\"pending_intercepts\":" << status.pending_intercepts
+              << ",\"intercept_queue_limit\":" << status.intercept_queue_limit
+              << ",\"intercept_timeout_ms\":" << status.intercept_timeout.count()
               << ",\"route_excluded\":" << status.route_excluded
               << ",\"capture_excluded\":" << status.capture_excluded
               << ",\"response_capture_excluded\":" << status.response_capture_excluded
@@ -817,6 +842,68 @@ void write_error(std::string_view reason) {
     std::cout << "{\"event\":\"error\",\"reason\":";
     quote(std::cout, reason);
     std::cout << "}\n" << std::flush;
+}
+
+std::string_view intercept_error_name(proxy::InterceptError error) {
+    using proxy::InterceptError;
+    switch (error) {
+    case InterceptError::none: return "none";
+    case InterceptError::not_running: return "intercept-not-running";
+    case InterceptError::stale_generation: return "intercept-stale-generation";
+    case InterceptError::not_found: return "intercept-not-found";
+    case InterceptError::worker_unavailable: return "intercept-worker-unavailable";
+    }
+    return "intercept-control-failed";
+}
+
+void write_intercept_action(std::string_view action, const proxy::InterceptResult& result) {
+    if (!result) {
+        write_error(intercept_error_name(result.error));
+        return;
+    }
+    std::cout << "{\"event\":\"intercept-action\",\"action\":";
+    quote(std::cout, action);
+    std::cout << ",\"affected\":" << result.affected << "}\n" << std::flush;
+}
+
+void write_intercept_snapshot(const proxy::InterceptSnapshot& snapshot) {
+    std::cout << "{\"event\":\"intercept\",\"available\":"
+              << (snapshot.available ? "true" : "false")
+              << ",\"enabled\":"
+              << (snapshot.enabled ? "true" : "false")
+              << ",\"queue_limit\":" << snapshot.queue_limit
+              << ",\"timeout_ms\":" << snapshot.timeout.count()
+              << ",\"queued\":[";
+    const char* separator = "";
+    for (const auto& item : snapshot.pending) {
+        std::cout << separator << "{\"id\":" << item.id
+                  << ",\"generation\":" << item.generation
+                  << ",\"connection_id\":" << item.connection_id
+                  << ",\"phase\":";
+        quote(std::cout, item.phase == proxy::ScopePhase::request ? "request" : "response");
+        std::cout << ",\"destination\":";
+        quote(std::cout, item.destination);
+        std::cout << ",\"target\":";
+        quote(std::cout, item.target);
+        std::cout << ",\"method\":";
+        quote(std::cout, item.method);
+        std::cout << ",\"status\":";
+        if (item.status)
+            std::cout << *item.status;
+        else
+            std::cout << "null";
+        std::cout << '}';
+        separator = ",";
+    }
+    std::cout << "]}\n" << std::flush;
+}
+
+std::optional<std::uint64_t> intercept_id(std::string_view text) {
+    std::uint64_t parsed = 0;
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), parsed);
+    if (result.ec != std::errc{} || result.ptr != text.data() + text.size() || parsed == 0)
+        return std::nullopt;
+    return parsed;
 }
 
 void export_public_ca(const fs::path& file, const proxy::LocalCa& ca) {
@@ -896,6 +983,8 @@ int serve(const ServeOptions& options) {
     config.port = 0;
     config.connection_limit = 16;
     config.idle_timeout = std::chrono::seconds(5);
+    config.intercept_queue_limit = options.intercept_queue_limit;
+    config.intercept_timeout = options.intercept_timeout;
     proxy::AccessConfig access;
     access.project_id = config.project_id;
     access.generation = config.generation;
@@ -925,6 +1014,33 @@ int serve(const ServeOptions& options) {
         try {
             if (command == "STATUS") {
                 write_status(listener.status(), options, "status");
+            } else if (command == "INTERCEPT LIST") {
+                write_intercept_snapshot(listener.interceptions());
+            } else if (command == "INTERCEPT ON" || command == "INTERCEPT OFF") {
+                const bool enabled = command == "INTERCEPT ON";
+                write_intercept_action(enabled ? "on" : "off",
+                                       listener.set_interception(config.generation, enabled));
+            } else if (command == "INTERCEPT FORWARD ALL" ||
+                       command == "INTERCEPT DROP ALL") {
+                const bool forward = command == "INTERCEPT FORWARD ALL";
+                write_intercept_action(forward ? "forward-all" : "drop-all",
+                    listener.decide_all_interceptions(config.generation,
+                        forward ? proxy::InterceptDecision::forward
+                                : proxy::InterceptDecision::drop));
+            } else if (command.starts_with("INTERCEPT FORWARD ") ||
+                       command.starts_with("INTERCEPT DROP ")) {
+                const bool forward = command.starts_with("INTERCEPT FORWARD ");
+                const auto prefix = forward ? std::string_view{"INTERCEPT FORWARD "}
+                                            : std::string_view{"INTERCEPT DROP "};
+                const auto id = intercept_id(std::string_view(command).substr(prefix.size()));
+                if (!id) {
+                    write_error("invalid-intercept-id");
+                    continue;
+                }
+                write_intercept_action(forward ? "forward" : "drop",
+                    listener.decide_interception(config.generation, *id,
+                        forward ? proxy::InterceptDecision::forward
+                                : proxy::InterceptDecision::drop));
             } else if (command.starts_with("SCOPE ")) {
                 if (!config.scope ||
                     !write_scope_preview(command, *config.scope, options))
