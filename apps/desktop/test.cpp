@@ -12,6 +12,8 @@ class DesktopTest : public QObject {
     void keyboard();
     void navigation();
     void savedFields();
+    void hexNavigation();
+    void hexBoundaries();
     void fieldRepresentations();
     void scrolledNavigation_data();
     void scrolledNavigation();
@@ -611,9 +613,12 @@ void DesktopTest::fieldRepresentations() {
     int index = 0;
     for (auto body : {"Preserved bytes (10)", "Exported text", "Removed"}) {
         QTRY_VERIFY(history->hasFocus());
+        QCOMPARE(history->currentIndex().row(), index ? index - 1 : 0);
         if (index)
             key(Qt::Key_Down);
+        QCOMPARE(history->currentIndex().row(), index);
         key(Qt::Key_B, Qt::AltModifier);
+        QCOMPARE(history->currentIndex().row(), index);
         key(Qt::Key_I, Qt::ControlModifier);
         QTRY_VERIFY(QApplication::activeModalWidget());
         QPointer<QWidget> dialog = QApplication::activeModalWidget();
@@ -622,6 +627,8 @@ void DesktopTest::fieldRepresentations() {
         // A modal widget can exist before the window system moves focus to it.
         QTRY_VERIFY(table->hasFocus());
         QVERIFY(label(*dialog, "fieldRecord").contains("Slot B"));
+        QCOMPARE(label(*dialog, "fieldRecord"),
+                 QString("Record #%1   ·   r8   ·   Slot B").arg(index + 1));
         QVERIFY(label(*dialog, "fieldBody").contains(body));
         QVERIFY(!label(*dialog, "fieldBody").contains("OMIT_BYTES"));
         auto* value = dialog->findChild<QPlainTextEdit*>("fieldValue");
@@ -634,13 +641,304 @@ void DesktopTest::fieldRepresentations() {
         }
         key(Qt::Key_Escape);
         QTRY_VERIFY(!dialog);
+        // Compare the same B occurrence as the inspector, keeping the first record in A.
+        QGuiApplication::sync();
+        QTRY_VERIFY(w.isActiveWindow() && history->hasFocus());
+        QCOMPARE(history->currentIndex().row(), index);
+        if (!index)
+            key(Qt::Key_A, Qt::AltModifier);
+        key(Qt::Key_B, Qt::ControlModifier);
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        dialog = QApplication::activeModalWidget();
+        QTRY_VERIFY(dialog->isActiveWindow());
+        const QString source = index == 0   ? "10 preserved bytes"
+                               : index == 1 ? "text only"
+                                            : "Removed";
+        QCOMPARE(label(*dialog, "byteSources"),
+                 QString("r8    ·    A #1   10 preserved bytes    /    B #%1   %2")
+                     .arg(index + 1)
+                     .arg(source));
+        if (!index) {
+            QVERIFY(label(*dialog, "byteSummary").startsWith("Agree"));
+            auto* pane = dialog->findChild<QTableWidget*>("byteB");
+            QVERIFY(pane);
+            QCOMPARE(pane->item(0, 1)->text(), "4F");
+        } else {
+            QVERIFY(label(*dialog, "byteSummary").startsWith("Incomplete"));
+            QVERIFY(!dialog->findChild<QTableWidget*>());
+            QVERIFY(label(*dialog, "byteReason").contains("approved original bytes"));
+        }
+        key(Qt::Key_Escape);
+        QTRY_VERIFY(!dialog);
+        QGuiApplication::sync();
+        QTRY_VERIFY(w.isActiveWindow() && history->hasFocus());
+        QCOMPARE(history->currentIndex().row(), index);
         ++index;
     }
     key(Qt::Key_F, Qt::ControlModifier);
+    QTRY_VERIFY(w.findChild<QLineEdit*>("filter")->hasFocus());
     type("hidden");
     key(Qt::Key_I, Qt::ControlModifier);
     QVERIFY(!QApplication::activeModalWidget());
     QVERIFY(w.statusBar()->currentMessage().contains("visible"));
+}
+
+void DesktopTest::hexNavigation() {
+    using namespace mapp::har;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath("bytes.db");
+    constexpr size_t size = 1'048'576;
+    {
+        std::string a(size, 'A');
+        a[7] = '\0';
+        auto b = a;
+        b[7] = '\xff';
+        b[size - 3] = 'Z';
+        b[size - 2] = 'Y';
+        mapp::Project project(QFileInfo(path).filesystemAbsoluteFilePath());
+        std::istringstream source(R"({"log":{"version":"1.2","entries":[
+         {"request":{"method":"GET"},"response":{"status":200,"content":{
+          "mimeType":"text/plain","text":"same saved display"}},"time":1},
+         {"request":{"method":"GET"},"response":{"status":200,"content":{
+          "mimeType":"text/plain","text":"same saved display"}},"time":2}
+        ]}})");
+        DetailReview review;
+        review[1].evidence = PreservedBytes{a};
+        review[2].evidence = PreservedBytes{b};
+        auto result = mapp::import_revision(
+            project, source,
+            [](size_t) { return Approval{"GET", "delivery", Permission::approve}; }, {}, review);
+        QVERIFY(std::holds_alternative<mapp::ImportedRevision>(result));
+    }
+    applyTheme();
+    Workspace w;
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    QVERIFY(w.openProject(path));
+    auto* history = w.findChild<QTableView*>("history");
+    QTRY_VERIFY(history->hasFocus());
+    key(Qt::Key_A, Qt::AltModifier);
+    key(Qt::Key_Down);
+    key(Qt::Key_B, Qt::AltModifier);
+    key(Qt::Key_Return, Qt::ControlModifier);
+    QVERIFY(label(w, "summary").startsWith("Agree"));
+    auto* lines = w.findChild<QTableView*>("comparison");
+    QTRY_VERIFY(lines->hasFocus());
+    auto previous = lines->currentIndex();
+    key(Qt::Key_B, Qt::ControlModifier);
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    QPointer<QWidget> dialog = QApplication::activeModalWidget();
+    auto* left = dialog->findChild<QTableWidget*>("byteA");
+    auto* right = dialog->findChild<QTableWidget*>("byteB");
+    auto* detail = dialog->findChild<QLineEdit*>("byteDetail");
+    QVERIFY(left && right && detail && detail->isReadOnly());
+    QTRY_VERIFY(left->hasFocus());
+    QVERIFY(label(*dialog, "byteSummary").contains("2 changed ranges"));
+    auto check = [&](int offset, QString a, QString b, QString state) {
+        const auto address = "0x" + QString::number(offset, 16).rightJustified(8, '0').toUpper();
+        for (auto* table : {left, right}) {
+            const int row = table->currentRow();
+            QVERIFY(row >= 0 && row < table->rowCount());
+            QVERIFY(table->rowCount() <= 257);
+            QVERIFY(!(table->item(row, 1)->flags() & Qt::ItemIsEditable));
+            QCOMPARE(table->editTriggers(), QAbstractItemView::NoEditTriggers);
+            auto* api = QAccessible::queryAccessibleInterface(table);
+            QVERIFY(api && api->tableInterface());
+            for (int col : {0, 1, 3}) {
+                auto* cell = api->tableInterface()->cellAt(row, col);
+                QVERIFY(cell && cell->state().selected);
+                QString expected = col == 0 ? address : col == 3 ? state : table == left ? a : b;
+                QCOMPARE(cell->text(QAccessible::Name), expected);
+                QCOMPARE(table->item(row, col)->text(), expected);
+            }
+        }
+        auto* api = QAccessible::queryAccessibleInterface(detail);
+        QVERIFY(api && api->state().readOnly);
+        const auto text = api->text(QAccessible::Value);
+        QCOMPARE(text, detail->text());
+        QVERIFY(text.contains(address) && text.contains(QString::number(offset)));
+        QVERIFY(text.contains("A " + a) && text.contains("B " + b) && text.contains(state));
+        QCOMPARE(left->currentRow(), right->currentRow());
+        QCOMPARE(left->verticalScrollBar()->value(), right->verticalScrollBar()->value());
+        qInfo().noquote() << "Bytes" << text;
+    };
+    check(0, "41", "41", "Equal");
+    QCOMPARE(label(*dialog, "bytePage"), "Page 1 of 4096");
+    key(Qt::Key_F7);
+    check(7, "00", "FF", "Changed");
+    capture(*dialog, "hex-first");
+    key(Qt::Key_Tab);
+    QTRY_VERIFY(right->hasFocus());
+    key(Qt::Key_PageDown);
+    check(263, "41", "41", "Equal");
+    key(Qt::Key_PageUp);
+    check(7, "00", "FF", "Changed");
+    key(Qt::Key_F7);
+    check(size - 3, "41", "5A", "Changed");
+    QCOMPARE(label(*dialog, "bytePage"), "Page 4096 of 4096");
+    QCOMPARE(right->item(right->currentRow(), 2)->text(), QString("Z"));
+    key(Qt::Key_Tab);
+    QTRY_VERIFY(detail->hasFocus());
+    key(Qt::Key_Backtab, Qt::ShiftModifier);
+    QTRY_VERIFY(right->hasFocus());
+    capture(*dialog, "hex-distant");
+    key(Qt::Key_Down);
+    check(size - 2, "41", "59", "Changed");
+    key(Qt::Key_End);
+    check(size, "END", "END", "End");
+    key(Qt::Key_PageUp);
+    check(size - 257, "41", "41", "Equal");
+    key(Qt::Key_End);
+    check(size, "END", "END", "End");
+    key(Qt::Key_F7, Qt::ShiftModifier);
+    check(size - 3, "41", "5A", "Changed");
+    key(Qt::Key_F7, Qt::ShiftModifier);
+    check(7, "00", "FF", "Changed");
+    key(Qt::Key_Home);
+    check(0, "41", "41", "Equal");
+    right->verticalScrollBar()->setValue(32);
+    QCOMPARE(left->verticalScrollBar()->value(), 32);
+    const auto target = right->visualItemRect(right->item(36, 1)).center();
+    QTest::mouseClick(right->viewport(), Qt::LeftButton, Qt::NoModifier, target);
+    check(36, "41", "41", "Equal");
+    QTest::mouseClick(right->viewport(), Qt::LeftButton, Qt::ControlModifier, target);
+    check(36, "41", "41", "Equal");
+    right->setCurrentCell(255, 1);
+    check(255, "41", "41", "Equal");
+    key(Qt::Key_Down);
+    check(256, "41", "41", "Equal");
+    key(Qt::Key_Up);
+    check(255, "41", "41", "Equal");
+    key(Qt::Key_Escape);
+    QTRY_VERIFY(!dialog);
+    QTRY_VERIFY(lines->hasFocus());
+    QCOMPARE(lines->currentIndex(), previous);
+    key(Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
+    key(Qt::Key_B, Qt::ControlModifier);
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    dialog = QApplication::activeModalWidget();
+    left = dialog->findChild<QTableWidget*>("byteA");
+    right = dialog->findChild<QTableWidget*>("byteB");
+    detail = dialog->findChild<QLineEdit*>("byteDetail");
+    QVERIFY(left && right && detail);
+    QTRY_VERIFY(left->hasFocus());
+    key(Qt::Key_F7);
+    check(7, "FF", "00", "Changed");
+    w.closeProject();
+    QTRY_VERIFY(!dialog);
+}
+
+void DesktopTest::hexBoundaries() {
+    using namespace mapp::har;
+    applyTheme();
+    Workspace w;
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    auto* history = w.findChild<QTableView*>("history");
+    auto open = [&](Snapshot records) {
+        w.showSource(std::move(records), {"local", 9}, "Saved records");
+        QTRY_VERIFY(history->hasFocus());
+        key(Qt::Key_A, Qt::AltModifier);
+        key(Qt::Key_B, Qt::ControlModifier);
+        QVERIFY(!QApplication::activeModalWidget());
+        QVERIFY(w.statusBar()->currentMessage().contains("Assign both"));
+        key(Qt::Key_Down);
+        key(Qt::Key_B, Qt::AltModifier);
+        key(Qt::Key_B, Qt::ControlModifier);
+        QTRY_VERIFY(QApplication::activeModalWidget());
+    };
+    auto records = [](std::string a, std::string b) {
+        auto data = synthetic(2);
+        data.policy = "review-details-v1";
+        data.rows[0].evidence = PreservedBytes{std::move(a)};
+        data.rows[1].evidence = PreservedBytes{std::move(b)};
+        return data;
+    };
+    for (bool swap : {false, true}) {
+        std::string shortSide(256, 'B');
+        std::string longSide = shortSide + " !";
+        if (swap)
+            std::swap(shortSide, longSide);
+        open(records(shortSide, longSide));
+        QPointer<QWidget> dialog = QApplication::activeModalWidget();
+        QVERIFY(dialog);
+        auto* a = dialog->findChild<QTableWidget*>("byteA");
+        auto* b = dialog->findChild<QTableWidget*>("byteB");
+        auto* text = dialog->findChild<QLineEdit*>("byteDetail");
+        QVERIFY(a && b && text);
+        QTRY_VERIFY(a->hasFocus());
+        key(Qt::Key_F7);
+        auto* shorter = swap ? b : a;
+        auto* longer = swap ? a : b;
+        QCOMPARE(shorter->rowCount(), 3);
+        QCOMPARE(shorter->currentRow(), 0);
+        QCOMPARE(longer->currentRow(), 0);
+        QCOMPARE(shorter->item(0, 1)->text(), "END");
+        QCOMPARE(shorter->item(0, 2)->text(), "End of input");
+        QCOMPARE(longer->item(0, 2)->text(), "Space");
+        QVERIFY(text->text().contains(swap ? "A only" : "B only"));
+        QVERIFY(text->text().contains("0x00000100"));
+        key(Qt::Key_Down);
+        QCOMPARE(shorter->item(1, 2)->text(), "Past end");
+        QCOMPARE(longer->item(1, 2)->text(), "!");
+        QVERIFY(text->text().contains("257"));
+        key(Qt::Key_Down);
+        QCOMPARE(shorter->item(2, 2)->text(), "Past end");
+        QCOMPARE(longer->item(2, 1)->text(), "END");
+        key(Qt::Key_PageUp);
+        QCOMPARE(longer->rowCount(), 256);
+        QCOMPARE(longer->currentRow(), 2);
+        key(Qt::Key_PageDown);
+        QCOMPARE(longer->rowCount(), 3);
+        QCOMPARE(longer->currentRow(), 2);
+        QCOMPARE(shorter->currentRow(), 2);
+        if (!swap)
+            capture(*dialog, "hex-tail");
+        key(Qt::Key_Escape);
+        QTRY_VERIFY(!dialog);
+        QTRY_VERIFY(history->hasFocus());
+    }
+    open(records("", ""));
+    QPointer<QWidget> dialog = QApplication::activeModalWidget();
+    QVERIFY(dialog);
+    auto* left = dialog->findChild<QTableWidget*>("byteA");
+    QVERIFY(left);
+    QTRY_VERIFY(left->hasFocus());
+    QVERIFY(label(*dialog, "byteSummary").startsWith("Agree"));
+    QCOMPARE(left->rowCount(), 1);
+    QCOMPARE(left->item(0, 1)->text(), "END");
+    key(Qt::Key_F7);
+    QCOMPARE(left->currentRow(), 0);
+    w.showSource(texts("replacement", "replacement"), {"other", 1}, "Replacement");
+    QTRY_VERIFY(!dialog);
+    w.activateWindow();
+
+    auto incomplete = [&](Snapshot data, const QString& source, const QString& reason) {
+        open(std::move(data));
+        QPointer<QWidget> blocked = QApplication::activeModalWidget();
+        QVERIFY(blocked);
+        QTRY_VERIFY(blocked->isActiveWindow());
+        QVERIFY(label(*blocked, "byteSummary").startsWith("Incomplete"));
+        QVERIFY(label(*blocked, "byteSources").contains(source));
+        QVERIFY(label(*blocked, "byteReason").contains(reason));
+        QVERIFY(!blocked->findChild<QTableWidget*>() && !blocked->findChild<QLineEdit*>());
+        if (source == "text only")
+            capture(*blocked, "hex-text-only");
+        key(Qt::Key_Escape);
+        QTRY_VERIFY(!blocked);
+        QTRY_VERIFY(history->hasFocus());
+    };
+    incomplete(texts("same", "same"), "text only", "approved original bytes");
+    auto data = records("same", "same");
+    data.rows[1].evidence = DerivedDisplay{};
+    incomplete(data, "derived display", "approved original bytes");
+    data.rows[0].body = BodyState::removed;
+    data.rows[0].text.clear();
+    incomplete(data, "Removed", "approved original bytes");
+    incomplete(records(std::string(1'048'577, 'a'), ""), "1048577", "limit");
 }
 
 void DesktopTest::profiles() {
