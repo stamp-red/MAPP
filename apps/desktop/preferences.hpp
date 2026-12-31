@@ -49,6 +49,8 @@ class Preferences final : public QObject {
     // An absent value removes an explicit override.
     QString edit(const std::string& key, Scope scope, const std::string& project,
                  std::optional<Value> value);
+    // Keep portable exports separate from the private configuration and its lock.
+    bool isStoragePath(const QString& candidate) const;
     QString warning() const {
         return problem;
     }
@@ -64,6 +66,7 @@ class Preferences final : public QObject {
                         const std::string& project) const;
     QString path, problem;
     QByteArray original;
+    QString verifyOriginal() const;
     QString save(const Store& next);
 };
 } // namespace desktop

@@ -1,5 +1,6 @@
 #include "workspace.hpp"
 #include "history_table.hpp"
+#include "preference_transfer_dialog.hpp"
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
@@ -189,6 +190,24 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     add(projects, "Recover last commit", "Ctrl+Shift+R", [this] { recoverProject(); });
     add(projects, "Close project", "Ctrl+W", [this] { closeProject(); });
     add(view, "Preferences", "Ctrl+,", [this] { settingsDialog(); });
+    add(view, "Export selected preferences…", "", [this] {
+        const auto id = projectId();
+        const auto path =
+            QFileDialog::getSaveFileName(this, "Export selected preferences to a new file", {},
+                                         "Portable preferences (*.json);;All files (*)", nullptr,
+                                         QFileDialog::DontConfirmOverwrite);
+        if (!path.isEmpty() && id == projectId())
+            showPreferenceExport(this, preferences, path, id, [this] { return projectId(); });
+        activateWindow();
+    })->setObjectName("preferencesExportAction");
+    add(view, "Import preferences…", "", [this] {
+        const auto id = projectId();
+        const auto path = QFileDialog::getOpenFileName(
+            this, "Open portable preferences", {}, "Portable preferences (*.json);;All files (*)");
+        if (!path.isEmpty() && id == projectId())
+            showPreferenceImport(this, preferences, path, id, [this] { return projectId(); });
+        activateWindow();
+    })->setObjectName("preferencesImportAction");
     auto* layoutAction = add(view, "Customize history table", "", [this] {
         const auto id = projectId();
         customizeHistory(this, preferences, id, [this, id] { return projectId() == id; });
