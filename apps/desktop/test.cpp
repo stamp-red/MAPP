@@ -25,6 +25,7 @@ class DesktopTest : public QObject {
     void readingView();
     void navigation();
     void savedFields();
+    void fieldComparison();
     void timeline();
     void savedTimeline();
     void phaseTimeline();
@@ -49,6 +50,7 @@ QTEST_MAIN(DesktopTest)
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
@@ -1264,6 +1266,194 @@ void DesktopTest::savedFields() {
     auto saved = reopened.load(revision);
     QCOMPARE(saved.rows.at(1).request_fields.at(1).value, std::string("second\n<local>"));
     QVERIFY(saved.rows.at(1).request_fields.at(2).value.empty());
+}
+
+void DesktopTest::fieldComparison() {
+    using namespace mapp::har;
+    applyTheme();
+    QTemporaryDir root;
+    const auto path = root.filePath("fields.db");
+    mapp::Revision revision;
+    {
+        mapp::Project file(QFileInfo(path).filesystemAbsoluteFilePath());
+        std::istringstream input(R"({"log":{"version":"1.2","entries":[
+          {"time":1,"request":{"method":"GET","headers":[
+            {"name":"Skipped","value":"OMIT_UNSELECTED"},
+            {"name":"X-Option","value":"first"},
+            {"name":"X-Ignore","value":"before"},
+            {"name":"x-OPTION","value":"second"},
+            {"name":"Cookie","value":"OMIT_A"}]},
+           "response":{"status":200,"headers":[{"name":"X-Option","value":""}]}},
+          {"time":1,"request":{"method":"GET","headers":[
+            {"name":"cookie","value":"OMIT_B"},
+            {"name":"x-option","value":"first"},
+            {"name":"X-Option","value":"second "},
+            {"name":"X-Ignore","value":"after"}]},
+           "response":{"status":200,"headers":[{"name":"X-Option","value":""}]}}
+        ]}})");
+        const auto keep = FieldPermission::keep;
+        DetailReview review;
+        review[1].request = {{2, {"X-Option", keep}},
+                             {3, {"X-Ignore", keep}},
+                             {4, {"x-OPTION", keep}},
+                             {5, {"Cookie", keep}}};
+        review[2].request = {{1, {"cookie", keep}},
+                             {2, {"x-option", keep}},
+                             {3, {"X-Option", keep}},
+                             {4, {"X-Ignore", keep}}};
+        review[1].response = {{1, {"X-Option", keep}}, {8, {"X-Only", keep}}};
+        review[2].response = {{1, {"X-Option", keep}}};
+        const auto report = mapp::import_revision(
+            file, input,
+            [](size_t i) {
+                return Approval{"GET", i == 1 ? "before" : "after", Permission::approve};
+            },
+            {}, review);
+        QVERIFY(std::holds_alternative<mapp::ImportedRevision>(report));
+        revision = std::get<mapp::ImportedRevision>(report).revision;
+    }
+    Preferences prefs(root.filePath("prefs.json"));
+    Workspace w(prefs);
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    QVERIFY(w.openProject(path));
+    auto* history = w.findChild<QTableView*>("history");
+    auto* filter = w.findChild<QLineEdit*>("filter");
+    auto compare = [] { key(Qt::Key_I, Qt::ControlModifier | Qt::ShiftModifier); };
+    compare();
+    QVERIFY(!QApplication::activeModalWidget());
+    key(Qt::Key_A, Qt::AltModifier);
+    key(Qt::Key_Down);
+    key(Qt::Key_B, Qt::AltModifier);
+    filter->setText("after");
+    const auto pinned = label(w, "slots");
+    QVERIFY(pinned.contains("hidden"));
+    const auto current = history->currentIndex();
+    compare();
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    QPointer<QWidget> dialog = QApplication::activeModalWidget();
+    QPointer<QTableWidget> table = dialog->findChild<QTableWidget*>("fieldResults");
+    auto* ignored = dialog->findChild<QListWidget*>("ignoredFields");
+    auto* toggle = dialog->findChild<QPushButton*>("toggleFieldRule");
+    QVERIFY(table && ignored && toggle);
+    QTRY_VERIFY(table->hasFocus());
+    QCOMPARE(table->rowCount(), 6);
+    QCOMPARE(table->editTriggers(), QAbstractItemView::NoEditTriggers);
+    QVERIFY(label(*dialog, "fieldRules").contains("r1  ·  A #1  /  B #2"));
+    QVERIFY(label(*dialog, "fieldRules").contains("ASCII"));
+    auto summary = [&] { return label(*dialog, "fieldSummary"); };
+    auto cell = [&](int row, int column) { return table->item(row, column)->text(); };
+    QVERIFY(summary().startsWith("Incomplete"));
+    QVERIFY(summary().contains("Known differences 2"));
+    QCOMPARE(cell(0, 3), "5  ·  Removed by policy");
+    QCOMPARE(cell(0, 4), "1  ·  Removed by policy");
+    QCOMPARE(cell(0, 5), "Required");
+    QCOMPARE(cell(0, 6), "Incomplete");
+    QCOMPARE(cell(2, 6), "Agree");
+    QCOMPARE(cell(3, 1), "x-option");
+    QCOMPARE(cell(3, 2), "2");
+    QCOMPARE(cell(3, 3), "4  ·  Kept");
+    QCOMPARE(cell(3, 4), "3  ·  Kept");
+    QCOMPARE(cell(3, 6), "Different");
+    QCOMPARE(cell(4, 3), "8  ·  Missing");
+    QCOMPARE(cell(4, 4), "Not selected");
+    QCOMPARE(cell(5, 6), "Agree");
+    auto inspect = [&](Qt::Key source, int record, QString side, int position, QString value) {
+        const auto previous = table->currentRow();
+        key(source, Qt::ControlModifier);
+        QTRY_VERIFY(QApplication::activeModalWidget() &&
+                    QApplication::activeModalWidget() != dialog);
+        auto* inspector = QApplication::activeModalWidget();
+        auto* fields = inspector->findChild<QTableWidget*>("fieldTable");
+        QVERIFY(fields);
+        QTRY_VERIFY(fields->hasFocus());
+        QVERIFY(label(*inspector, "fieldRecord").contains(QString("#%1").arg(record)));
+        QCOMPARE(fields->item(fields->currentRow(), 0)->text(), side);
+        QCOMPARE(fields->item(fields->currentRow(), 1)->text().toInt(), position);
+        QCOMPARE(fields->item(fields->currentRow(), 3)->text(), cell(previous, 2));
+        QCOMPARE(inspector->findChild<QPlainTextEdit*>("fieldValue")->toPlainText(), value);
+        key(Qt::Key_Escape);
+        QTRY_VERIFY(table && table->hasFocus());
+        QCOMPARE(table->currentRow(), previous);
+    };
+    inspect(Qt::Key_1, 1, "Request", 5, "");
+    key(Qt::Key_Down);
+    auto changeRule = [&] {
+        toggle->setFocus();
+        key(Qt::Key_Space);
+        QTRY_VERIFY(table->hasFocus());
+    };
+    changeRule();
+    QCOMPARE(cell(1, 5), "Ignored");
+    QCOMPARE(cell(1, 6), "—");
+    QCOMPARE(ignored->count(), 1);
+    QVERIFY(ignored->item(0)->text().contains("Request  ·  x-ignore"));
+    QVERIFY(summary().startsWith("Incomplete"));
+    QVERIFY(summary().contains("Known differences 1"));
+    QCOMPARE(cell(0, 5), "Required");
+    key(Qt::Key_Down);
+    key(Qt::Key_Down);
+    capture(*dialog, "field-comparison");
+    inspect(Qt::Key_1, 1, "Request", 4, "\"second\"");
+    inspect(Qt::Key_2, 2, "Request", 3, "\"second \"");
+    changeRule();
+    QCOMPARE(cell(2, 5), "Ignored");
+    QCOMPARE(cell(3, 5), "Ignored");
+    QCOMPARE(cell(5, 5), "Required");
+    QVERIFY(summary().contains("Known differences 0"));
+    changeRule();
+    key(Qt::Key_Down);
+    inspect(Qt::Key_1, 1, "Response", 8, "");
+    key(Qt::Key_2, Qt::ControlModifier);
+    QCOMPARE(QApplication::activeModalWidget(), dialog.data());
+    changeRule();
+    key(Qt::Key_Down);
+    inspect(Qt::Key_1, 1, "Response", 1, "\"\"");
+    key(Qt::Key_Home, Qt::ControlModifier);
+    QCOMPARE(table->currentRow(), 0);
+    changeRule();
+    QVERIFY(summary().startsWith("Different"));
+    table->setCurrentCell(5, 1);
+    changeRule();
+    table->setCurrentCell(2, 1);
+    changeRule();
+    QVERIFY(summary().startsWith("Incomplete"));
+    QVERIFY(summary().contains("Required occurrences 0"));
+    QCOMPARE(ignored->count(), 5);
+    ignored->setCurrentRow(2);
+    ignored->setFocus();
+    key(Qt::Key_Return);
+    QVERIFY(dialog && table);
+    QTRY_VERIFY(table && table->hasFocus());
+    QCOMPARE(table->currentRow(), 2);
+    changeRule();
+    QVERIFY(summary().startsWith("Different"));
+    key(Qt::Key_Escape);
+    QTRY_VERIFY(!dialog);
+    QTRY_VERIFY(history->hasFocus());
+    QCOMPARE(history->currentIndex(), current);
+    QCOMPARE(filter->text(), "after");
+    QCOMPARE(label(w, "slots"), pinned);
+    key(Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
+    compare();
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    dialog = QApplication::activeModalWidget();
+    table = dialog->findChild<QTableWidget*>("fieldResults");
+    QCOMPARE(cell(1, 5), "Required");
+    QCOMPARE(cell(3, 3), "3  ·  Kept");
+    QCOMPARE(cell(3, 4), "4  ·  Kept");
+    key(Qt::Key_2, Qt::ControlModifier);
+    QTRY_VERIFY(QApplication::activeModalWidget() && QApplication::activeModalWidget() != dialog);
+    w.closeProject();
+    QTRY_VERIFY(!dialog);
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    mapp::Project reopened(QFileInfo(path).filesystemAbsoluteFilePath(),
+                           mapp::Project::Open::existing);
+    QVERIFY(reopened.latest() == revision);
+    const auto saved = reopened.load(revision);
+    QCOMPARE(saved.rows.at(1).request_fields.at(2).value, std::string("second "));
+    QVERIFY(saved.rows.at(0).request_fields.at(3).value.empty());
 }
 
 void DesktopTest::fieldRepresentations() {

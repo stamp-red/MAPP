@@ -244,6 +244,7 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     button(actions, add(compareMenu, "Compare texts", "Ctrl+Return", [this] { compare(); }),
            "Compare   Ctrl+Enter");
     add(compareMenu, "Compare preserved bytes", "Ctrl+B", [this] { compareBytes(); });
+    add(compareMenu, "Compare saved fields", "Ctrl+Shift+I", [this] { compareFields(); });
     add(compareMenu, "Linear reading view", "Ctrl+Shift+L", [this] { readingView(); });
     add(compareMenu, "Next comparison region", "F6", [this] { diff->focusRegion(false); });
     add(compareMenu, "Previous comparison region", "Shift+F6", [this] { diff->focusRegion(true); });
