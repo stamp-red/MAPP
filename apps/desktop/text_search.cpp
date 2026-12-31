@@ -313,6 +313,7 @@ class TextSearch final : public QDialog {
         status->setObjectName("searchStatus");
         layout->addWidget(status);
         results = new SearchResults(file, source, revision);
+        results->reviewSelectionOn(owner, this);
         layout->addWidget(results, 1);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close);
         search = buttons->addButton("&Search", QDialogButtonBox::ActionRole);

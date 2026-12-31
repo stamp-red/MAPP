@@ -5,11 +5,13 @@
 #include <QWidget>
 
 class QLabel;
+class QDialog;
 class QPlainTextEdit;
 class QPushButton;
 class QTreeWidget;
 
 namespace desktop {
+class Workspace;
 class SearchResults final : public QWidget {
   public:
     SearchResults(const mapp::Project* project, std::shared_ptr<const mapp::har::Snapshot> source,
@@ -17,6 +19,7 @@ class SearchResults final : public QWidget {
     void append(qint64 revision, size_t ordinal, qint64 note, quint64 count,
                 const QStringMatcher& query);
     void clear();
+    void reviewSelectionOn(Workspace* owner, QDialog* dialog);
 
   private:
     struct Hit {

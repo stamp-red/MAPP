@@ -83,6 +83,8 @@ class Workspace final : public QMainWindow {
     QPushButton* filterConditions;
     void editConditions();
     void searchText();
+    void copyHistory();
+    void copyNote(QDialog* notebook, const mapp::ComparisonNote& note);
     void clearFilters();
     QLabel* emptyHistory;
     QPushButton* recoverHistory;

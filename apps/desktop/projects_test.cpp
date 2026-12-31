@@ -2,6 +2,7 @@
 #include "privacy-markers.hpp"
 #include "workspace.hpp"
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -16,6 +17,7 @@
 #include <QLockFile>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QProcess>
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollBar>
@@ -147,6 +149,7 @@ class ProjectTest : public QObject {
     void errors();
     void migration();
     void notebook();
+    void reviewedCopy();
     void pinnedProfiles();
     void searchNavigation();
     void sessionSearch();
@@ -966,6 +969,143 @@ void ProjectTest::sessionSearch() {
     QPointer<QDialog> previous(dialog);
     w.showSource(texts("new", "source"), {"session", 2}, "Replacement");
     QTRY_VERIFY(!previous);
+}
+
+void ProjectTest::reviewedCopy() {
+    // Exercise QClipboard without writing the user's system clipboard.
+    if (QGuiApplication::platformName() != "offscreen") {
+        QProcess child;
+        child.setProcessChannelMode(QProcess::ForwardedChannels);
+        child.start(QCoreApplication::applicationFilePath(),
+                    {"-platform", "offscreen", "reviewedCopy"});
+        QVERIFY(child.waitForFinished());
+        QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(child.exitCode(), 0);
+        return;
+    }
+    applyTheme();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto path = root.filePath("copy.db");
+    {
+        mapp::Project file(QFile(path).filesystemFileName());
+        mapp::ComparisonNote note{file.save(texts("hidden A", "hidden B")).value(),
+                                  1,
+                                  2,
+                                  {},
+                                  "Daily review",
+                                  "Example",
+                                  "summary",
+                                  "Private draft"};
+        QVERIFY(file.save_note(note));
+    }
+    Preferences prefs(root.filePath("preferences.json"));
+    QVERIFY(prefs.edit("appearance.theme", Scope::user, "", std::string("dark")).isEmpty());
+    auto layout = mapp::default_history_layout();
+    layout.columns[0].pinned = true;
+    layout.columns[4].visible = true;
+    QVERIFY(
+        prefs.edit(historyLayout, Scope::user, "", mapp::encode_history_layout(layout)).isEmpty());
+    Workspace w(prefs);
+    QVERIFY(w.openProject(path));
+    focus(w);
+    auto* clipboard = QGuiApplication::clipboard();
+    clipboard->setText("Previous text");
+    w.findChild<QLineEdit*>("filter")->setText("After");
+    QTRY_COMPARE(model(w).rowCount(), 1);
+    auto* table = history(w);
+    table->setCurrentIndex(model(w).index(0, 1));
+    QTest::keySequence(table, QKeySequence::Copy);
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    auto* dialog = QApplication::activeModalWidget();
+    QCOMPARE(dialog->objectName(), "reviewCopy");
+    auto* confirm = dialog->findChild<QPushButton*>("confirmCopy");
+    auto* preview = dialog->findChild<QPlainTextEdit*>("copyPreview");
+    QVERIFY(preview->toPlainText().startsWith("No.: 2\nSource: After\nText: "));
+    QVERIFY(preview->toPlainText().endsWith("\nStatus: Missing"));
+    QCheckBox* source = nullptr;
+    for (auto* check : dialog->findChildren<QCheckBox*>()) {
+        if (check->text() == "Source")
+            source = check;
+        check->setChecked(false);
+    }
+    QVERIFY(!confirm->isEnabled());
+    QVERIFY(source);
+    source->click();
+    QCOMPARE(preview->toPlainText(), "Source: After");
+    QCOMPARE(clipboard->text(), "Previous text");
+    confirm->click();
+    QCOMPARE(clipboard->text(), "Source: After");
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    focus(w);
+    QTest::keyClick(table, Qt::Key_C, Qt::ControlModifier | Qt::ShiftModifier);
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    dialog = QApplication::activeModalWidget();
+    table->clearSelection();
+    dialog->findChild<QPushButton*>("confirmCopy")->click();
+    QCOMPARE(clipboard->text(), "Source: After");
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    focus(w);
+    QTest::keyClick(table, Qt::Key_B, Qt::ControlModifier | Qt::ShiftModifier);
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    auto* book = QApplication::activeModalWidget();
+    auto* details = book->findChild<QPlainTextEdit*>("savedNote");
+    QVERIFY(details);
+    details->selectAll();
+    QTest::keySequence(details, QKeySequence::Copy);
+    QTRY_VERIFY(QApplication::activeModalWidget() != book);
+    dialog = QApplication::activeModalWidget();
+    QVERIFY(dialog);
+    QCOMPARE(dialog->objectName(), "reviewCopy");
+    QVERIFY(!dialog->findChild<QPushButton*>("confirmCopy")->isEnabled());
+    QCOMPARE(clipboard->text(), "Source: After");
+    QTest::keyClick(dialog, Qt::Key_Escape);
+    QTRY_COMPARE(QApplication::activeModalWidget(), book);
+    QCOMPARE(clipboard->text(), "Source: After");
+    book->findChild<QPushButton*>("copyNote")->click();
+    QTRY_VERIFY(QApplication::activeModalWidget() != book);
+    dialog = QApplication::activeModalWidget();
+    confirm = dialog->findChild<QPushButton*>("confirmCopy");
+    auto* consent = dialog->findChild<QCheckBox*>("copyConsent");
+    consent->click();
+    QVERIFY(confirm->isEnabled());
+    for (auto* check : dialog->findChildren<QCheckBox*>())
+        if (check->text() == "Author")
+            check->click();
+    QVERIFY(!confirm->isEnabled());
+    QVERIFY(!consent->isChecked());
+    if (auto folder = qEnvironmentVariable("MAPP_SHOTS"); !folder.isEmpty())
+        QVERIFY(dialog->grab().save(folder + "/reviewed-copy.png"));
+    consent->click();
+    confirm->click();
+    QCOMPARE(clipboard->text(), "Name: Daily review\nTags: summary\nNote: Private draft");
+    book->close();
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    focus(w);
+    QTest::keyClick(table, Qt::Key_F, Qt::ControlModifier | Qt::AltModifier);
+    auto* search = w.findChild<QDialog*>("textSearch");
+    QVERIFY(search);
+    QTRY_VERIFY(search->isActiveWindow());
+    auto* term = search->findChild<QLineEdit*>();
+    QTest::keyClick(search->findChild<QComboBox*>(), Qt::Key_End);
+    term->setText("draft");
+    QTest::keyClick(term, Qt::Key_Return);
+    QTRY_VERIFY(search->findChild<QLabel*>("searchStatus")->text().startsWith("Complete"));
+    QTest::keyClick(term, Qt::Key_F3);
+    auto* sourceText = search->findChild<QPlainTextEdit*>("searchSource");
+    QTRY_VERIFY(sourceText->hasFocus());
+    clipboard->setText("Search previous");
+    QTest::keySequence(sourceText, QKeySequence::Copy);
+    QTRY_VERIFY(QApplication::activeModalWidget() != search);
+    dialog = QApplication::activeModalWidget();
+    QVERIFY(dialog);
+    QCOMPARE(dialog->objectName(), "reviewCopy");
+    QVERIFY(!dialog->findChild<QPushButton*>("confirmCopy")->isEnabled());
+    QCOMPARE(dialog->findChild<QPlainTextEdit*>("copyPreview")->toPlainText(), "Selection: draft");
+    QTest::keyClick(dialog, Qt::Key_Escape);
+    QTRY_VERIFY(search->isActiveWindow());
+    QCOMPARE(clipboard->text(), "Search previous");
+    search->close();
 }
 
 void ProjectTest::notebook() {

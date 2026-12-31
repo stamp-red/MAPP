@@ -1,5 +1,7 @@
 #include "history_table.hpp"
+#include "clipboard.hpp"
 #include "focus_delegate.hpp"
+#include <QAction>
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -123,6 +125,26 @@ QModelIndex HistoryPane::indexForRow(int row) const {
     }
     return {};
 }
+QList<int> HistoryPane::visibleColumns() const {
+    QList<int> columns;
+    for (auto* table : {pinned, static_cast<QTableView*>(main)}) {
+        if (table->isHidden() || !table->model())
+            continue;
+        auto* header = table->horizontalHeader();
+        for (int visual = 0; visual < header->count(); ++visual) {
+            const auto column = header->logicalIndex(visual);
+            if (!table->isColumnHidden(column))
+                columns.append(column);
+        }
+    }
+    return columns;
+}
+
+void HistoryPane::reviewCopyKeys(QAction* action) {
+    for (auto* table : {pinned, static_cast<QTableView*>(main)})
+        reviewCopyOn(table, [action] { action->trigger(); });
+}
+
 void HistoryPane::target(int count) {
     main->target(count);
     setMaximumHeight(main->maximumHeight() +
