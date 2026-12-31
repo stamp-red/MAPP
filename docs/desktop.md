@@ -120,6 +120,16 @@ The lower table groups exact, case-sensitive application labels from the approve
 
 Try the saved fixture with `build/ui/apps/desktop/test_desktop savedTimeline`. The two basket rows have recorded totals of 12.5 and 0 ms. For DNS, one duration is missing and one is 0 ms. Both rows remain and the group has one timed sample. The separate `timeline` test exercises a missing total in memory. Saved HAR entries require a valid total at import.
 
+### Shared time axis
+
+Open the timeline with Ctrl+T, then use Ctrl+Tab to switch between **Durations** and **Shared time axis**. Use Up and Down to select an exchange. Shift+Tab reaches the order control. Switch between UTC start and source number to reorder the rows while keeping the selected exchange and the same horizontal scale. From the chart, Tab moves to the read-only phase table. Use the arrow keys to inspect each start and duration.
+
+The earliest approved start among matching rows is 0 ms. Every row uses that origin, even across different UTC offsets. The thin line spans the recorded total, and the bands below it show blocked, DNS, connect, send, wait and receive in sequence. The table gives the numbers for narrow bands and measured zeros. **SSL** is nested in connect. It has no separate recorded start and adds no time to the phase sum. The recorded total can differ from the sum.
+
+**Unknown** means a value is unavailable. A missing duration stops the bands at the last known boundary. Later measured durations remain in the table without inferred positions. A missing exchange start leaves the entire row unplaced. The phase sum requires all six additive durations.
+
+Run `build/ui/apps/desktop/test_desktop phaseTimeline` on a display to reopen a synthetic project with overlapping records. The test measures the starts of the 0 ms and 5 ms bars before and after sorting, checks the keyboard-accessible cells and verifies a 20 ms sum with 4 ms of SSL inside 6 ms of connect. The separately recorded total is 22.25 ms.
+
 ## Inspect saved fields
 
 Open a trusted project with [reviewed headers](har-v1.md#selected-saved-fields). Select a visible History row and press Ctrl+I or choose History → Inspect saved fields. The heading identifies the project, revision, record's original ordinal, assigned slots and saved policy. The body representation is separate from header values. The inspector can identify a derived display but cannot reconstruct unrecorded steps.
