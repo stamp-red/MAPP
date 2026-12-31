@@ -33,14 +33,9 @@ void Workspace::updateAppearance() {
     const auto theme = std::get<std::string>(preferences.resolve("appearance.theme", "").value);
     const auto contrast = std::get<bool>(preferences.resolve("appearance.high_contrast", "").value);
     bool reduced = std::get<bool>(preferences.resolve("appearance.reduced_motion", "").value);
-    bool nativeContrast = false;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-    nativeContrast = qApp->styleHints()->accessibility()->contrastPreference() ==
-                     Qt::ContrastPreference::HighContrast;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
     reduced |= qApp->styleHints()->accessibility()->motionPreference() ==
                Qt::MotionPreference::ReducedMotion;
-#endif
 #endif
     static const bool effects = QApplication::isEffectEnabled(Qt::UI_General);
     QApplication::setEffectEnabled(Qt::UI_General, effects && !reduced);

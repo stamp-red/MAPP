@@ -1,4 +1,5 @@
 #include "history_table.hpp"
+#include "focus_delegate.hpp"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -72,6 +73,7 @@ HistoryPane::HistoryPane(Rows& model) : rows(model) {
     main->setAccessibleName("History");
     main->setModel(&rows);
     for (auto* table : {static_cast<QTableView*>(main), pinned}) {
+        table->setItemDelegate(new FocusDelegate(table));
         table->setSelectionBehavior(QAbstractItemView::SelectRows);
         table->setSelectionMode(QAbstractItemView::SingleSelection);
         table->setMinimumHeight(130);

@@ -290,8 +290,12 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     connect(&preferences, &Preferences::changed, this, &Workspace::showPreferences);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     auto* hints = qApp->styleHints()->accessibility();
+    nativeContrast = hints->contrastPreference() == Qt::ContrastPreference::HighContrast;
     connect(hints, &QAccessibilityHints::contrastPreferenceChanged, this,
-            &Workspace::updateAppearance);
+            [this](Qt::ContrastPreference preference) {
+                nativeContrast = preference == Qt::ContrastPreference::HighContrast;
+                updateAppearance();
+            });
 #if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
     connect(hints, &QAccessibilityHints::motionPreferenceChanged, this,
             &Workspace::updateAppearance);
