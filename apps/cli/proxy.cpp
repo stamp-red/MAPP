@@ -525,7 +525,13 @@ std::optional<proxy::UpstreamCredential> read_upstream_credential_source(const f
     if (line_end != std::string::npos) {
         auto user = source->substr(0, line_end);
         auto password = source->substr(line_end + 1);
+        // Text editors on Windows commonly write CRLF. Strip only the line
+        // terminator; embedded control bytes still fail printable validation.
+        if (user.ends_with('\r'))
+            user.pop_back();
         if (password.ends_with('\n'))
+            password.pop_back();
+        if (password.ends_with('\r'))
             password.pop_back();
         const auto printable = [](const std::string& value) {
             return !value.empty() && value.size() <= 255 &&

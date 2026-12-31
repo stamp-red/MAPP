@@ -350,7 +350,7 @@ def credential_command(project: Path, action: str, reference: str,
 def stored_upstream_credential(root: Path, project: Path, reference: str,
                                username: str, password: str):
     source = root / f"{reference}-source.txt"
-    source.write_text(username + "\n" + password + "\n", encoding="ascii")
+    source.write_bytes((username + "\r\n" + password + "\r\n").encode("ascii"))
     secure_token_file(source)
     try:
         credential_command(project, "put-upstream", reference,
@@ -1902,8 +1902,8 @@ class ProductInterceptionTests(unittest.TestCase):
                     self.assertEqual(queued["queue_limit"], 2)
                     with raw_authorized_http_request(origin, product.port, "/cookie") as overflow:
                         # The third send returns before the worker accepts and
-                        # durably records the saturated-queue decision. Fence
-                        # on that observable outcome before testing the close.
+                        # finishes the saturated-queue decision. History may
+                        # expose its initial in_flight row first.
                         deadline = time.monotonic() + fixture.SOCKET_TIMEOUT * 2
                         while time.monotonic() < deadline:
                             live = product.command("HISTORY", "history")
@@ -1912,11 +1912,20 @@ class ProductInterceptionTests(unittest.TestCase):
                                              == "/cookie"]
                             if overflow_rows:
                                 self.assertEqual(len(overflow_rows), 1)
-                                self.assertEqual(overflow_rows[0]["outcome"], "dropped")
-                                break
+                                outcome = overflow_rows[0]["outcome"]
+                                if outcome == "dropped":
+                                    break
+                                self.assertEqual(outcome, "in_flight")
                             time.sleep(0.02)
                         else:
                             self.fail("queue overflow did not record a dropped request")
+                        # This worker-serialized read follows the terminal
+                        # history row and fences the client close operation.
+                        remaining = product.command("INTERCEPT LIST", "intercept")
+                        self.assertTrue(remaining["available"])
+                        self.assertEqual(len(remaining["queued"]), 2)
+                        self.assertEqual({item["id"] for item in remaining["queued"]},
+                                         {item["id"] for item in queued["queued"]})
                         overflow.settimeout(fixture.SOCKET_TIMEOUT)
                         try:
                             failed_closed = overflow.recv(1)
@@ -1925,9 +1934,6 @@ class ProductInterceptionTests(unittest.TestCase):
                         except OSError:
                             failed_closed = b""
                         self.assertEqual(failed_closed, b"")
-                    remaining = wait_for_intercepts(product, 2)["queued"]
-                    self.assertEqual({item["id"] for item in remaining},
-                                     {item["id"] for item in queued["queued"]})
                     self.assertEqual(product.command("STATUS", "status")["active"], 2)
                     self.assertEqual(origin.accepted_connections("http"), 0)
                     off = product.command("INTERCEPT OFF", "intercept-action")
