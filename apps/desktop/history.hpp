@@ -1,4 +1,5 @@
 #pragma once
+#include "mapp/history_layout.hpp"
 #include "mapp/saved_view.hpp"
 #include <QAbstractTableModel>
 #include <stop_token>
@@ -27,6 +28,10 @@ class Rows final : public QAbstractTableModel {
     bool canFetchMore(const QModelIndex& parent = {}) const override;
     void reset(Snapshot snapshot, mapp::Revision revision);
     void arrange(const Order&);
+    bool setSort(std::vector<mapp::HistorySort> keys);
+    const std::vector<mapp::HistorySort>& sort() const {
+        return sortKeys;
+    }
     std::optional<Identity> at(int row) const;
     const Record* lookup(const Identity&) const;
     int position(const Identity&) const;
@@ -45,8 +50,12 @@ class Rows final : public QAbstractTableModel {
     mapp::SavedRows selection{};
     int visible = 0;
     bool inserting = false;
+    std::vector<mapp::HistorySort> sortKeys;
+    void sortRows(mapp::SavedRows&) const;
 };
 Snapshot texts(const std::optional<std::string>& a, const std::optional<std::string>& b);
 std::optional<Snapshot> loadLarge(const QString& filename, std::stop_token stop = {});
 QString availability(const Record&);
+QString historyColumnName(mapp::HistoryColumn);
+QString historySortDescription(const std::vector<mapp::HistorySort>&, bool reverse);
 } // namespace desktop

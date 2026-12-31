@@ -1,4 +1,5 @@
 #include "workspace.hpp"
+#include "history_table.hpp"
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
@@ -42,34 +43,6 @@ QLabel* label(QString text, QString id) {
     l->setWordWrap(true);
     return l;
 }
-// Fit the requested number of rows when the viewport permits. Keep smaller
-// windows readable and leave all model rows reachable by scrolling.
-class HistoryTable final : public QTableView {
-  public:
-    void target(int count) {
-        rows = count;
-        setMaximumHeight(rows * qMax(36, fontMetrics().height() + 6) +
-                         horizontalHeader()->height() + 2 * frameWidth());
-        fit();
-    }
-
-  protected:
-    void resizeEvent(QResizeEvent* event) override {
-        QTableView::resizeEvent(event);
-        fit();
-    }
-
-  private:
-    int rows = 50;
-    void fit() {
-        auto* header = verticalHeader();
-        int height = qMax(fontMetrics().height() + 6, viewport()->height() / rows);
-        height = qMax(header->minimumSectionSize(), height);
-        if (header->defaultSectionSize() != height)
-            header->setDefaultSectionSize(height);
-    }
-};
-
 mapp::Revision session() {
     return {QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString(), 1};
 }
@@ -143,19 +116,9 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     header->addWidget(filter);
     visible = label("", "visibleRows");
     header->addWidget(visible);
-    history = new HistoryTable;
-    history->setObjectName("history");
-    history->setAccessibleName("History");
-    history->setModel(&rows);
-    history->setSelectionBehavior(QAbstractItemView::SelectRows);
-    history->setSelectionMode(QAbstractItemView::SingleSelection);
-    history->setMinimumHeight(130);
-    history->setShowGrid(false);
-    history->verticalHeader()->hide();
-    history->verticalHeader()->setDefaultSectionSize(36);
-    history->setColumnWidth(0, 74);
-    history->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    side->addWidget(history, 2);
+    historyPane = new HistoryPane(rows);
+    history = historyPane->mainView();
+    side->addWidget(historyPane, 2);
     details = label("No occurrence selected", "details");
     side->addWidget(details);
     preview = new QPlainTextEdit;
@@ -224,6 +187,13 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     add(projects, "Recover last commit", "Ctrl+Shift+R", [this] { recoverProject(); });
     add(projects, "Close project", "Ctrl+W", [this] { closeProject(); });
     add(view, "Preferences", "Ctrl+,", [this] { settingsDialog(); });
+    auto* layoutAction = add(view, "Customize history table", "", [this] {
+        const auto id = projectId();
+        customizeHistory(this, preferences, id, [this, id] { return projectId() == id; });
+        activateWindow();
+        history->setFocus();
+    });
+    layoutAction->setObjectName("historyLayoutAction");
     add(view, "Focus history", "Ctrl+H", [this] { history->setFocus(); });
     add(view, "Filter history", "Ctrl+F", [this] {
         filter->setFocus();
@@ -377,7 +347,7 @@ void Workspace::showSource(Snapshot data, mapp::Revision revision, QString name)
                        : "MAPP   /   " + name);
     rows.reset(std::move(data), std::move(revision));
     showPreferences();
-    history->setCurrentIndex(rows.index(0, 0));
+    history->setCurrentIndex(historyPane->indexForRow(0));
     history->setFocus();
     refresh();
 }
@@ -402,7 +372,7 @@ void Workspace::refresh() {
     statusBar()->showMessage(QString("%1 of %2 rows   /   %3   /   %4")
                                  .arg(rows.rowCount())
                                  .arg(rows.total())
-                                 .arg(reverse->isChecked() ? "Reverse order" : "Source order")
+                                 .arg(historySortDescription(rows.sort(), reverse->isChecked()))
                                  .arg(context()));
 }
 void Workspace::reorder() {
@@ -412,9 +382,10 @@ void Workspace::reorder() {
         int pos = rows.position(*previous);
         while (pos >= rows.rowCount() && rows.canFetchMore())
             rows.fetchMore();
-        history->setCurrentIndex(rows.index(pos, 0));
+        history->setCurrentIndex(historyPane->indexForRow(pos));
         chosen = previous;
     }
+    historyPane->showSort(rows.sort(), reverse->isChecked());
     refresh();
 }
 void Workspace::assign(bool a) {
@@ -517,7 +488,13 @@ void Workspace::showPreferences() {
     visible->setToolTip(preferences.warning().isEmpty()
                             ? "Target rows in History, space permitting. See History → Preferences."
                             : preferences.warning());
-    static_cast<HistoryTable*>(history)->target(count);
+    const auto layoutValue = preferences.resolve(historyLayout, projectId());
+    auto layout = mapp::parse_history_layout(std::get<std::string>(layoutValue.value)).value();
+    historyPane->applyLayout(layout);
+    if (rows.setSort(layout.sort))
+        reorder();
+    historyPane->showSort(rows.sort(), reverse->isChecked());
+    historyPane->target(count);
 }
 
 void Workspace::settingsDialog() {
@@ -593,6 +570,8 @@ void Workspace::settingsDialog() {
     auto settingName = [](const mapp::SettingDefinition& def) -> QString {
         if (def.key == visibleRows)
             return "Visible rows";
+        if (def.key == historyLayout)
+            return "History column layout";
         if (def.key == "appearance.theme")
             return "Theme";
         if (def.key == "appearance.high_contrast")
@@ -646,6 +625,7 @@ void Workspace::settingsDialog() {
         auto* def = registry.find(key());
         bool editable = preferences.warning().isEmpty() && def;
         value->setEnabled(editable);
+        value->setReadOnly(def && def->key == historyLayout);
         apply->setEnabled(preferences.warning().isEmpty());
         reset->setEnabled(editable &&
                           (invalid || preferences.stored(draft, def->key, selected()).has_value()));
@@ -677,13 +657,15 @@ void Workspace::settingsDialog() {
             for (const auto& name : choices->allowed)
                 names.append(QString::fromStdString(name));
             hint = "Choose: " + names.join(", ") + ".";
-        } else
+        } else if (std::holds_alternative<mapp::HistoryLayoutRule>(def->rule))
+            hint = "Use History → Customize history table to edit the layout.";
+        else
             hint = "Enter true or false.";
         value->setPlaceholderText(hint);
         if (def->key == visibleRows)
             hint += " Target rows in History when space permits. Smaller windows scroll. All rows "
                     "stay available.";
-        else
+        else if (def->key != historyLayout)
             hint += " Stored preference; its runtime behavior is not implemented here.";
         help->setText(hint);
         category->setText("Reset " + categoryName(def->category) + " (preview)");

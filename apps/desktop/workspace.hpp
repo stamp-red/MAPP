@@ -11,6 +11,7 @@ class QLineEdit;
 class QSplitter;
 class QPlainTextEdit;
 namespace desktop {
+class HistoryPane;
 using LargeLoader = std::function<std::optional<Snapshot>(const QString&, std::stop_token)>;
 class Workspace final : public QMainWindow {
   public:
@@ -53,6 +54,7 @@ class Workspace final : public QMainWindow {
     quint64 generation = 0;
     void cancelLarge();
     QTableView* history;
+    HistoryPane* historyPane;
     QSplitter* split;
     QLabel *title, *slotInfo, *details;
     QPlainTextEdit* preview;
