@@ -10,10 +10,12 @@ class QTableView;
 class QComboBox;
 class QTabBar;
 class QPlainTextEdit;
+class QPushButton;
 namespace desktop {
 void trackAccessibleRows(QTableView* table);
 class Evidence;
 class Comparison final : public QWidget {
+    Q_OBJECT
   public:
     using Matcher = std::function<mapp::AlignmentResult(const mapp::Source&, const mapp::Source&)>;
     explicit Comparison(QWidget* parent = nullptr, Matcher matcher = {});
@@ -27,6 +29,9 @@ class Comparison final : public QWidget {
     std::optional<mapp::ResultSelection> selection() const;
     bool preview(const Record& a, const Record& b, const mapp::ResultSelection& saved);
     QTableView* table;
+
+  signals:
+    void reviewTextRequested();
 
   private:
     void updateLinePanes();
@@ -48,6 +53,8 @@ class Comparison final : public QWidget {
     mapp::Tie preferred = mapp::Tie::first;
     QLabel *summary, *certainty, *linksLabel;
     QComboBox* pairing;
+    QPushButton* recover;
+    void offerProfileChange();
     Evidence* evidence;
 };
 } // namespace desktop

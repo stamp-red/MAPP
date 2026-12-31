@@ -37,6 +37,9 @@ class Rows final : public QAbstractTableModel {
     const Record* lookup(const Identity&) const;
     int position(const Identity&) const;
     std::vector<size_t> timeline() const;
+    bool hasSource() const {
+        return bool(source);
+    }
     const Snapshot& snapshot() const {
         return *source;
     }

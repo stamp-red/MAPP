@@ -642,7 +642,7 @@ Previous change    Next change    Show another alignment    Rules
 - [x] [MAP-047] Include a text label and shape for each state. Never require red/green discrimination or hovering to understand a change. [Match labels](docs/desktop.md#match-labels)
 - [x] [MAP-048] Let users pin A and B, swap sides, jump to a source occurrence and return to the same difference. [Follow a line](docs/desktop.md#follow-a-line-to-its-source)
 - [x] [MAP-043] Preserve alternate alignments when saving a note. Mark the note as referring to an older result if the profile changes. [Reopen a saved result](docs/desktop.md#project-notebook)
-- [ ] [MAP-049] Explain empty views with specific recovery actions such as clearing a filter, selecting a different profile or reviewing import exclusions.
+- [x] [MAP-049] Explain empty views with specific recovery actions such as clearing a filter, selecting a different profile or reviewing import exclusions. [Empty views](docs/desktop.md#empty-views)
 
 Use [WCAG 2.2](https://www.w3.org/TR/WCAG22/) Level AA as a design target for HTML exports. Check the native controls with keyboard navigation and screen readers in the shipped desktop packages. Keep the eclipse and moth artwork for onboarding and empty states, with the existing still image for reduced motion.
 
