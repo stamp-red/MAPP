@@ -39,3 +39,31 @@ This is a target count in the History viewport. Rows fit the available height do
 The desktop stores only explicit values in a versioned, clear-text `preferences.json` in the application's local Qt configuration directory. Project overrides follow the ID across renames and copies on that installation. They stay local when a project file moves to another computer. A lock and atomic file replacement protect edits. Restart if another process changed the file. Malformed entries are ignored with a warning and edits are disabled until the file is repaired. Unsupported versions use built-ins and remain untouched.
 
 Use an isolated XDG_CONFIG_HOME for Linux tests. The `desktop_preferences` case exercises two open orders, a renamed file, rejected edits, failed writes and restarts. It sizes the History tables directly to check both compact and tall layouts on the same display. To capture the two History regions, set MAPP_SHOTS to an existing temporary directory and run `build/ui/apps/desktop/test_preferences matrix`.
+
+## Project lifetime and background imports (MAP-036)
+
+History rows, the route index, selections and named views belong to one
+Workspace and its current source revision. Project overrides in local
+preferences are keyed by the stable project ID. Project creation uses a
+temporary file in the selected folder and removes it if creation fails. The
+desktop currently has no persistent recent-search list, shared search index
+or general job queue to transfer between projects.
+
+The Large v1 import worker carries a stop token from its Workspace. Replacing
+the source, starting a project change, recovering or closing a project, and
+closing or destroying the window request cancellation. The file reader checks
+the token between bounded 64 KiB blocks; the archive parser checks while it
+reads. A canceled import returns no snapshot or saved revision. The worker
+passes an immutable result to the UI thread. Before showing it, the Workspace
+requires the same project ID, source revision and generation that launched the
+job. A late result from project A therefore cannot change project B's history,
+preview, status or settings.
+
+The `desktop_projects` acceptance test holds a project A worker just before
+returning, opens project B, releases A and checks cancellation plus B's rows,
+revision, preview, title, status, project preference and files. The core HAR
+test also cancels before reading and during a multi-entry import and requires
+`archive.cancelled` with no published snapshot. Run the Qt desktop tests with
+`xvfb-run -a ctest --test-dir build/ui -L desktop --output-on-failure` after a
+desktop build. Platform results are recorded separately in the PR; the
+required core CI jobs do not run Qt desktop tests.

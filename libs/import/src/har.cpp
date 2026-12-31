@@ -307,8 +307,8 @@ bool may_save_field_value(std::string_view name) {
 }
 
 Result import_archive(std::istream& source, const Review& review, Limits limits,
-                      const DetailReview& details) {
-    Json reader(source, limits.archive_bytes);
+                      const DetailReview& details, std::stop_token stop) {
+    Json reader(source, limits.archive_bytes, stop);
     Snapshot snapshot;
     if (!details.empty())
         snapshot.policy = "review-details-v1";
@@ -333,14 +333,19 @@ Result import_archive(std::istream& source, const Review& review, Limits limits,
                 }
             });
         });
+        if (stop.stop_requested()) {
+            return ArchiveError::cancelled;
+        }
         if (!found || !version || reader.next() != std::char_traits<char>::eof()) {
             return ArchiveError::malformed;
         }
     } catch (ArchiveError error) {
-        return error;
+        return stop.stop_requested() ? ArchiveError::cancelled : error;
     } catch (const std::ios_base::failure&) {
-        return ArchiveError::read_failure;
+        return stop.stop_requested() ? ArchiveError::cancelled : ArchiveError::read_failure;
     }
+    if (stop.stop_requested())
+        return ArchiveError::cancelled;
     return snapshot;
 }
 } // namespace mapp::har

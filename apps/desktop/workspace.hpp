@@ -3,14 +3,19 @@
 #include "preferences.hpp"
 #include <QMainWindow>
 #include <QMap>
+#include <functional>
+#include <optional>
+#include <stop_token>
 
 class QLineEdit;
 class QSplitter;
 class QPlainTextEdit;
 namespace desktop {
+using LargeLoader = std::function<std::optional<Snapshot>(const QString&, std::stop_token)>;
 class Workspace final : public QMainWindow {
   public:
-    explicit Workspace(Preferences& preferences = Preferences::local());
+    explicit Workspace(Preferences& preferences = Preferences::local(), LargeLoader loader = {});
+    ~Workspace() override;
     void showSource(Snapshot data, mapp::Revision revision, QString name);
     void openPair(const QString& a, const QString& b);
     void openLarge(QString path);
@@ -31,6 +36,9 @@ class Workspace final : public QMainWindow {
     QMap<QString, Bookmark> views;
     Rows rows;
     Preferences& preferences;
+    LargeLoader largeLoader;
+    std::stop_source largeStop;
+    bool largeInFlight = false;
     QLabel* visible;
     void settingsDialog();
     void showPreferences();
@@ -43,6 +51,7 @@ class Workspace final : public QMainWindow {
     void restore(Snapshot snapshot, const mapp::Revision& revision);
     QString context() const;
     quint64 generation = 0;
+    void cancelLarge();
     QTableView* history;
     QSplitter* split;
     QLabel *title, *slotInfo, *details;

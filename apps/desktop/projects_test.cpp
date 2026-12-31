@@ -1,6 +1,13 @@
 #include "mapp/project.hpp"
 #include "privacy-markers.hpp"
 #include "workspace.hpp"
+#include <atomic>
+#include <latch>
+#include <mutex>
+#include <stop_token>
+#include <QDir>
+#include <QFile>
+#include <QFutureWatcher>
 #include <QInputDialog>
 #include <QLabel>
 #include <QMessageBox>
@@ -8,6 +15,7 @@
 #include <QPushButton>
 #include <QStatusBar>
 #include <QTableView>
+#include <QThreadPool>
 #include <QtTest>
 #ifdef _MSC_VER
 #include <winsqlite/winsqlite3.h>
@@ -111,7 +119,78 @@ class ProjectTest : public QObject {
     void recovery();
     void errors();
     void migration();
+    void staleLargeImportDoesNotCrossProjects();
 };
+
+void ProjectTest::staleLargeImportDoesNotCrossProjects() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto pathA = dir.filePath("a"), pathB = dir.filePath("b");
+    std::string idA, idB;
+    {
+        mapp::Project a(QFile(pathA).filesystemFileName());
+        mapp::Project b(QFile(pathB).filesystemFileName());
+        idA = a.id();
+        idB = b.id();
+        QVERIFY(a.save(texts("a-before", "a-after")));
+        QVERIFY(b.save(texts("ice", "snow")));
+    }
+    Preferences preferences(dir.filePath("preferences.json"));
+    QVERIFY(preferences.edit(visibleRows, Scope::project, idA, std::int64_t{60}).isEmpty());
+    QVERIFY(preferences.edit(visibleRows, Scope::project, idB, std::int64_t{80}).isEmpty());
+
+    struct WorkerGate {
+        std::latch waiting{1};
+        std::once_flag released;
+        void release() { std::call_once(released, [this] { waiting.count_down(); }); }
+    } gate;
+    std::latch entered{1};
+    std::atomic<bool> observedStop{false};
+    LargeLoader loader = [&](const QString&, std::stop_token token)
+        -> std::optional<Snapshot> {
+        entered.count_down();
+        gate.waiting.wait();
+        observedStop.store(token.stop_requested(), std::memory_order_release);
+        return texts("stale-a", "stale-b");
+    };
+    Workspace workspace(preferences, std::move(loader));
+    // A failed assertion must release the worker before Workspace is destroyed.
+    struct ReleaseOnExit {
+        WorkerGate& gate;
+        ~ReleaseOnExit() {
+            gate.release();
+            QThreadPool::globalInstance()->waitForDone();
+        }
+    } releaseOnExit{gate};
+    QVERIFY(workspace.openProject(pathA));
+    QCOMPARE(model(workspace).revision().project, idA);
+    workspace.openLarge("held-large-import");
+    QTRY_VERIFY_WITH_TIMEOUT(entered.try_wait(), 5000);
+    auto* watcher = workspace.findChild<QFutureWatcherBase*>();
+    QVERIFY(watcher);
+    QSignalSpy finished(watcher, &QFutureWatcherBase::finished);
+
+    QVERIFY(workspace.openProject(pathB));
+    QCOMPARE(model(workspace).revision().project, idB);
+    QCOMPARE(previewId(workspace), "ice");
+    const auto expectedState = state(workspace);
+    const auto expectedTitle = workspace.windowTitle();
+    const auto expectedStatus = workspace.statusBar()->currentMessage();
+    const auto expectedVisible = workspace.findChild<QLabel*>("visibleRows")->text();
+    const auto expectedFiles = QDir(dir.path()).entryList(QDir::Files | QDir::Hidden);
+
+    gate.release();
+    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 2000);
+    QVERIFY(observedStop.load(std::memory_order_acquire));
+    QCOMPARE(state(workspace), expectedState);
+    QCOMPARE(workspace.windowTitle(), expectedTitle);
+    QCOMPARE(workspace.statusBar()->currentMessage(), expectedStatus);
+    QCOMPARE(workspace.findChild<QLabel*>("visibleRows")->text(), expectedVisible);
+    QCOMPARE(QDir(dir.path()).entryList(QDir::Files | QDir::Hidden), expectedFiles);
+    QCOMPARE(std::get<std::int64_t>(preferences.resolve(visibleRows, idB).value), 80);
+    QVERIFY(!expectedState.contains("stale"));
+}
 
 void ProjectTest::recovery() {
     Workspace a, b;

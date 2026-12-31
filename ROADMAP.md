@@ -532,7 +532,7 @@ Define the observer and what they are permitted to see. Hold project A, shared s
 
 **ISO-02** · Verify the test harness itself with two synthetic distributions. One emits 00 or 11 equally often. The other emits 01 or 10 equally often. Individual positions have identical frequencies. Complete pairs distinguish them every time. A harness checking columns independently must fail this control.
 
-- [ ] [MAP-036] Partition caches, indexes, job queues, local settings, temporary files and recent searches by project.
+- [x] [MAP-036] Partition caches, indexes, job queues, local settings, temporary files and recent searches by project. [Project lifetime contract](docs/desktop.md#project-lifetime-and-background-imports-map-036)
 - [ ] [MAP-019] Close a project while work is pending and verify that no result appears in the next project.
 - [ ] [MAP-019] Publish tested observers, sequences, horizons and known omissions. Mark missing cases untested.
 - [ ] [MAP-019] Treat passing finite checks as evidence for those checks. Any broader isolation claim needs a separate model and review.
@@ -681,7 +681,7 @@ Use ordinary value types for results, RAII for owned resources and read-only vie
 
 - [x] [MAP-009] Make input size, token count and comparison work explicit budgets. Check products and sums before allocating dynamic-programming tables.
 - [x] [MAP-005] Define source locations in bytes and token ordinals. Translate to display coordinates in the client and test non-ASCII text, combining marks and mixed line endings.
-- [ ] [MAP-036] Use cancellable workers with `std::jthread` and `std::stop_token` where suitable. Return immutable result objects to the UI thread and discard work for closed project revisions.
+- [x] [MAP-036] Use cancellable workers with `std::jthread` and `std::stop_token` where suitable. Return immutable result objects to the UI thread and discard work for closed project revisions.
 - [x] [MAP-027] Use typed results for missing data, unsupported profiles, cancellation and limit errors. Map them to CLI exit codes and desktop explanations in one place. [Outcome rules](docs/lines-v1.md#outcomes)
 - [x] [MAP-028] Add a debug CI configuration with AddressSanitizer and UndefinedBehaviorSanitizer on a supported Clang toolchain. Check parsing, cancellation, project close and migration tests. [Sanitizer preset and current coverage](docs/toolchain.md#linux-clang-sanitizers)
 - [ ] [MAP-038] Pin dependencies, inventory each license and review [Qt distribution options](https://doc.qt.io/qt-6/licensing.html) for the selected modules before shipping binaries.
