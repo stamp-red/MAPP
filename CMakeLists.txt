@@ -76,20 +76,25 @@ if(MSVC)
     target_link_libraries(mapp PRIVATE Advapi32)
 endif()
 
-# MAP-205 packages a separate headless process. Its installed service starts
-# without a data listener; authenticated administration and remote ingress are
-# later S1 tasks. The candidate variant is for an isolated upgrade rehearsal.
+# MAP-205 packages the headless process. MAP-206 adds local administration but
+# still starts without a data listener; remote ingress is a later S1 task.
+# The candidate variant preserves the isolated MAP-205 upgrade rehearsal.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Threads REQUIRED)
     option(MAPP_SERVICE_TEST_CANDIDATE "Build the prior installable S1 test candidate" OFF)
     if(MAPP_SERVICE_TEST_CANDIDATE)
         set(_mapp_service_version "0.1.0~candidate1")
         set(_mapp_service_schema 1)
     else()
-        set(_mapp_service_version "0.1.0")
+        set(_mapp_service_version "0.2.0")
         set(_mapp_service_schema 2)
     endif()
+    add_library(mapp_service_admin STATIC apps/service/admin.cpp)
+    target_include_directories(mapp_service_admin PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/apps/service")
+    target_link_libraries(mapp_service_admin PRIVATE Threads::Threads)
     add_executable(mapp_proxyd apps/service/main.cpp)
-    target_link_libraries(mapp_proxyd PRIVATE mapp_proxy)
+    target_link_libraries(mapp_proxyd PRIVATE mapp_proxy mapp_service_admin Threads::Threads)
     target_compile_definitions(mapp_proxyd PRIVATE
         MAPP_SERVICE_VERSION=\"${_mapp_service_version}\"
         MAPP_SERVICE_WRITE_SCHEMA=${_mapp_service_schema})
@@ -104,7 +109,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(CPACK_GENERATOR "DEB")
     set(CPACK_PACKAGE_NAME "mapp-proxy-service")
     set(CPACK_PACKAGE_VENDOR "MAPP")
-    set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Stopped-by-default MAPP Linux proxy service host")
+    set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "MAPP Linux proxy service host with local administration")
     set(CPACK_PACKAGE_VERSION "${_mapp_service_version}")
     set(CPACK_DEBIAN_PACKAGE_NAME "mapp-proxy-service")
     set(CPACK_DEBIAN_PACKAGE_MAINTAINER "MAPP maintainers")
@@ -182,6 +187,10 @@ if(BUILD_TESTING)
     if(TARGET mapp_proxyd)
         add_test(NAME service_lifecycle COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/service-lifecycle.py" $<TARGET_FILE:mapp_proxyd>)
+        add_executable(service_admin_host tests/service-admin-host.cpp)
+        target_link_libraries(service_admin_host PRIVATE mapp_service_admin Threads::Threads)
+        add_test(NAME service_admin COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/service-admin.py" $<TARGET_FILE:service_admin_host>)
     endif()
 
     add_executable(test_import_revision tests/import-revision.cpp)
