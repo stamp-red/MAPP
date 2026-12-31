@@ -16,7 +16,29 @@ inline constexpr auto visibleRows = "tables.visible_rows";
 
 class Preferences final : public QObject {
     Q_OBJECT
+    using Values = std::map<std::string, Value>;
+    using Store = std::map<std::string, Values>;
+
   public:
+    // A draft is local to its originating Preferences instance and project. It
+    // holds only preference data, never changes the live stores or emits signals.
+    class Draft {
+        friend class Preferences;
+        const Preferences* owner = nullptr;
+        std::string project;
+        std::uint64_t revision = 0;
+        Store before, next;
+    };
+
+    Draft begin(const std::string& project) const;
+    std::optional<Value> stored(const Draft& draft, const std::string& key, Scope scope,
+                                bool before = false) const;
+    Effective resolve(const Draft& draft, const std::string& key, Scope scope,
+                      bool before = false) const;
+    QString stage(Draft& draft, const std::string& key, Scope scope,
+                  std::optional<Value> value) const;
+    QString resetCategory(Draft& draft, mapp::SettingCategory category, Scope scope) const;
+    QString apply(Draft draft);
     explicit Preferences(QString filename);
     static Preferences& local();
     const mapp::SettingsRegistry registry = mapp::SettingsRegistry::builtins();
@@ -33,9 +55,12 @@ class Preferences final : public QObject {
     void changed();
 
   private:
-    using Values = std::map<std::string, Value>;
-    using Store = std::map<std::string, Values>;
     Store values;
+    std::uint64_t revision = 0;
+    static std::optional<Value> storedIn(const Store& store, const std::string& key,
+                                         Scope scope, const std::string& project);
+    Effective resolveIn(const Store& store, const std::string& key,
+                        const std::string& project) const;
     QString path, problem;
     QByteArray original;
     QString save(const Store& next);

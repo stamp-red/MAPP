@@ -18,6 +18,9 @@
 #include <QPointer>
 #include <QPromise>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QSignalBlocker>
+#include <QStringList>
 #include <QSplitter>
 #include <QStatusBar>
 #include <QStyleHints>
@@ -519,65 +522,262 @@ void Workspace::showPreferences() {
 
 void Workspace::settingsDialog() {
     const auto id = projectId();
+    auto draft = preferences.begin(id);
     QDialog dialog(this);
     dialog.setWindowTitle("Preferences");
     auto* form = new QFormLayout(&dialog);
     auto* source = label(visible->text(), "effective");
     form->addRow(source);
     auto* scope = new QComboBox;
+    scope->setObjectName("settingsScope");
     scope->addItem("User");
-    if (project)
+    if (!id.empty())
         scope->addItem("Project");
     form->addRow("&Scope", scope);
-    auto* count = new QLineEdit;
-    const auto bounds = std::get<mapp::IntegerRange>(preferences.registry.find(visibleRows)->rule);
-    auto hint =
-        QString("Enter a whole number from %1 to %2.").arg(bounds.minimum).arg(bounds.maximum);
-    count->setPlaceholderText(hint);
-    form->addRow("&Visible rows", count);
-    form->addRow(label("Target rows in History when space permits. Smaller windows scroll. All "
-                       "rows stay available.",
-                       "help"));
+    auto* keys = new QComboBox;
+    keys->setObjectName("settingsKey");
+    form->addRow("Se&tting", keys);
+    auto* value = new QLineEdit;
+    value->setObjectName("settingsValue");
+    form->addRow("&Value", value);
+    auto* help = label({}, "help");
+    form->addRow(help);
+    auto* preview = label("No pending changes.", "settingsPreview");
+    preview->setAccessibleName("Pending preference changes");
+    preview->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    preview->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    auto* previewArea = new QScrollArea;
+    previewArea->setAccessibleName("Pending preference changes");
+    previewArea->setWidgetResizable(true);
+    previewArea->setWidget(preview);
+    previewArea->setMinimumHeight(120);
+    previewArea->setMaximumHeight(180);
+    form->addRow(previewArea);
     auto* message = label(preferences.warning(), "warning");
     form->addRow(message);
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
-    auto* clear = buttons->addButton("Use inherited value", QDialogButtonBox::ActionRole);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Apply | QDialogButtonBox::Cancel);
+    auto* apply = buttons->button(QDialogButtonBox::Apply);
+    apply->setObjectName("settingsApply");
+    auto* reset = buttons->addButton("Reset setting (preview)", QDialogButtonBox::ActionRole);
+    reset->setObjectName("settingsReset");
+    auto* category = buttons->addButton("Reset category (preview)", QDialogButtonBox::ActionRole);
+    category->setObjectName("settingsResetCategory");
     form->addRow(buttons);
-    auto selected = [&] { return scope->currentIndex() == 0 ? Scope::user : Scope::project; };
-    auto update = [&] {
-        auto own = preferences.stored(visibleRows, selected(), id);
-        auto inherited = preferences.resolve(visibleRows, selected() == Scope::user ? "" : id);
-        count->setText(QString::number(std::get<std::int64_t>(own.value_or(inherited.value))));
-        clear->setEnabled(own.has_value());
+
+    auto displayValue = [](const Value& v) -> QString {
+        if (auto b = std::get_if<bool>(&v))
+            return *b ? "true" : "false";
+        if (auto n = std::get_if<std::int64_t>(&v))
+            return QString::number(*n);
+        return QString::fromStdString(std::get<std::string>(v));
     };
-    auto apply = [&](bool inherit) {
+    auto displayStored = [&](const std::optional<Value>& v) -> QString {
+        return v ? displayValue(*v) : QString("Inherited");
+    };
+    auto displayEffective = [&](const Effective& v) -> QString {
+        return displayValue(v.value) + " (" + sourceName(v.source) + ")";
+    };
+    auto categoryName = [](mapp::SettingCategory c) -> QString {
+        switch (c) {
+        case mapp::SettingCategory::appearance:
+            return "Appearance";
+        case mapp::SettingCategory::shortcuts:
+            return "Shortcuts";
+        case mapp::SettingCategory::tables:
+            return "Tables";
+        case mapp::SettingCategory::project_defaults:
+            return "Project defaults";
+        }
+        return {};
+    };
+    auto settingName = [](const mapp::SettingDefinition& def) -> QString {
+        if (def.key == visibleRows)
+            return "Visible rows";
+        if (def.key == "appearance.theme")
+            return "Theme";
+        if (def.key == "appearance.high_contrast")
+            return "High contrast";
+        if (def.key == "shortcuts.keymap")
+            return "Keymap";
+        if (def.key == "project.default_history_rows")
+            return "Default history rows";
+        return QString::fromStdString(def.key);
+    };
+
+    int currentScope = 0;
+    int currentKey = 0;
+    bool invalid = false;
+    auto selected = [&] { return currentScope == 0 ? Scope::user : Scope::project; };
+    auto key = [&] { return keys->itemData(currentKey).toString().toStdString(); };
+    auto& registry = preferences.registry;
+    auto permitted = [&](const mapp::SettingDefinition& def, Scope layer) {
+        return !registry.validate(def.key, layer, def.default_value);
+    };
+    auto refreshPreview = [&] {
+        QStringList changes;
+        for (const auto& def : registry.definitions()) {
+            auto beforeUser = preferences.stored(draft, def.key, Scope::user, true);
+            auto afterUser = preferences.stored(draft, def.key, Scope::user);
+            auto beforeProject = preferences.stored(draft, def.key, Scope::project, true);
+            auto afterProject = preferences.stored(draft, def.key, Scope::project);
+            if (beforeUser == afterUser && beforeProject == afterProject)
+                continue;
+            QStringList details;
+            if (beforeUser != afterUser) {
+                details.append("User stored: " + displayStored(beforeUser) + " → " +
+                               displayStored(afterUser));
+                details.append("User effective: " +
+                               displayEffective(preferences.resolve(draft, def.key, Scope::user, true)) +
+                               " → " +
+                               displayEffective(preferences.resolve(draft, def.key, Scope::user)));
+            }
+            if (beforeProject != afterProject)
+                details.append("Project stored: " + displayStored(beforeProject) + " → " +
+                               displayStored(afterProject));
+            if (!id.empty()) {
+                details.append("Open project effective: " +
+                               displayEffective(preferences.resolve(draft, def.key, Scope::project, true)) +
+                               " → " +
+                               displayEffective(preferences.resolve(draft, def.key, Scope::project)));
+            }
+            changes.append(settingName(def) + ": " + details.join("; "));
+        }
+        preview->setText(changes.isEmpty() ? "No pending changes." : changes.join("\n"));
+        auto* def = registry.find(key());
+        bool editable = preferences.warning().isEmpty() && def;
+        value->setEnabled(editable);
+        apply->setEnabled(preferences.warning().isEmpty());
+        reset->setEnabled(editable && (invalid || preferences.stored(draft, def->key, selected()).has_value()));
+        bool hasCategory = false;
+        if (editable) {
+            for (const auto& item : registry.definitions()) {
+                if (item.category == def->category && permitted(item, selected()) &&
+                    preferences.stored(draft, item.key, selected())) {
+                    hasCategory = true;
+                    break;
+                }
+            }
+        }
+        category->setEnabled(editable && (invalid || hasCategory));
+    };
+    auto loadValue = [&] {
+        auto* def = registry.find(key());
+        if (!def)
+            return;
+        QSignalBlocker block(value);
+        value->setText(displayValue(preferences.resolve(draft, def->key, selected()).value));
+        QString hint;
+        if (auto bounds = std::get_if<mapp::IntegerRange>(&def->rule))
+            hint = QString("Enter a whole number from %1 to %2.").arg(bounds->minimum).arg(bounds->maximum);
+        else if (auto choices = std::get_if<mapp::TextChoices>(&def->rule)) {
+            QStringList names;
+            for (const auto& name : choices->allowed)
+                names.append(QString::fromStdString(name));
+            hint = "Choose: " + names.join(", ") + ".";
+        } else
+            hint = "Enter true or false.";
+        value->setPlaceholderText(hint);
+        if (def->key == visibleRows)
+            hint += " Target rows in History when space permits. Smaller windows scroll. All rows stay available.";
+        else
+            hint += " Stored preference; its runtime behavior is not implemented here.";
+        help->setText(hint);
+        category->setText("Reset " + categoryName(def->category) + " (preview)");
+        invalid = false;
+        refreshPreview();
+    };
+    auto loadKeys = [&] (const std::string& preferred) {
+        QSignalBlocker block(keys);
+        keys->clear();
+        for (const auto& def : registry.definitions())
+            if (permitted(def, selected()))
+                keys->addItem(categoryName(def.category) + ": " + settingName(def),
+                              QString::fromStdString(def.key));
+        auto index = keys->findData(QString::fromStdString(preferred));
+        if (index < 0)
+            index = keys->findData(QString::fromLatin1(visibleRows));
+        currentKey = qMax(0, index);
+        keys->setCurrentIndex(currentKey);
+        loadValue();
+    };
+    auto stageValue = [&] {
+        auto* def = registry.find(key());
+        if (!def)
+            return;
+        const auto input = value->text();
+        std::optional<Value> proposal;
+        if (def->type == mapp::SettingType::integer) {
+            bool ok = false;
+            auto n = input.toLongLong(&ok);
+            if (ok)
+                proposal = std::int64_t{n};
+        } else if (def->type == mapp::SettingType::boolean) {
+            if (input == "true" || input == "false")
+                proposal = input == "true";
+        } else
+            proposal = input.toStdString();
+        if (!proposal || registry.validate(def->key, selected(), *proposal)) {
+            invalid = true;
+            message->setText(value->placeholderText());
+        } else {
+            auto error = preferences.stage(draft, def->key, selected(), proposal);
+            invalid = !error.isEmpty();
+            message->setText(error);
+        }
+        refreshPreview();
+    };
+    auto stageReset = [&](bool all) {
+        auto* def = registry.find(key());
+        if (!def)
+            return;
+        auto error = all ? preferences.resetCategory(draft, def->category, selected())
+                         : preferences.stage(draft, def->key, selected(), {});
+        message->setText(error);
+        if (error.isEmpty())
+            loadValue();
+    };
+    loadKeys(visibleRows);
+    connect(value, &QLineEdit::textChanged, &dialog, stageValue);
+    connect(scope, &QComboBox::currentIndexChanged, &dialog, [&](int index) {
+        if (invalid) {
+            QSignalBlocker block(scope);
+            scope->setCurrentIndex(currentScope);
+            value->setFocus();
+            return;
+        }
+        auto previousKey = key();
+        currentScope = index;
+        loadKeys(previousKey);
+    });
+    connect(keys, &QComboBox::currentIndexChanged, &dialog, [&](int index) {
+        if (invalid) {
+            QSignalBlocker block(keys);
+            keys->setCurrentIndex(currentKey);
+            value->setFocus();
+            return;
+        }
+        currentKey = index;
+        loadValue();
+    });
+    connect(reset, &QPushButton::clicked, &dialog, [&] { stageReset(false); });
+    connect(category, &QPushButton::clicked, &dialog, [&] { stageReset(true); });
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(apply, &QPushButton::clicked, &dialog, [&] {
         if (id != projectId()) {
             dialog.reject();
             return;
         }
-        std::optional<Value> proposal;
-        if (!inherit) {
-            bool ok;
-            auto parsed = count->text().toLongLong(&ok);
-            if (!ok || parsed < bounds.minimum || parsed > bounds.maximum) {
-                message->setText(hint);
-                count->setFocus();
-                count->selectAll();
-                return;
-            }
-            proposal = std::int64_t{parsed};
+        if (invalid) {
+            value->setFocus();
+            value->selectAll();
+            return;
         }
-        auto error = preferences.edit(visibleRows, selected(), id, proposal);
+        auto error = preferences.apply(draft);
         if (!error.isEmpty())
             message->setText(error);
         else
             dialog.accept();
-    };
-    update();
-    connect(scope, &QComboBox::currentIndexChanged, &dialog, update);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] { apply(false); });
-    connect(clear, &QPushButton::clicked, &dialog, [&] { apply(true); });
+    });
     dialog.exec();
     activateWindow();
 }
