@@ -380,7 +380,7 @@ Record the reference version, test data, platforms, expected result and observed
 - [x] [MAP-126] **M3** · Add cancellable literal search with explicit selection, snapshot and project scopes, case options, result counts and a visible incomplete state. [Search text](docs/desktop.md#search-text)
 - [x] [MAP-127] **M3** · Provide a keyboard-accessible filter builder with grouped all-or-any conditions, exclusions, inclusive ranges and explicit handling of unavailable values. [Build a history filter](docs/desktop.md#build-a-history-filter)
 - [x] [MAP-128] **M3** · Let users name, rename, duplicate and delete project searches while retaining their criteria, scope and snapshot selection independently of result rows. [Saved searches](docs/desktop.md#saved-searches)
-- [ ] [MAP-129] **M3** · Add keyboard navigation between hits, jump directly to an approved record or note, and support returning to the same search.
+- [x] [MAP-129] **M3** · Add keyboard navigation between hits, jump directly to an approved record or note, and support returning to the same search. [Navigate search results](docs/desktop.md#navigate-search-results)
 
 ### Workspace and review notes
 

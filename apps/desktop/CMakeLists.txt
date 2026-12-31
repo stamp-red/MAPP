@@ -3,7 +3,7 @@ add_library(desktop_ui STATIC workspace.cpp appearance.cpp reading_view.cpp pref
 target_sources(desktop_ui PRIVATE case_pairing.cpp)
 target_sources(desktop_ui PRIVATE commands.cpp)
 target_sources(desktop_ui PRIVATE history_filter.cpp)
-target_sources(desktop_ui PRIVATE text_search.cpp)
+target_sources(desktop_ui PRIVATE text_search.cpp search_results.cpp)
 target_sources(desktop_ui PRIVATE saved_search.cpp)
 target_sources(desktop_ui PRIVATE storage.cpp)
 set_target_properties(desktop_ui PROPERTIES AUTOMOC ON)

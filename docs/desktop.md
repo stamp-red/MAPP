@@ -34,6 +34,15 @@ The [approved text fields](project.md#project-text-index) are the same in all sc
 
 Run `build/ui/apps/desktop/test_projects textSearch` to verify all three scopes, case options, cancellation and project switching. Set `MAPP_SHOTS` to an existing temporary directory to capture `text-search.png` with synthetic results.
 
+### Navigate search results
+
+Select a row with the arrow keys and press Return. The read-only pane shows the approved field containing the match. The heading identifies the source, record or note and occurrence. History filters and paging stay in place, even when they hide the source.
+
+- F3 and Shift+F3 step forward and back through individual matches. They wrap across the displayed records. A note can match in several fields.
+- **Back to results** or Escape returns to the list. Return reopens the same occurrence. A second Escape closes the search.
+
+Run `build/ui/apps/desktop/test_projects searchNavigation sessionSearch` to check repeated text in a filtered row, a note on an earlier revision, session results and the return to a scrolled list. Set `MAPP_SHOTS` to an existing temporary directory to capture `search-navigation.png`.
+
 ## Saved searches
 
 Open a project, set the route or [build a History filter](#build-a-history-filter), then press Ctrl+Alt+F. Enter a phrase and choose a scope. Check **History filters (rows only)** to apply the displayed route and conditions to every searched snapshot. This skips notebook results. Leave it unchecked to search regardless of the visible History rows.
