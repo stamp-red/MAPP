@@ -129,6 +129,7 @@ class ProjectTest : public QObject {
     void notebook();
     void pinnedProfiles();
     void casePairing();
+    void historyFilter();
     void staleLargeImportDoesNotCrossProjects_data();
     void staleLargeImportDoesNotCrossProjects();
 };
@@ -491,6 +492,141 @@ void ProjectTest::pinnedProfiles() {
     QVERIFY(!result->isVisible());
     QVERIFY(!result->selection());
     book->close();
+}
+
+void ProjectTest::historyFilter() {
+    applyTheme();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto path = root.filePath("filter.db");
+    Snapshot saved;
+    using mapp::har::BodyState;
+    auto add = [&](size_t ordinal, int status, double ms, BodyState body = BodyState::unavailable) {
+        saved.rows.push_back(
+            {ordinal, "GET", "delivery", status, ms, mapp::har::MediaType::text_plain, body, {}});
+    };
+    add(1, 200, 10);
+    saved.skipped = {{2, mapp::har::Reason::excluded}};
+    add(3, 404, 20);
+    add(4, 500, 15);
+    add(5, 200, 15, BodyState::present); // Empty text has a known size of zero.
+    add(6, 200, 20.5);
+    add(7, 299, 9.5);
+    add(8, 401, 15);
+    mapp::Revision revision;
+    {
+        mapp::Project file(QFile(path).filesystemFileName());
+        revision = file.save(saved).value();
+    }
+
+    Preferences prefs(root.filePath("preferences.json"));
+    Workspace w(prefs);
+    QVERIFY(w.openProject(path));
+    focus(w);
+    auto key = [](Qt::Key code, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+        QVERIFY(QApplication::focusWidget());
+        QTest::keyClick(QApplication::focusWidget(), code, mods);
+        QCoreApplication::processEvents();
+    };
+    auto open = [&] {
+        key(Qt::Key_F, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        QCOMPARE(QApplication::activeModalWidget()->objectName(), "historyFilter");
+    };
+    // Locate the intended control, then prove it is reachable without a mouse or setFocus().
+    auto reach = [&](QString name, int which = 0) {
+        auto* dialog = QApplication::activeModalWidget();
+        QVERIFY(dialog);
+        const auto controls = dialog->findChildren<QWidget*>();
+        for (auto* control : controls) {
+            auto* button = qobject_cast<QPushButton*>(control);
+            if (control->accessibleName() != name && (!button || button->text() != name))
+                continue;
+            if (which-- != 0)
+                continue;
+            for (int i = 0; i < controls.size() && !control->hasFocus(); ++i)
+                key(Qt::Key_Tab);
+            QVERIFY2(control->hasFocus(), qPrintable(name));
+            return;
+        }
+        QFAIL(qPrintable(name));
+    };
+    auto fill = [&](QString name, int row, QString value) {
+        reach(name, row);
+        auto* edit = qobject_cast<QLineEdit*>(QApplication::focusWidget());
+        QVERIFY(edit);
+        key(Qt::Key_A, Qt::ControlModifier);
+        QTest::keyClicks(edit, value);
+    };
+    auto apply = [&](std::initializer_list<size_t> expected) {
+        key(Qt::Key_Return, Qt::ControlModifier);
+        QTRY_VERIFY(w.isActiveWindow());
+        QCOMPARE(model(w).rowCount(), int(expected.size()));
+        int i = 0;
+        for (size_t id : expected)
+            QVERIFY(model(w).at(i++) == (Identity{revision, id}));
+    };
+
+    open();
+    reach("Conditions in this group");
+    key(Qt::Key_Down);
+    fill("Minimum", 0, "200");
+    fill("Maximum", 0, "299");
+    reach("Add condition");
+    key(Qt::Key_Space);
+    fill("Minimum", 1, "400");
+    fill("Maximum", 1, "499");
+    reach("Add group");
+    key(Qt::Key_Space);
+    reach("Field", 2);
+    key(Qt::Key_Down);
+    fill("Minimum", 2, "10");
+    fill("Maximum", 2, "20");
+    reach("Add condition", 1);
+    key(Qt::Key_Space);
+    reach("Field", 3);
+    key(Qt::Key_End);
+    reach("Unavailable values", 3);
+    key(Qt::Key_End);
+    if (auto folder = qEnvironmentVariable("MAPP_SHOTS"); !folder.isEmpty()) {
+        QTest::qWait(60);
+        QVERIFY(QApplication::activeModalWidget());
+        QVERIFY(QApplication::activeModalWidget()->grab().save(folder + "/history-filter.png"));
+    }
+    apply({1, 3, 8});
+    open();
+    reach("Enable condition", 1);
+    key(Qt::Key_Space);
+    apply({1});
+    open();
+    reach("Enable condition", 1);
+    key(Qt::Key_Space);
+    reach("Range", 2);
+    key(Qt::Key_Down);
+    apply({6, 7});
+    open();
+    reach("Groups");
+    key(Qt::Key_Down);
+    reach("Enable condition");
+    key(Qt::Key_Space);
+    apply({3, 6, 7, 8});
+    open();
+    reach("Enable condition", 1);
+    key(Qt::Key_Space);
+    apply({6, 7});
+    open();
+    fill("Minimum", 2, "21"); // Inverted duration bounds must leave the dialog open.
+    key(Qt::Key_Return, Qt::ControlModifier);
+    QVERIFY(QApplication::activeModalWidget());
+    key(Qt::Key_Escape);
+    QTRY_VERIFY(w.isActiveWindow());
+    QCOMPARE(model(w).rowCount(), 2);
+    QCOMPARE(model(w).at(0)->ordinal, 6u);
+    QCOMPARE(model(w).at(1)->ordinal, 7u);
+    w.closeProject();
+    mapp::Project reopened(QFile(path).filesystemFileName(), mapp::Project::Open::existing);
+    QCOMPARE(reopened.latest().value(), revision);
+    QVERIFY(reopened.load(revision).rows == saved.rows);
 }
 
 void ProjectTest::staleLargeImportDoesNotCrossProjects_data() {

@@ -12,10 +12,27 @@ struct Identity {
     size_t ordinal;
     bool operator==(const Identity&) const = default;
 };
+struct Condition {
+    enum Field { status, duration, textBytes } field = status;
+    enum Missing { skip, include, only } missing = skip;
+    bool enabled = true, exclude = false;
+    std::optional<double> minimum, maximum;
+    bool matches(const Record&, bool local) const;
+};
+struct ConditionGroup {
+    bool any = false;
+    std::vector<Condition> conditions;
+};
+struct HistoryRules {
+    bool any = false;
+    std::vector<ConditionGroup> groups;
+    bool matches(const Record&, bool local) const;
+};
 struct Order {
     QString filter;
     bool reverse = false;
     std::optional<std::vector<mapp::HistorySort>> sort{};
+    HistoryRules rules{};
 };
 
 class Rows final : public QAbstractTableModel {

@@ -22,6 +22,16 @@ Use a display or prefix the test command with `xvfb-run -a env` on Linux. Withou
 
 For an independent check, run `build/core-debug/mapp compare fixtures/lines-v1/before.txt fixtures/lines-v1/after.txt --explain`. Expect Different, exit 1, two retained lines and the required and optional pairs above.
 
+## Build a history filter
+
+Press Ctrl+Shift+F or choose History → Build history filter. Use Tab and Shift+Tab between controls, arrow keys in lists and Space to switch a condition on or off. Choose **Match all groups** or **Match any group**. Each group can require all or any of its active conditions. A group with no active conditions has no effect.
+
+For example, set the first group to **Match any condition** and add two Status ranges, 200 to 299 and 400 to 499. Add a second group with **Match all conditions**. Set Duration (ms) to 10 through 20 and add Text (bytes) with **Only missing**. Keep **Match all groups** to see matching rows with unavailable text. Present empty text has size zero. Local text pairs lack HTTP status and duration.
+
+Ranges include both endpoints. Blank bounds are open. **Exclude** reverses the range test for known values. Choose **Skip missing**, **Include missing** or **Only missing** independently. Ctrl+Enter applies the builder alongside the source search. Escape discards the draft. Reset followed by Apply removes the conditions. History → Clear history filters clears both filters. Named views retain their conditions for the current source.
+
+Run `build/ui/apps/desktop/test_projects historyFilter` to exercise keyboard editing, exact source ordinals and unchanged saved rows after reopening.
+
 ## Empty views
 
 - **Clear filter** appears when the filter hides every retained row. It restores those rows and focuses the filter. The pinned records stay assigned.
