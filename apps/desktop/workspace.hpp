@@ -14,6 +14,7 @@ namespace desktop {
 class HistoryPane;
 using LargeLoader = std::function<std::optional<Snapshot>(const QString&, std::stop_token)>;
 class Workspace final : public QMainWindow {
+    Q_OBJECT
   public:
     explicit Workspace(Preferences& preferences = Preferences::local(), LargeLoader loader = {});
     ~Workspace() override;
@@ -24,6 +25,9 @@ class Workspace final : public QMainWindow {
     bool openProject(const QString& path);
     void recoverProject();
     void closeProject();
+
+  signals:
+    void sourceChanging();
 
   protected:
     void closeEvent(QCloseEvent*) override;

@@ -369,6 +369,7 @@ void Workspace::openLarge(QString path) {
     }
 }
 void Workspace::showSource(Snapshot data, mapp::Revision revision, QString name) {
+    emit sourceChanging();
     cancelLarge();
     draft = false;
     views.clear();

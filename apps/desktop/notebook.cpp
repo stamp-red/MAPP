@@ -59,12 +59,13 @@ QLabel* plain(QString name, QString text = {}) {
     return label;
 }
 
-QDialog* projectDialog(Workspace& w, Rows& rows, QString name, QString title) {
+QDialog* projectDialog(Workspace& w, QString name, QString title) {
     auto* dialog = new QDialog(&w);
     dialog->setObjectName(name);
     dialog->setWindowTitle(title);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    QObject::connect(&rows, &QAbstractItemModel::modelAboutToBeReset, dialog, &QDialog::reject);
+    // Reordering History also resets its model, but leaves the comparison and draft intact.
+    QObject::connect(&w, &Workspace::sourceChanging, dialog, &QDialog::reject);
     auto* focus = w.focusWidget();
     if (focus)
         QObject::connect(dialog, &QDialog::finished, focus, [focus, &w] {
@@ -76,6 +77,10 @@ QDialog* projectDialog(Workspace& w, Rows& rows, QString name, QString title) {
 } // namespace
 
 void Workspace::saveNote() {
+    if (largeInFlight) {
+        statusBar()->showMessage("Wait for the pending import before starting a note.");
+        return;
+    }
     if (!project || rows.revision().project != project->id() || !rows.revision().number) {
         statusBar()->showMessage(
             "Open a committed project revision or commit your text pair first.");
@@ -92,7 +97,7 @@ void Workspace::saveNote() {
     target.a = slotA->ordinal;
     target.b = slotB->ordinal;
     target.selection = *selected;
-    auto* dialog = projectDialog(*this, rows, "saveNote", "Save comparison snapshot");
+    auto* dialog = projectDialog(*this, "saveNote", "Save comparison snapshot");
     dialog->resize(580, 420);
     auto* layout = new QVBoxLayout(dialog);
     layout->setContentsMargins(18, 16, 18, 14);
@@ -187,7 +192,7 @@ void Workspace::notebook() {
             "No snapshots in this project. Save a comparison with Ctrl+Alt+N.");
         return;
     }
-    auto* dialog = projectDialog(*this, rows, "notebook", "Project notebook");
+    auto* dialog = projectDialog(*this, "notebook", "Project notebook");
     dialog->resize(1050, 675);
     auto* layout = new QVBoxLayout(dialog);
     layout->setContentsMargins(16, 14, 16, 14);

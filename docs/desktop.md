@@ -43,6 +43,8 @@ The notebook stores named snapshots of completed comparisons in the open project
 
 Closing and reopening the project keeps the snapshots. A later source commit leaves the old revision available to the preview. If the saved selection cannot be reproduced, the notebook displays the note and a warning and withholds the comparison. Value profiles attach to both source records without claiming line matches. Snapshots are append-only and project-local. Named History views (Ctrl+S) remain session-only.
 
+Finish any pending Large import before starting a note. A shared History sort change keeps an open draft intact. Closing the project or replacing its source dismisses the editor without saving a draft to another revision.
+
 ## Duration timeline
 
 Press Ctrl+T or choose History → Duration timeline. The dialog uses every row matching the current History filter, including later pages. It keeps the original source numbers. Approved starts appear in UTC order at full precision, with the original offset and spelling shown. Ties follow source order. Rows without a start appear last and can still have a duration. Escape returns to History with its previous order, filter and selection.

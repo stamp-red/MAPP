@@ -134,7 +134,8 @@ void ProjectTest::notebook() {
     QTemporaryDir root;
     QVERIFY(root.isValid());
     const auto path = root.filePath("delivery.db");
-    Workspace w;
+    Preferences prefs(root.filePath("preferences.json"));
+    Workspace w(prefs);
     QVERIFY(w.createProject(path));
     focus(w);
     auto key = [](Qt::Key code, Qt::KeyboardModifiers mods = Qt::NoModifier) {
@@ -182,6 +183,16 @@ void ProjectTest::notebook() {
             QVERIFY(dialog->findChild<QLabel*>("noteStatus")->text().contains("8192"));
         }
         body->setPlainText("The selected copy · 調査\n<plain text>");
+        if (mark) {
+            // A shared sort preference can change in a second window during a draft.
+            auto layout = mapp::default_history_layout();
+            layout.sort = {{mapp::HistoryColumn::ordinal, true}};
+            QVERIFY(prefs.edit(historyLayout, Scope::user, "", mapp::encode_history_layout(layout))
+                        .isEmpty());
+            QCOMPARE(model(w).at(0)->ordinal, 2u);
+            QCOMPARE(QApplication::activeModalWidget(), dialog);
+            QCOMPARE(body->toPlainText(), "The selected copy · 調査\n<plain text>");
+        }
         key(Qt::Key_Tab);
         if (mark)
             key(Qt::Key_Space);
@@ -338,6 +349,10 @@ void ProjectTest::staleLargeImportDoesNotCrossProjects() {
     QCOMPARE(model(workspace).revision().project, idA);
     workspace.openLarge("held-large-import");
     QTRY_VERIFY_WITH_TIMEOUT(entered.try_wait(), 5000);
+    focus(workspace);
+    QTest::keyClick(history(workspace), Qt::Key_N, Qt::ControlModifier | Qt::AltModifier);
+    QVERIFY(workspace.statusBar()->currentMessage().contains("pending import"));
+    QVERIFY(!QApplication::activeModalWidget());
     auto* watcher = workspace.findChild<QFutureWatcherBase*>();
     QVERIFY(watcher);
     QSignalSpy finished(watcher, &QFutureWatcherBase::finished);
