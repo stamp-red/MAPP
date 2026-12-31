@@ -73,6 +73,13 @@ target_link_libraries(mapp PRIVATE mapp_compare mapp_history)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(test_body_source tests/body-source.cpp)
+    target_link_libraries(test_body_source PRIVATE mapp_history)
+    if(NOT MSVC)
+        target_link_libraries(test_body_source PRIVATE SQLite::SQLite3)
+    endif()
+    add_test(NAME body_source COMMAND test_body_source)
+
     add_executable(test_saved_fields tests/saved-fields.cpp)
     target_link_libraries(test_saved_fields PRIVATE mapp_history)
     add_test(NAME saved_fields COMMAND test_saved_fields)

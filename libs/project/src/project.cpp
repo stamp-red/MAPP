@@ -60,6 +60,11 @@ class Statement {
         require(sqlite3_bind_text(stmt.get(), key, value.data(), static_cast<int>(value.size()),
                                   SQLITE_TRANSIENT) == SQLITE_OK);
     }
+    void blob(int key, std::string_view bytes) {
+        require(std::in_range<int>(bytes.size()));
+        require(sqlite3_bind_blob(stmt.get(), key, bytes.empty() ? "" : bytes.data(),
+                                  static_cast<int>(bytes.size()), SQLITE_TRANSIENT) == SQLITE_OK);
+    }
     bool next() {
         int rc = sqlite3_step(stmt.get());
         require(rc == SQLITE_ROW || rc == SQLITE_DONE);
@@ -77,6 +82,18 @@ class Statement {
     double duration(int col) const {
         require(sqlite3_column_type(stmt.get(), col) == SQLITE_FLOAT);
         return sqlite3_column_double(stmt.get(), col);
+    }
+    bool is_null(int col) const {
+        return sqlite3_column_type(stmt.get(), col) == SQLITE_NULL;
+    }
+    std::string bytes(int col) const {
+        require(sqlite3_column_type(stmt.get(), col) == SQLITE_BLOB);
+        const auto count = sqlite3_column_bytes(stmt.get(), col);
+        if (count == 0)
+            return {};
+        auto data = sqlite3_column_blob(stmt.get(), col);
+        require(data != nullptr);
+        return {static_cast<const char*>(data), static_cast<std::size_t>(count)};
     }
     std::string string(int col) const {
         require(sqlite3_column_type(stmt.get(), col) == SQLITE_TEXT);
@@ -130,6 +147,11 @@ bool migrate(sqlite3* db, Project::Open mode) {
             );
             PRAGMA user_version=3;
         )sql");
+    }
+    if (version < 4) {
+        execute(db, "ALTER TABLE entry ADD COLUMN derived INTEGER NOT NULL DEFAULT 0;"
+                    "ALTER TABLE entry ADD COLUMN original BLOB;"
+                    "PRAGMA user_version=4;");
     }
     return version > 0 && version < Project::schema_version;
 }
@@ -193,6 +215,8 @@ void validate(const har::Record& row) {
     tag(static_cast<int>(row.media_type), har::MediaType::application_json);
     tag(static_cast<int>(row.body), har::BodyState::present);
     require(row.body == har::BodyState::present || row.text.empty());
+    require(std::holds_alternative<std::monostate>(row.evidence) ||
+            row.representation() != har::BodyRepresentation::unavailable);
 }
 } // namespace
 
@@ -228,9 +252,10 @@ Project::Project(const std::filesystem::path& file, Open mode, std::span<const s
             throw ProjectInUse{};
     if (mode == Open::existing || upgraded) {
         // Validate even an empty project before accepting the file.
-        Statement entries(
-            db, "SELECT rev,ordinal,reason,method,route,status,duration,media,body,content FROM "
-                "entry LIMIT 0");
+        Statement entries(db, "SELECT "
+                              "rev,ordinal,reason,method,route,status,duration,media,body,content,"
+                              "derived,original FROM "
+                              "entry LIMIT 0");
         Statement revisions(db, "SELECT id,policy,evicted FROM revision LIMIT 0");
         Statement fields(
             db, "SELECT rev,ordinal,side,position,name,state,value FROM saved_field LIMIT 0");
@@ -261,7 +286,8 @@ std::optional<Revision> Project::save(const har::Snapshot& snapshot, std::stop_t
     revision.number(2, static_cast<std::int64_t>(snapshot.evicted));
     revision.write();
     Revision key{id(), sqlite3_last_insert_rowid(db)};
-    Statement entry(db, "INSERT INTO entry VALUES(?,?,?,?,?,?,?,?,?,?)");
+    Statement entry(db, "INSERT INTO entry(rev,ordinal,reason,method,route,status,duration,"
+                        "media,body,content,derived,original) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
     Statement field(db, "INSERT INTO saved_field VALUES(?,?,?,?,?,?,?)");
     std::size_t previous = 0;
     for (const auto& row : snapshot.rows) {
@@ -280,6 +306,9 @@ std::optional<Revision> Project::save(const har::Snapshot& snapshot, std::stop_t
         entry.number(8, static_cast<int>(row.media_type));
         entry.number(9, static_cast<int>(row.body));
         entry.text(10, row.text);
+        entry.number(11, std::holds_alternative<har::DerivedDisplay>(row.evidence));
+        if (auto bytes = row.original_bytes())
+            entry.blob(12, *bytes);
         entry.write();
         save_fields(field, key.number, row.ordinal, 0, row.request_fields);
         save_fields(field, key.number, row.ordinal, 1, row.response_fields);
@@ -294,6 +323,7 @@ std::optional<Revision> Project::save(const har::Snapshot& snapshot, std::stop_t
         entry.number(1, key.number);
         entry.number(2, static_cast<std::int64_t>(skipped.ordinal));
         entry.number(3, static_cast<int>(skipped.reason));
+        entry.number(11, 0);
         entry.write();
     }
     if (stop.stop_requested())
@@ -313,13 +343,16 @@ har::Snapshot Project::load(const Revision& revision) const {
     require(std::in_range<std::size_t>(policy.integer(1)));
     result.evicted = static_cast<std::size_t>(policy.integer(1));
     require(!result.policy.empty());
-    Statement rows(db, "SELECT ordinal,reason,method,route,status,duration,media,body,content "
-                       "FROM entry WHERE rev=? ORDER BY ordinal");
+    Statement rows(
+        db,
+        "SELECT ordinal,reason,method,route,status,duration,media,body,content,derived,original "
+        "FROM entry WHERE rev=? ORDER BY ordinal");
     rows.number(1, revision.number);
     while (rows.next()) {
         require(rows.integer(0) > 0 && std::in_range<std::size_t>(rows.integer(0)));
         const auto ordinal = static_cast<std::size_t>(rows.integer(0));
         if (rows.integer(1) != -1) {
+            require(rows.integer(9) == 0 && rows.is_null(10));
             result.skipped.push_back({ordinal, tag(rows.integer(1), har::Reason::excluded)});
             continue;
         }
@@ -332,6 +365,14 @@ har::Snapshot Project::load(const Revision& revision) const {
                         tag(rows.integer(6), har::MediaType::application_json),
                         tag(rows.integer(7), har::BodyState::present),
                         rows.string(8)};
+        const auto derived = rows.integer(9);
+        require(derived == 0 || derived == 1);
+        if (derived) {
+            require(rows.is_null(10));
+            row.evidence = har::DerivedDisplay{};
+        } else if (!rows.is_null(10)) {
+            row.evidence = har::PreservedBytes{rows.bytes(10)};
+        }
         validate(row);
         result.route_ordinals[row.route].push_back(ordinal);
         result.rows.push_back(std::move(row));
