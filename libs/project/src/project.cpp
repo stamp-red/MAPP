@@ -651,6 +651,14 @@ std::optional<Revision> Project::latest() const {
     return Revision{id(), query.integer(0)};
 }
 
+std::vector<Revision> Project::revisions() const {
+    Statement query(storage->db, "SELECT id FROM revision ORDER BY id");
+    std::vector<Revision> result;
+    while (query.next())
+        result.push_back({id(), query.integer(0)});
+    return result;
+}
+
 std::optional<Revision> Project::save(const har::Snapshot& snapshot, std::stop_token stop) {
     auto db = storage->db;
     Transaction tx(db);

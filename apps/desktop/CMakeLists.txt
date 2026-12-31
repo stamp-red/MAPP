@@ -1,5 +1,6 @@
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
 add_library(desktop_ui STATIC workspace.cpp appearance.cpp reading_view.cpp preferences.cpp settings_migration.cpp portable_preferences.cpp preference_transfer_dialog.cpp projects.cpp history.cpp history_table.cpp timeline.cpp comparison.cpp notebook.cpp field_inspector.cpp byte_dialog.cpp)
+target_sources(desktop_ui PRIVATE case_pairing.cpp)
 set_target_properties(desktop_ui PROPERTIES AUTOMOC ON)
 target_link_libraries(desktop_ui PUBLIC Qt6::Widgets mapp_compare mapp_history)
 target_include_directories(desktop_ui PUBLIC .)
