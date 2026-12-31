@@ -110,7 +110,6 @@ bool Workspace::openProject(const QString& path) {
 }
 
 void Workspace::restore(Snapshot snapshot, const mapp::Revision& revision) {
-    setWindowTitle("MAPP   /   " + QString::fromStdString(revision.project));
     showSource(std::move(snapshot), revision,
                revision.number ? QString("Committed r%1").arg(revision.number)
                                : QString("Empty project"));

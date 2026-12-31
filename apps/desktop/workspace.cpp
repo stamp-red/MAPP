@@ -434,6 +434,8 @@ void Workspace::showSource(Snapshot data, mapp::Revision revision, QString name)
     reverse->setChecked(false);
     if (project && revision.project != project->id())
         name += " (session only)";
+    if (project)
+        setWindowTitle("MAPP   /   " + QString::fromStdString(project->id()));
     title->setText(project ? QString("MAPP   /   %1   ·   %2").arg(context(), name)
                    : revision.number
                        ? QString("MAPP   /   %1   ·   r%2").arg(name).arg(revision.number)

@@ -846,6 +846,7 @@ void ProjectTest::comparisonTabs() {
 
     focus(w);
     QVERIFY(w.openProject(old));
+    QCOMPARE(w.windowTitle(), "MAPP   /   " + QString::fromStdString(model(w).revision().project));
     QCOMPARE(tabs->count(), 2);
     QVERIFY(tabs->tabText(1).contains("Unavailable"));
     QCOMPARE(table->model()->rowCount(), 0);
