@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <map>
 #include <utility>
+#include <vector>
 
 namespace mapp {
 namespace {
@@ -85,6 +86,58 @@ std::string list(const Counts& counts) {
         out += " × " + std::to_string(count);
     }
     return out;
+}
+
+// An object stores children in decoded key order. An array keeps source order.
+// Scalar tokens include quotes for strings, so a number cannot equal a string.
+struct JsonValue {
+    enum class Kind { scalar, object, array };
+    Kind kind;
+    std::string token;
+    std::string name;
+    std::vector<JsonValue> children;
+
+    explicit JsonValue(Kind type) : kind(type) {}
+    explicit JsonValue(std::string text) : kind(Kind::scalar), token(std::move(text)) {}
+
+    void append(std::string& out) const {
+        if (kind == Kind::scalar) {
+            out += token;
+            return;
+        }
+        const bool object = kind == Kind::object;
+        out += object ? '{' : '[';
+        for (std::size_t i = 0; i < children.size(); ++i) {
+            if (i)
+                out += ',';
+            if (object)
+                out += '"' + visible(children[i].name) + "\":";
+            children[i].append(out);
+        }
+        out += object ? '}' : ']';
+    }
+};
+
+// Traverse the union of keys (or indices) in the same order in either direction.
+// A missing child is a difference at that child's path, even for JSON null.
+bool differs(const JsonValue& a, const JsonValue& b, std::string& path) {
+    if (a.kind != b.kind || a.token != b.token)
+        return true;
+    const auto base = path.size();
+    for (std::size_t i = 0; i < std::max(a.children.size(), b.children.size()); ++i) {
+        const auto* x = i < a.children.size() ? &a.children[i] : nullptr;
+        const auto* y = i < b.children.size() ? &b.children[i] : nullptr;
+        if (a.kind == JsonValue::Kind::object) {
+            const auto& key = !x ? y->name : !y ? x->name : std::min(x->name, y->name);
+            path += "[\"" + visible(key) + "\"]";
+        } else {
+            path += '[' + std::to_string(i) + ']';
+        }
+        if (!x || !y || x->name != y->name || differs(*x, *y, path))
+            return true;
+        path.resize(base);
+    }
+    return false;
 }
 
 // Bounded, in-memory JSON projection. Decode names before insertion so a map
@@ -208,24 +261,28 @@ class JsonValues {
         }
         if (!rest.empty() && rest.find_first_of(" \n\r\t,]}") != 0)
             invalid();
-        if (digits.size() > 15 || fraction || exponent)
+        // Canonical decimal magnitudes have no leading zeros. Check the asymmetric
+        // signed 64-bit bounds by length and digit order without rounding.
+        const std::string_view limit = negative ? "9223372036854775808" : "9223372036854775807";
+        if (fraction || exponent || digits.size() > limit.size() ||
+            (digits.size() == limit.size() && digits > limit))
             throw ProfileError::unsupported_number;
         return (negative && digits != "0" ? "-" : "") + std::string(digits);
     }
 
-    std::string value(unsigned depth) {
+    JsonValue value(unsigned depth) {
         if (++values > 65536 || depth > 32)
             throw ProfileError::limit;
         spaces();
         if (rest.starts_with('"'))
-            return '"' + visible(string()) + '"';
+            return JsonValue('"' + visible(string()) + '"');
         if (take('{')) {
-            std::map<std::string, std::string> members;
+            std::map<std::string, JsonValue> members;
             spaces();
             if (!take('}')) {
                 do {
                     spaces();
-                    auto [it, inserted] = members.try_emplace(string());
+                    auto [it, inserted] = members.try_emplace(string(), JsonValue::Kind::scalar);
                     if (!inserted)
                         throw ProfileError::duplicate_key;
                     spaces();
@@ -237,41 +294,39 @@ class JsonValues {
                 if (!take('}'))
                     invalid();
             }
-            std::string out = "{";
-            for (const auto& [key, item] : members) {
-                if (out.size() > 1)
-                    out += ',';
-                out += '"' + visible(key) + "\":" + item;
+            JsonValue out(JsonValue::Kind::object);
+            out.children.reserve(members.size());
+            for (auto& [key, item] : members) {
+                item.name = key;
+                out.children.push_back(std::move(item));
             }
-            return out + '}';
+            return out;
         }
         if (take('[')) {
             spaces();
-            std::string out = "[";
+            JsonValue out(JsonValue::Kind::array);
             if (!take(']')) {
                 do {
-                    if (out.size() > 1)
-                        out += ',';
-                    out += value(depth + 1);
+                    out.children.push_back(value(depth + 1));
                     spaces();
                 } while (take(','));
                 if (!take(']'))
                     invalid();
             }
-            return out + ']';
+            return out;
         }
         for (std::string_view word : {"null", "true", "false"}) {
             if (rest.starts_with(word)) {
                 rest.remove_prefix(word.size());
-                return std::string(word);
+                return JsonValue(std::string(word));
             }
         }
-        return integer();
+        return JsonValue(integer());
     }
 
   public:
     explicit JsonValues(std::string_view text) : rest(text) {}
-    std::string read() {
+    JsonValue read() {
         auto out = value(0);
         spaces();
         if (!rest.empty())
@@ -318,7 +373,15 @@ ValueResult compare_values(ValueProfile profile, std::string_view before, std::s
         auto left = a.read();
         side = Side::right;
         auto right = b.read();
-        return ValueView{left == right, std::move(left), std::move(right), a.count(), b.count()};
+        // Validate both complete inputs before offering any path or verdict.
+        std::string path = "$";
+        const bool same = !differs(left, right, path);
+        if (same)
+            path.clear();
+        ValueView view{same, {}, {}, a.count(), b.count(), std::move(path)};
+        left.append(view.before);
+        right.append(view.after);
+        return view;
     } catch (ProfileError reason) {
         return ProfileFailure{side, reason};
     }

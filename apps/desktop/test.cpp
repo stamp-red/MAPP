@@ -8,6 +8,7 @@ class DesktopTest : public QObject {
     void keyboard();
     void profiles();
     void recompute();
+    void jsonDifferences();
     void paging();
     void large();
     void otherInputs();
@@ -257,6 +258,58 @@ void DesktopTest::profiles() {
     compare();
     QVERIFY(!tabs->isEnabled());
     QVERIFY(label(w, "certainty").contains("Missing"));
+}
+void DesktopTest::jsonDifferences() {
+    Workspace w;
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    auto* tabs = w.findChild<QTabBar*>("profiles");
+    auto* path = w.findChild<QLineEdit*>("jsonDifference");
+    auto* left = w.findChild<QPlainTextEdit*>("profileA");
+    auto* right = w.findChild<QPlainTextEdit*>("profileB");
+    QVERIFY(tabs && path && path->isReadOnly() && left && right);
+    auto compare = [&](const std::string& a, const std::string& b) {
+        w.showSource(texts(a, b), {"json", 1}, "JSON example");
+        QVERIFY(!path->isVisible() && path->text().isEmpty());
+        key(Qt::Key_A, Qt::AltModifier);
+        key(Qt::Key_Down);
+        key(Qt::Key_B, Qt::AltModifier);
+        key(Qt::Key_Return, Qt::ControlModifier);
+        tabs->setCurrentIndex(3);
+    };
+    const std::string small = "9007199254740992", large = "9007199254740993";
+    compare(small, large);
+    QVERIFY(label(w, "summary").startsWith("Different"));
+    QVERIFY(path->isVisible());
+    QCOMPARE(path->text(), "$");
+    QCOMPARE(left->toPlainText(), QString::fromStdString(small));
+    QCOMPARE(right->toPlainText(), QString::fromStdString(large));
+    capture(w, "integers");
+    compare(large, small);
+    QCOMPARE(path->text(), "$");
+    QVERIFY(label(w, "summary").startsWith("Different"));
+    const std::string a = R"({ "items": [{"n":[1,2]}], "z":0 })";
+    compare(a, R"({"z":0,"items":[{"n":[2,1]}]})");
+    QCOMPARE(path->text(), R"($["items"][0]["n"][0])");
+    capture(w, "array");
+    tabs->setCurrentIndex(1);
+    QVERIFY(!path->isVisible() && path->text().isEmpty());
+    QVERIFY(left->toPlainText().contains(R"({ \"items\": [{\"n\":[1,2]}], \"z\":0 })"));
+    compare(a, R"({"z":0,"items":[{"n":[1,2]}]})");
+    QVERIFY(label(w, "summary").startsWith("Agree"));
+    QVERIFY(!path->isVisible() && path->text().isEmpty());
+    compare("[0,1]", "[1,9223372036854775808]");
+    QCOMPARE(label(w, "summary"), "Unsupported comparison  ·  B");
+    QVERIFY(label(w, "certainty").contains("9223372036854775807"));
+    QVERIFY(!path->isVisible() && path->text().isEmpty());
+    QVERIFY(left->toPlainText().isEmpty() && right->toPlainText().isEmpty());
+    capture(w, "precision");
+    const std::string name(33000, 'x');
+    compare("{\"" + name + "\":0}", "{}");
+    QCOMPARE(path->text(), QString::fromStdString("$[\"" + name + "\"]"));
+    key(Qt::Key_A, Qt::AltModifier);
+    QVERIFY(!path->isVisible() && path->text().isEmpty());
 }
 void DesktopTest::recompute() {
     bool folded = false;

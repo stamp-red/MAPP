@@ -18,6 +18,15 @@ bool agrees(ValueProfile profile, std::string_view a, std::string_view b, bool e
     return check(a, b) && check(b, a);
 }
 
+bool atPath(std::string_view a, std::string_view b, std::string_view path) {
+    auto check = [&](auto left, auto right) {
+        const auto result = compare_values(json, left, right);
+        const auto* view = std::get_if<ValueView>(&result);
+        return view && view->agree == path.empty() && view->first_difference == path;
+    };
+    return check(a, b) && check(b, a);
+}
+
 bool rejects(ValueProfile profile, std::string_view bad, ProfileError reason) {
     auto check = [&](auto a, auto b, Side side) {
         auto result = compare_values(profile, a, b);
@@ -67,7 +76,35 @@ int main() {
         std::cerr << "Show control and direction marks without changing the display order\n";
         return 1;
     }
+    if (!agrees(json, "9007199254740992", "9007199254740993", false) ||
+        !agrees(json, "-9223372036854775808", "9223372036854775807", false)) {
+        std::cerr << "Adjacent integers and signed endpoints must compare exactly\n";
+        return 1;
+    }
+    if (!atPath("9007199254740992", "9007199254740993", "$") || !atPath("-0", "0", "") ||
+        !atPath("[]", "{}", "$") ||
+        !atPath(R"({"a":[1,2],"b":0})", R"({"b":0,"\u0061":[1,2]})", "") ||
+        !atPath(R"({"a":[1,2],"b":0})", R"({"b":0,"a":[2,1]})", R"($["a"][0])") ||
+        !atPath(R"({"z":0,"a":[1,{"b":[0,1,2]}]})", R"({"a":[1,{"b":[0,2,1]}],"z":1})",
+                R"($["a"][1]["b"][1])") ||
+        !atPath(R"({"z":0,"a":null})", R"({"b":0,"z":0})", R"($["a"])") ||
+        !atPath(R"({"":null})", "{}", R"($[""])") || !atPath("[1,null]", "[1]", "$[1]") ||
+        !atPath(R"({"0":true})", R"({"0":"true"})", R"($["0"])") ||
+        !atPath(R"({"k\"\\\n\u0000":1})", R"({"k\"\\\n\u0000":2})", R"($["k\"\\\n\u0000"])") ||
+        !atPath(R"({"a/b~":1})", R"({"a/b~":2})", R"($["a/b~"])")) {
+        std::cerr << "First differing JSON path must be typed, symmetric and deterministic\n";
+        return 1;
+    }
     using enum ProfileError;
+    const auto late = compare_values(json, "[0,1]", "[1,9223372036854775808]");
+    const auto* unsupported = std::get_if<ProfileFailure>(&late);
+    if (!unsupported || unsupported->reason != unsupported_number ||
+        unsupported->side != Side::right ||
+        !rejects(json, "[0,-9223372036854775809]", unsupported_number) ||
+        !rejects(json, std::string(10000, '9'), unsupported_number)) {
+        std::cerr << "A later precision failure must suppress any earlier difference\n";
+        return 1;
+    }
     for (auto profile : {preserved, distinct, json}) {
         if (!rejects(profile, "\xc0\x80"sv, invalid_text) ||
             !rejects(profile, std::string(1024 * 1024 + 1, 'a'), limit)) {
@@ -111,8 +148,8 @@ int main() {
         !rejects(json, "null\0x"sv, invalid_json) || !rejects(json, "1.0", unsupported_number) ||
         !rejects(json, "1e5", unsupported_number) ||
         !rejects(json, "-1.00e+2", unsupported_number) ||
-        !rejects(json, "9007199254740992", unsupported_number) ||
-        !rejects(json, "9007199254740993", unsupported_number) ||
+        !rejects(json, "-9223372036854775809", unsupported_number) ||
+        !rejects(json, "9223372036854775808", unsupported_number) ||
         !rejects(json, std::string(33, '[') + "0" + std::string(33, ']'), limit) ||
         !rejects(distinct, std::string(100001, '\n'), limit)) {
         std::cerr << "Refuse unsupported precision and complexity before equality\n";

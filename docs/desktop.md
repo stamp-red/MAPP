@@ -32,11 +32,26 @@ Compare two available texts with Ctrl+Enter, then use the tabs above the result.
 | Distinct values v1 | The delivery texts agree on `express` and `standard`. Sorting removes order. Each value counts once for equality, while the numbers after × show how often it occurred. `standard` occurs twice in A and once in B. Click Ordered lines once to recover the selected alignment and original line numbers. |
 | JSON values v1 | Compare `{"x":"ice","y":2}` with `{ "y":2, "x":"\u0069ce" }`. Decoding escapes, sorting object keys and removing formatting give the same result. Array positions still matter. Each container or scalar counts as one value. |
 
-JSON comparisons reject duplicate decoded keys anywhere in an object, including `{"obj":{"a":1,"\u0061":2}}`. This initial view accepts integers with up to 15 digits excluding the sign. Zero and negative zero agree. Fractions, exponents and wider numbers are unsupported and never rounded. Invalid JSON, invalid UTF-8 and duplicate keys produce no equality verdict.
+### JSON values v1
+
+Compare two complete, available UTF-8 texts, each containing one JSON value. Key order, JSON whitespace outside strings and equivalent string escapes do not affect equality. Compare decoded strings exactly, without case folding or Unicode normalization. Objects require the same decoded names and recursively equal values. A duplicate name at any depth, including `{"obj":{"a":1,"\u0061":2}}`, makes the comparison unsupported. Arrays require the same length and recursively equal values at each index. Types matter. Missing, `null` and `"null"` are different.
+
+Only integer literals in the inclusive range **−9223372036854775808 to 9223372036854775807** are supported. Compare decimal digits directly. Zero and negative zero agree. Fractional or exponent notation and integers beyond either bound are unsupported, even when both texts contain the same number. An unsupported number on either side leaves the whole comparison unresolved, including when an earlier item differs. No number passes through floating point.
+
+**First difference** shows a read-only path, starting at `$`. Visit objects by decoded key in ascending UTF-8 byte order and arrays by increasing index starting at zero. Visit each child fully before the next. The first missing key or element points to that child. A change of type or scalar value points to the value itself. Keys are quoted and escaped like strings in the comparison panes. The path is for display. Switching tabs clears it. Preserved text still shows the assigned bytes, including original spacing.
+
+| A | B | Expected result |
+| --- | --- | --- |
+| `9007199254740992` | `9007199254740993` | Different at `$` in either direction |
+| `{"a":[1,2],"b":0}` | `{"b":0,"a":[1,2]}` | Agree |
+| `{"items":[{"n":[1,2]}]}` | `{"items":[{"n":[2,1]}]}` | Different at `$["items"][0]["n"][0]` |
+| `[0,1]` | `[1,9223372036854775808]` | Unsupported number on B, no path or equality verdict |
+
+### Comparison limits and checks
 
 The three additional views accept up to 1 MiB per side. Distinct values uses the [Lines v1](lines-v1.md) token and line-count rules. The JSON root has depth zero. Each input allows depth up to 32 and at most 65,536 values. A limit leaves that view incomplete. Missing input disables profile switching. Empty text is present and has zero lines.
 
-Run the headless `profiles` test and the desktop `test_desktop profiles` case on a display. Set `MAPP_SHOTS` to an existing private directory to capture the synthetic comparison views.
+Run the headless `profiles` test and the desktop `test_desktop profiles jsonDifferences` cases on a display. Set `MAPP_SHOTS` to an existing private directory to capture the synthetic comparison views.
 
 ## Project recovery
 
