@@ -13,10 +13,16 @@
 #include <QTabBar>
 #include <QTableView>
 #include <QVBoxLayout>
+#include <algorithm>
+#include <array>
 #include <utility>
 
 namespace desktop {
 using namespace mapp;
+namespace {
+constexpr std::array savedProfiles{SavedProfile::lines_v1, SavedProfile::preserved_v1,
+                                   SavedProfile::distinct_v1, SavedProfile::json_v1};
+}
 class Evidence final : public QAbstractTableModel {
     struct Row {
         size_t a, b;
@@ -88,9 +94,11 @@ class Evidence final : public QAbstractTableModel {
         result = {};
         endResetModel();
     }
-    void draw(int alternative) {
+    int draw(int alternative) {
         beginResetModel();
         rows.clear();
+        int focus = 0;
+        bool found = false;
         if (left && right) {
             auto pairs = result.choose(alternative ? Tie::last : Tie::first);
             size_t a = 1, b = 1;
@@ -102,12 +110,17 @@ class Evidence final : public QAbstractTableModel {
             };
             for (size_t rank = 0; rank < pairs.size(); ++rank) {
                 gaps(pairs[rank].left, pairs[rank].right);
+                if (!found && result.choices[rank].size() > 1) {
+                    focus = int(rows.size());
+                    found = true;
+                }
                 rows.push_back(
                     {a++, b++, result.choices[rank].size() == 1 ? "● Required" : "○ Optional"});
             }
             gaps(left->size() + 1, right->size() + 1);
         }
         endResetModel();
+        return focus;
     }
 };
 
@@ -193,7 +206,10 @@ Comparison::Comparison(QWidget* parent, Matcher matcher)
     connect(pairing, &QComboBox::currentIndexChanged, this, [this](int n) {
         if (n >= 0) {
             preferred = n == 1 ? Tie::last : Tie::first;
-            evidence->draw(n);
+            const auto row = evidence->draw(n);
+            // Move the keyboard cursor without toggling a selection while Ctrl+J is held.
+            table->selectionModel()->setCurrentIndex(evidence->index(row, 1),
+                                                     QItemSelectionModel::NoUpdate);
         }
     });
     clear();
@@ -214,6 +230,7 @@ void Comparison::clear(QString message) {
     certainty->setText(message);
 }
 void Comparison::discardResult() {
+    complete = false;
     ++generation;
     path->setText({});
     difference->hide();
@@ -303,6 +320,7 @@ void Comparison::selectProfile(int index) {
         return;
     }
     const auto& view = std::get<ValueView>(result);
+    complete = true;
     before->setPlainText(QString::fromStdString(view.before));
     after->setPlainText(QString::fromStdString(view.after));
     QString verdict = view.agree ? "Agree" : "Different";
@@ -380,6 +398,56 @@ void Comparison::ordered() {
     evidence->result = std::move(*exact);
     describeLines();
     evidence->draw(preferred == Tie::last ? 1 : 0);
+    complete = true;
+}
+
+std::optional<ResultSelection> Comparison::selection() const {
+    if (!complete)
+        return {};
+    ResultSelection result;
+    result.profile = savedProfiles.at(size_t(profiles->currentIndex()));
+    result.transposed = evidence->swapped;
+    if (result.profile == SavedProfile::lines_v1) {
+        result.second = preferred == Tie::last;
+        if (const auto* a = currentLine(true))
+            result.line_a = a->id.ordinal;
+        if (const auto* b = currentLine(false))
+            result.line_b = b->id.ordinal;
+        if (evidence->rowCount() && !result.line_a && !result.line_b)
+            return {};
+    }
+    return result;
+}
+
+bool Comparison::preview(const Record& a, const Record& b, const ResultSelection& saved) {
+    // Swapping transposes a chosen optimum. Running the tie breaker in reverse can move it.
+    const auto tab = std::find(savedProfiles.begin(), savedProfiles.end(), saved.profile);
+    if (tab == savedProfiles.end())
+        return false;
+    compare(saved.transposed ? b : a, saved.transposed ? a : b);
+    if (!profiles->isEnabledTo(this) || (saved.second && !flip()) ||
+        (saved.transposed && !swapSides()))
+        return false;
+    profiles->setCurrentIndex(int(tab - savedProfiles.begin()));
+    if (saved.profile == SavedProfile::lines_v1 && evidence->rowCount()) {
+        auto ordinal = [&](int row, bool left) {
+            const auto* line = evidence->line(row, left);
+            return line ? line->id.ordinal : size_t{0};
+        };
+        int row = 0;
+        while (row < evidence->rowCount() &&
+               (ordinal(row, true) != saved.line_a || ordinal(row, false) != saved.line_b))
+            ++row;
+        if (row == evidence->rowCount())
+            return false;
+        table->selectionModel()->setCurrentIndex(evidence->index(row, 1),
+                                                 QItemSelectionModel::ClearAndSelect |
+                                                     QItemSelectionModel::Rows);
+        table->scrollTo(table->currentIndex(), QAbstractItemView::PositionAtCenter);
+    }
+    profiles->setEnabled(false);
+    pairing->setEnabled(false);
+    return selection() == saved;
 }
 
 void Comparison::describeLines() {

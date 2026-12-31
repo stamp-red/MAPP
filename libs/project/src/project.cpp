@@ -239,6 +239,21 @@ bool migrate(sqlite3* db, Project::Open mode) {
             PRAGMA user_version=8;
         )sql");
     }
+    if (version < 9) {
+        execute(db, R"sql(
+            CREATE TABLE comparison_note(
+                result INTEGER PRIMARY KEY, rev INTEGER NOT NULL,
+                a INTEGER NOT NULL, b INTEGER NOT NULL, profile INTEGER NOT NULL,
+                second INTEGER NOT NULL, transposed INTEGER NOT NULL,
+                line_a INTEGER NOT NULL, line_b INTEGER NOT NULL,
+                name TEXT NOT NULL, author TEXT NOT NULL, tags TEXT NOT NULL,
+                note TEXT NOT NULL, bookmarked INTEGER NOT NULL,
+                FOREIGN KEY(rev,a) REFERENCES entry(rev,ordinal),
+                FOREIGN KEY(rev,b) REFERENCES entry(rev,ordinal)
+            );
+            PRAGMA user_version=9;
+        )sql");
+    }
     return version > 0 && version < Project::schema_version;
 }
 
@@ -246,6 +261,32 @@ template <class T> T tag(std::int64_t value, T last) {
     require(value >= 0 && value <= static_cast<int>(last));
     return static_cast<T>(value);
 }
+constexpr auto note_select =
+    "SELECT result,rev,a,b,profile,second,transposed,line_a,line_b,name,author,tags,note,"
+    "bookmarked FROM comparison_note ORDER BY result DESC";
+
+void validate_note(sqlite3* db, const ComparisonNote& note) {
+    const auto& s = note.selection;
+    tag(static_cast<int>(s.profile), SavedProfile::json_v1);
+    require(s.profile == SavedProfile::lines_v1 || (!s.second && !s.line_a && !s.line_b));
+    require(std::in_range<std::int64_t>(s.line_a) && std::in_range<std::int64_t>(s.line_b));
+    auto bounded = [](const std::string& value, std::size_t limit) {
+        return value.size() <= limit && value.find('\0') == value.npos;
+    };
+    require(bounded(note.name, 160) && bounded(note.author, 128) && bounded(note.tags, 512) &&
+            bounded(note.note, 8192) && note.name.find_first_not_of(" \t\r\n") != note.name.npos &&
+            note.author.find_first_not_of(" \t\r\n") != note.author.npos);
+    require(note.source.number > 0);
+    for (auto ordinal : {note.a, note.b}) {
+        require(ordinal > 0 && std::in_range<std::int64_t>(ordinal));
+        Statement source(db, "SELECT reason,body FROM entry WHERE rev=? AND ordinal=?");
+        source.number(1, note.source.number);
+        source.number(2, static_cast<std::int64_t>(ordinal));
+        require(source.next() && source.integer(0) == -1 &&
+                source.integer(1) == static_cast<int>(har::BodyState::present));
+    }
+}
+
 void validate_field(const har::Field& field) {
     require(field.position > 0 && std::in_range<std::int64_t>(field.position) &&
             !field.name.empty());
@@ -461,6 +502,7 @@ Project::Project(const std::filesystem::path& file, Open mode, std::span<const s
         Statement cases(db, case_select);
         Statement event_revisions(db, "SELECT id,policy FROM event_revision LIMIT 0");
         Statement events(db, event_select);
+        Statement notebook(db, note_select);
         Statement fields(
             db, "SELECT rev,ordinal,side,position,name,state,value FROM saved_field LIMIT 0");
         Statement live_metadata(db, "SELECT id,evicted,generation FROM live_meta");
@@ -718,6 +760,67 @@ har::Snapshot Project::load(const Revision& revision) const {
     load_fields(db, revision.number, result);
     load_timings(db, revision.number, result);
     load_case_ids(db, revision.number, result);
+    return result;
+}
+
+std::int64_t Project::save_note(const ComparisonNote& note) {
+    require(note.source.project == id() && note.result == 0);
+    auto db = storage->db;
+    Transaction tx(db);
+    validate_note(db, note);
+    Statement entry(db,
+                    "INSERT INTO comparison_note(rev,a,b,profile,second,transposed,line_a,"
+                    "line_b,name,author,tags,note,bookmarked) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    entry.number(1, note.source.number);
+    entry.number(2, static_cast<std::int64_t>(note.a));
+    entry.number(3, static_cast<std::int64_t>(note.b));
+    entry.number(4, static_cast<int>(note.selection.profile));
+    entry.number(5, note.selection.second);
+    entry.number(6, note.selection.transposed);
+    entry.number(7, static_cast<std::int64_t>(note.selection.line_a));
+    entry.number(8, static_cast<std::int64_t>(note.selection.line_b));
+    entry.text(9, note.name);
+    entry.text(10, note.author);
+    entry.text(11, note.tags);
+    entry.text(12, note.note);
+    entry.number(13, note.bookmarked);
+    entry.write();
+    const auto result = sqlite3_last_insert_rowid(db);
+    require(result > 0);
+    tx.commit();
+    return result;
+}
+
+std::vector<ComparisonNote> Project::notes() const {
+    auto db = storage->db;
+    Statement rows(db, note_select);
+    std::vector<ComparisonNote> result;
+    auto ordinal = [&](int column) {
+        const auto value = rows.integer(column);
+        require(std::in_range<std::size_t>(value));
+        return static_cast<std::size_t>(value);
+    };
+    auto flag = [&](int column) {
+        const auto value = rows.integer(column);
+        require(value == 0 || value == 1);
+        return value == 1;
+    };
+    while (rows.next()) {
+        ComparisonNote note{
+            {id(), rows.integer(1)},
+            ordinal(2),
+            ordinal(3),
+            {tag(rows.integer(4), SavedProfile::json_v1), flag(5), flag(6), ordinal(7), ordinal(8)},
+            rows.string(9),
+            rows.string(10),
+            rows.string(11),
+            rows.string(12),
+            flag(13),
+            rows.integer(0)};
+        require(note.result > 0);
+        validate_note(db, note);
+        result.push_back(std::move(note));
+    }
     return result;
 }
 

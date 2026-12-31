@@ -1,6 +1,6 @@
 # Project storage
 
-Open one trusted local SQLite file per project with `mapp::Project`. The library initializes an empty database with application ID MAPP and schema version 8 inside a transaction. Unknown versions are refused. The random 128-bit project ID lives in the database, so moving a file preserves its identity. A copy is a copy of the same project. Use a new file to start an independent project.
+Open one trusted local SQLite file per project with `mapp::Project`. The library initializes an empty database with application ID MAPP and schema version 9 inside a transaction. Unknown versions are refused. The random 128-bit project ID lives in the database, so moving a file preserves its identity. A copy is a copy of the same project. Use a new file to start an independent project.
 
 - Version 2 adds the eviction count with a default of zero.
 - Version 3 adds ordered per-side fields. Older revisions have empty field selections.
@@ -9,6 +9,11 @@ Open one trusted local SQLite file per project with `mapp::Project`. The library
 - Version 6 adds a separate bounded live proxy journal and frozen live revisions. Upgrading from version 5 preserves saved fields, approved body provenance and timing. A claimed-current database missing live tables or its single nonnegative metadata row is rejected on reopen.
 - Version 7 stores each [approved case ID](har-v1.md#approved-case-ids) and its source field under the original revision and ordinal. The revision supplies the policy version. Existing observations gain no IDs during migration.
 - Version 8 adds [offline event transcripts](events-v1.md) with their own revisions and source ordinals. Existing projects start with no event transcripts. Importing events leaves the latest HAR and live revisions unchanged.
+- Version 9 adds a separate [project notebook](desktop.md#project-notebook). Existing projects start with no notes. Opening an older project upgrades it in place. Earlier builds that support only versions through 8 will refuse the upgraded file.
+
+`save_note` appends a numbered comparison snapshot in a transaction. Both source ordinals must refer to admitted, present texts in the same committed project revision. The row stores the displayed order, versioned profile, original comparison direction, alignment choice and selected line ordinals (zero on a gap). Other profiles refer to the pair of records. The desktop replays the comparison against those frozen inputs and checks the selection before displaying it. The storage layer validates the references and field shapes and does not run the comparison engine.
+
+`notes()` returns this project's results newest first. Each result has its own number. Saving it does not advance `latest()` or duplicate source text. The snapshot name, author label, comma-separated tags and note are stored as clear text with limits of 160, 128, 512 and 8192 UTF-8 bytes respectively. The author label is supplied by the user. Protect the whole database, including this commentary.
 
 Pass an approved, frozen `har::Snapshot` to `save`. Supply a policy identifier without private details. The writer stores the policy, approved fields and skipped ordinals with reason codes in one transaction. Each successful save returns a fresh project-qualified revision, including when a policy changes. Cancellation before commit returns no revision. Failures throw `ProjectError` without paths or source text. Both leave the last committed revision intact.
 

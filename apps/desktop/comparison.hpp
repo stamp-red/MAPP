@@ -21,6 +21,8 @@ class Comparison final : public QWidget {
     bool flip();
     bool swapSides();
     const mapp::Occurrence* currentLine(bool a) const;
+    std::optional<mapp::ResultSelection> selection() const;
+    bool preview(const Record& a, const Record& b, const mapp::ResultSelection& saved);
     QTableView* table;
 
   private:
@@ -37,6 +39,7 @@ class Comparison final : public QWidget {
     Matcher match;
     quint64 generation = 0;
     bool unavailable = false;
+    bool complete = false;
     mapp::Tie preferred = mapp::Tie::first;
     QLabel *summary, *certainty;
     QComboBox* pairing;

@@ -4,6 +4,7 @@
 #include "mapp/har.hpp"
 #include "mapp/live_exchange.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -19,6 +20,26 @@ struct Revision {
     std::string project;
     std::int64_t number;
     bool operator==(const Revision&) const = default;
+};
+
+// Persisted profile IDs, independent of desktop tab positions.
+enum class SavedProfile { lines_v1 = 0, preserved_v1 = 1, distinct_v1 = 2, json_v1 = 3 };
+struct ResultSelection {
+    SavedProfile profile = SavedProfile::lines_v1;
+    bool second = false, transposed = false;
+    // Displayed Lines v1 occurrences, one-based. Zero means a gap or no line selection.
+    std::size_t line_a = 0, line_b = 0;
+    bool operator==(const ResultSelection&) const = default;
+};
+
+struct ComparisonNote {
+    Revision source;
+    std::size_t a = 0, b = 0; // Displayed A and B source ordinals.
+    ResultSelection selection;
+    std::string name, author, tags, note;
+    bool bookmarked = false;
+    std::int64_t result = 0; // Assigned on insert, scoped to this project.
+    bool operator==(const ComparisonNote&) const = default;
 };
 
 struct ProjectError : std::runtime_error {
@@ -43,7 +64,7 @@ struct LiveAdmission {
 class Project {
   public:
     enum class Open { initialize, existing };
-    static constexpr int schema_version = 8;
+    static constexpr int schema_version = 9;
     // Refuse an active ID before committing any migration, including copies of an open file.
     explicit Project(const std::filesystem::path& file, Open mode = Open::initialize,
                      std::span<const std::string> active = {});
@@ -56,6 +77,10 @@ class Project {
     [[nodiscard]] std::optional<Revision> save(const har::Snapshot& snapshot,
                                                std::stop_token stop = {});
     [[nodiscard]] har::Snapshot load(const Revision& revision) const;
+
+    // Append-only comparison snapshots. These never advance the observation revision.
+    [[nodiscard]] std::int64_t save_note(const ComparisonNote& note);
+    [[nodiscard]] std::vector<ComparisonNote> notes() const;
 
     // One immutable offline transcript per successful import, separate from HTTP history.
     [[nodiscard]] std::variant<har::ArchiveError, EventRevision>
