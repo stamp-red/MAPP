@@ -16,7 +16,7 @@ Compare [before.har](before.har) with [after.har](after.har) by case ID. These f
 
 [selection.json](selection.json) defines the `delivery-v1` exercise. Its local approval applies only to the six files with the listed SHA-256 digests. Check the original bytes with LF line endings before reading any field. For these examples, accept GET with the local label `delivery-options`. Approve the entry extension `_mappCaseId` for correspondence and require both the response status and the ordered `options` array inside the JSON response text. Compare strings exactly, preserving case, repeats and order. The missing text at ordinal 3 of `removed-field.har` was deliberately redacted.
 
-The archive cannot grant itself approval. Keep the one-based ordinal on each side alongside the case ID. Match only a unique ID on both sides, irrespective of timestamp, URL or position. All URLs are inert. This exercise leaves the default [review-v1 policy](../../docs/har-v1.md) unchanged. The [optional case ID review](../../docs/har-v1.md#approved-case-ids) retains these IDs in a project. MAP-110 covers pairing across revisions.
+The archive cannot grant itself approval. Keep the one-based ordinal on each side alongside the case ID. Match only a unique ID on both sides, irrespective of timestamp, URL or position. All URLs are inert. This exercise leaves the default [review-v1 policy](../../docs/har-v1.md) unchanged. The [optional case ID review](../../docs/har-v1.md#approved-case-ids) retains these IDs in a project. Run the [saved case pairing test](../../docs/project.md#pairing-saved-cases) to check the source positions and conflicts after reopening.
 
 ## Incomplete cases
 

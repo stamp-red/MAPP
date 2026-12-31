@@ -40,3 +40,21 @@ For example, an invalid second entry gives `ordinal 2 | entry.invalid`. Open a c
 For oldest-first order, pass a `ViewTimes` map for this exact revision as the second argument. Equal times retain source order. Rows without a timestamp come last in source order. These optional, separately approved times stay in memory. The review-v1 importer still omits absolute times. Omit the map to restore source order and omit the predicate to reveal every saved row.
 
 Call `SavedView::timeline()` to order the view by saved start time with nanosecond precision. It applies the same tie and missing-time rules, and accepts an optional row filter. `select()` still returns source order.
+
+## Pairing saved cases
+
+Call `pair_saved_cases(project, left, right, expected)` from `mapp/case_pairing.hpp` with two saved revisions and the expected case names. Each name must be unique and follow the [case ID rules](har-v1.md#approved-case-ids). Invalid or repeated names raise `std::invalid_argument`. Both revisions must belong to the supplied project. A foreign or unavailable revision raises `ProjectError`.
+
+Each group lists IDs in case-sensitive ASCII order. Within a group the original one-based ordinals refer to the left and right revisions in the result. The order of expectations and any view sorting or filtering have no effect.
+
+| Group | Which saved occurrences it contains |
+| --- | --- |
+| `paired` | Exactly one occurrence of an expected ID on each side. |
+| `duplicate` | All positions of an expected ID repeated on either side, even if the other side is empty. No position wins. |
+| `missing` | An expected ID absent from one or both sides without a duplicate. |
+| `unexpected` | All positions of IDs outside the expected list, including repeats. An empty list puts every named occurrence here. |
+| `unidentified` | Admitted rows without an approved ID, listed separately on each side. |
+
+Skipped rows remain in the import report. A row without an ID cannot fill a gap by position. Pairing establishes correspondence only. A pair still needs separate checks for status, body availability and content.
+
+Run `ctest --preset core-debug -R '^case_pairing$' -V` for the [seven delivery cases](../fixtures/delivery-v1/README.md). For example, `delivery-07` pairs left position 7 with right position 2. In the duplicate variant, `delivery-04` reports left position 4 and right positions 1 and 8.

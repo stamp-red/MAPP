@@ -287,11 +287,14 @@ void entries(Json& reader, Snapshot& snapshot, const Review& review, Limits limi
 }
 } // namespace
 
-bool CaseId::valid() const noexcept {
+bool CaseId::valid_value(std::string_view value) noexcept {
     constexpr std::string_view allowed =
         "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-";
-    return field == case_field && policy == detail_policy && !value.empty() &&
-           value.size() <= 128 && value.find_first_not_of(allowed) == value.npos;
+    return !value.empty() && value.size() <= 128 && value.find_first_not_of(allowed) == value.npos;
+}
+
+bool CaseId::valid() const noexcept {
+    return field == case_field && policy == detail_policy && valid_value(value);
 }
 
 BodyRepresentation Record::representation() const noexcept {
