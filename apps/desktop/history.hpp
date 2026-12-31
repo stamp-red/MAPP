@@ -26,7 +26,7 @@ struct ConditionGroup {
 struct HistoryRules {
     bool any = false;
     std::vector<ConditionGroup> groups;
-    bool matches(const Record&, bool local) const;
+    bool matches(const Record&, bool local, const QString& route = {}) const;
 };
 struct Order {
     QString filter;

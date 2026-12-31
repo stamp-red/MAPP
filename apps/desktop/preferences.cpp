@@ -139,6 +139,12 @@ QString Preferences::retentionPath(const std::string& project) const {
     return path + ".retention/" + QString::fromStdString(project) + ".json";
 }
 
+QString Preferences::searchPath(const std::string& project) const {
+    if (path.isEmpty() || !projectId(project))
+        return {};
+    return path + ".searches/" + QString::fromStdString(project) + ".json";
+}
+
 QString Preferences::workspacePath(const std::string& project) const {
     if (path.isEmpty() || !projectId(project))
         return {};
@@ -158,7 +164,7 @@ bool Preferences::isStoragePath(const QString& candidate) const {
         if (!reserved || normalized->compare(*reserved, sensitivity) == 0)
             return true;
     }
-    for (const auto& directory : {path + ".retention", path + ".workspaces"}) {
+    for (const auto& directory : {path + ".retention", path + ".workspaces", path + ".searches"}) {
         const auto reserved = resolvedPath(directory);
         if (!reserved || normalized->compare(*reserved, sensitivity) == 0 ||
             normalized->startsWith(*reserved + "/", sensitivity))

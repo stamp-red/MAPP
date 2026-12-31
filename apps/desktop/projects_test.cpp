@@ -149,11 +149,230 @@ class ProjectTest : public QObject {
     void casePairing();
     void historyFilter();
     void textSearch();
+    void savedSearch();
     void storageRetention();
     void inaccessibleRetention();
     void staleLargeImportDoesNotCrossProjects_data();
     void staleLargeImportDoesNotCrossProjects();
 };
+
+void ProjectTest::savedSearch() {
+    applyTheme();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    Preferences prefs(root.filePath("preferences.json"));
+    QVERIFY(prefs.edit("appearance.theme", Scope::user, "", std::string("dark")).isEmpty());
+    const auto path = root.filePath("deliveries.db");
+    const auto old = root.filePath("earlier.db");
+    Snapshot sample;
+    auto add = [&](size_t ordinal, int status, std::string route, std::string text) {
+        sample.rows.push_back({ordinal, "GET", route, status, 10, mapp::har::MediaType::text_plain,
+                               mapp::har::BodyState::present, text});
+    };
+    add(1, 404, "delivery", "ready");
+    sample.skipped = {{2, mapp::har::Reason::excluded}};
+    add(3, 200, "delivery", "ready · sample-only");
+    add(4, 201, "delivery", "Ready");
+    add(5, 202, "returns", "ready");
+    add(6, 200, "delivery", "ready ready");
+    add(7, 202, "delivery", "ready");
+    sample.rows.front().evidence = mapp::har::PreservedBytes{"raw-only"};
+    QString storage;
+    {
+        mapp::Project file(QFile(path).filesystemFileName());
+        storage = prefs.searchPath(file.id());
+        QVERIFY(prefs.isStoragePath(storage));
+        const auto key = file.save(sample).value();
+        QVERIFY(file.save_note({key, 1, 3, {}, "Guide", "Reviewer", "", "ready"}));
+    }
+    QVERIFY(QFile::copy(path, old));
+    {
+        mapp::Project file(QFile(path).filesystemFileName());
+        QVERIFY(file.save(sample));
+    }
+    QDialog* dialog = nullptr;
+    QComboBox *scope = nullptr, *names = nullptr;
+    QLineEdit* term = nullptr;
+    QCheckBox *sensitive = nullptr, *filter = nullptr;
+    QLabel* status = nullptr;
+    QTreeWidget* results = nullptr;
+    auto open = [&](Workspace& w) {
+        focus(w);
+        QTest::keyClick(history(w), Qt::Key_F, Qt::ControlModifier | Qt::AltModifier);
+        dialog = w.findChild<QDialog*>("textSearch");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->isActiveWindow());
+        scope = dialog->findChild<QComboBox*>();
+        names = dialog->findChild<QComboBox*>("savedSearches");
+        term = dialog->findChild<QLineEdit*>();
+        sensitive = dialog->findChild<QCheckBox*>();
+        filter = dialog->findChild<QCheckBox*>("searchFilter");
+        status = dialog->findChild<QLabel*>("searchStatus");
+        results = dialog->findChild<QTreeWidget*>();
+        QVERIFY(names && term && scope && sensitive && filter && status && results);
+    };
+    auto button = [&](QString id) { return dialog->findChild<QPushButton*>(id); };
+    auto name = [&](QString action, QString value) {
+        QVERIFY(button(action)->isEnabled());
+        button(action)->click();
+        QTRY_VERIFY(qobject_cast<QInputDialog*>(QApplication::activeModalWidget()));
+        auto* prompt = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+        prompt->setTextValue(value);
+        prompt->accept();
+        QTRY_VERIFY(dialog->isActiveWindow());
+    };
+    auto run = [&](int expected) {
+        QTest::keyClick(term, Qt::Key_Return);
+        QTRY_VERIFY(status->text().startsWith("Complete"));
+        QCOMPARE(results->topLevelItemCount(), expected);
+    };
+    auto project = [&] {
+        scope->setCurrentIndex(scope->findText("Project", Qt::MatchStartsWith));
+        QVERIFY(scope->currentText().startsWith("Project"));
+    };
+    {
+        Workspace w(prefs);
+        QVERIFY(w.openProject(path));
+        focus(w);
+        w.findChild<QLineEdit*>("filter")->setText("Delivery");
+        QTest::keyClick(history(w), Qt::Key_F, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        auto* builder = QApplication::activeModalWidget();
+        QCOMPARE(builder->objectName(), "historyFilter");
+        for (auto* edit : builder->findChildren<QLineEdit*>())
+            edit->setText(edit->accessibleName() == "Minimum" ? "200" : "299");
+        builder->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Apply)->click();
+        QTRY_VERIFY(w.isActiveWindow());
+        QCOMPARE(model(w).rowCount(), 4);
+        history(w)->setCurrentIndex(model(w).index(model(w).position({model(w).revision(), 3}), 0));
+        open(w);
+        QCOMPARE(names->count(), 1);
+        QVERIFY(filter->isVisible());
+        filter->setChecked(true);
+        sensitive->setChecked(true);
+        term->setText("ready");
+        scope->setCurrentIndex(0);
+        name("saveSearch", "One row");
+        scope->setCurrentIndex(1);
+        name("saveSearch", "One snapshot");
+        project();
+        // Save before running. Rename and duplicate use the stored criteria.
+        name("saveSearch", "Initial");
+        term->setText("unsaved");
+        name("renameSearch", "Delivery checks");
+        QCOMPARE(term->text(), "ready");
+        name("duplicateSearch", "Copy");
+        QCOMPARE(names->currentText(), "Copy");
+        QCOMPARE(names->count(), 5);
+        name("renameSearch", "One row");
+        QCOMPARE(names->currentText(), "Copy");
+        button("deleteSearch")->click();
+        auto* confirm = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        QVERIFY(confirm);
+        QCOMPARE(confirm->standardButton(confirm->defaultButton()), QMessageBox::Cancel);
+        confirm->button(QMessageBox::Yes)->click();
+        QCOMPARE(names->count(), 4);
+        QCOMPARE(names->currentIndex(), 0);
+        QCOMPARE(names->findText("Initial"), -1);
+        QCOMPARE(names->findText("Copy"), -1);
+    }
+    const auto criteria = contents(storage);
+    QVERIFY(criteria.contains("ready"));
+    for (auto marker : {"raw-only", "sample-only", "Reviewer", "unsaved", "matches"})
+        QVERIFY(!criteria.contains(marker));
+    {
+        mapp::Project file(QFile(path).filesystemFileName());
+        QVERIFY(file.save(sample));
+        QVERIFY(file.save_note({file.latest().value(), 1, 3, {}, "New", "Reviewer", "", "ready"}));
+    }
+    {
+        Workspace w(prefs);
+        QVERIFY(w.openProject(path));
+        open(w);
+        QCOMPARE(names->count(), 4);
+        names->setCurrentText("One row");
+        QVERIFY(scope->currentText().startsWith("Pinned selection"));
+        run(1);
+        QCOMPARE(results->topLevelItem(0)->text(0), "r2");
+        QCOMPARE(results->topLevelItem(0)->text(1), "Row #3");
+        names->setCurrentText("One snapshot");
+        QVERIFY(scope->currentText().startsWith("Pinned snapshot"));
+        run(3);
+        QCOMPARE(results->topLevelItem(0)->text(0), "r2");
+        names->setCurrentText("Delivery checks");
+        QCOMPARE(results->topLevelItemCount(), 0);
+        QVERIFY(scope->currentText().startsWith("Pinned project"));
+        QCOMPARE(term->text(), "ready");
+        QVERIFY(filter->isVisible() && filter->isChecked() && sensitive->isChecked());
+        run(6);
+        QVERIFY(status->text().contains("8 matches"));
+        if (auto folder = qEnvironmentVariable("MAPP_SHOTS"); !folder.isEmpty())
+            QVERIFY(dialog->grab().save(folder + "/saved-search.png"));
+        filter->setChecked(false);
+        run(11); // Two snapshots, five rows each and one original note.
+        filter->setChecked(true);
+        project();
+        run(9);
+        QVERIFY(status->text().contains("12 matches"));
+        QCOMPARE(results->topLevelItem(8)->text(0), "r3");
+        QCOMPARE(contents(storage), criteria);
+    }
+    {
+        mapp::Project writer(QFile(path).filesystemFileName());
+        Workspace w(prefs);
+        QTimer::singleShot(30, &w, [] {
+            auto* prompt = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            QVERIFY(prompt);
+            for (auto* action : prompt->buttons())
+                if (action->text() == "Open read-only") {
+                    action->click();
+                    return;
+                }
+            prompt->reject();
+            QFAIL("No read-only choice");
+        });
+        QVERIFY(w.openProject(path));
+        open(w);
+        names->setCurrentText("One row");
+        run(1);
+        for (auto action : {"saveSearch", "renameSearch", "duplicateSearch", "deleteSearch"})
+            QVERIFY(!button(action)->isEnabled());
+        QCOMPARE(contents(storage), criteria);
+    }
+    {
+        Workspace w(prefs);
+        QVERIFY(w.createProject(root.filePath("other.db")));
+        open(w);
+        QCOMPARE(names->count(), 1);
+    }
+    {
+        Workspace w(prefs);
+        QVERIFY(w.openProject(old));
+        open(w);
+        names->setCurrentText("One snapshot");
+        QTest::keyClick(term, Qt::Key_Return);
+        QTRY_VERIFY(status->text().startsWith("Incomplete · Pinned source unavailable"));
+        QCOMPARE(results->topLevelItemCount(), 0);
+        QVERIFY(scope->currentText().startsWith("Pinned snapshot"));
+        project();
+        run(3);
+        QCOMPARE(results->topLevelItem(0)->text(0), "r1");
+        // Preserve concurrent changes and fail closed on a malformed store.
+        writeFile(storage, "{}");
+        name("saveSearch", "Concurrent");
+        QVERIFY(dialog->findChild<QLabel*>("savedSearchMessage")->isVisible());
+        QCOMPARE(contents(storage), "{}");
+    }
+    {
+        Workspace w(prefs);
+        QVERIFY(w.openProject(path));
+        open(w);
+        QCOMPARE(names->count(), 1);
+        QVERIFY(!button("saveSearch")->isEnabled());
+        term->setText("sample-only");
+        run(1);
+    }
+}
 
 void ProjectTest::textSearch() {
     applyTheme();
