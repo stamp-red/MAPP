@@ -25,7 +25,13 @@ does not preserve insignificant raw header whitespace.
 | `/cookie` | `200`, two `Set-Cookie` fields | Cookie input and repeated response fields |
 | `/repeat` | `200`, two `X-Repeat` fields | Ordered repeated request and response fields |
 | `/binary` | `200`, body bytes `00 ff 4f 4b` | Exact binary request and response bodies |
+| `/large-upload` | `201` after a binary upload over 2 MiB | Origin observes the first 16 KiB before the client sends the rest; only this endpoint raises the fixture's body limit to 3 MiB |
+| `/large-binary` | `200`, deterministic binary body over 2 MiB | Exact bytes and content length survive HTTP and inspected HTTPS forwarding |
+| `/large-binary?gate=first-chunk` | First 16 KiB, then gated remainder | Client receives the first bytes before the origin is released to send the rest |
+| `/encoded-binary` | `200`, gzip encoded synthetic binary | Content encoding metadata and the encoded bytes survive forwarding |
+| `/slow-stream` | `200`, 64 MiB offered in 16 KiB writes | A client that stops reading backpressures the origin; cancellation closes the transfer before completion |
 | `/events` | `200`, two chunked SSE events | First event arrives before the test releases the second |
+| `/response-head-huge-length`, `/response-304-huge-length` | No body, advertised length one byte over 128 MiB | Header-only responses are not rejected as oversized transfers |
 | `/disconnect` | Advertises 12 bytes, sends `part` | Client sees `IncompleteRead` with exactly four partial bytes |
 
 Both HTTP and HTTPS run the same endpoint checks. The HTTPS client trusts only
@@ -78,3 +84,7 @@ history, negative authorization, cancellation, and offline project reopen
 against the owned origin transcript. Editing, replay, HTTP/2, and WebSocket
 workflow tests remain later tasks. Fixture-only responses are not evidence
 that MAPP forwarded an exchange.
+
+The MAP-183 product integration test uses the large and streaming endpoints
+through the real proxy host. The fixture retains exact body bytes for assertions;
+its memory use is separate from MAPP's bounded capture and transfer limits.

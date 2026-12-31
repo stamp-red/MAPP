@@ -352,12 +352,16 @@ bool can_refine(const LiveBody& before, const LiveBody& after) {
            (!before.known_total || before.known_total == after.known_total);
 }
 
+bool can_refine(const LiveRequest& before, const LiveRequest& after) {
+    return before.method == after.method && before.target == after.target &&
+           before.headers == after.headers && can_refine(before.body, after.body);
+}
+
 bool can_refine(const std::optional<LiveRequest>& before,
                 const std::optional<LiveRequest>& after) {
     if (!before)
         return true;
-    return after && before->method == after->method && before->target == after->target &&
-           before->headers == after->headers && can_refine(before->body, after->body);
+    return after && can_refine(*before, *after);
 }
 
 bool can_refine(const std::optional<LiveResponse>& before,
@@ -615,7 +619,11 @@ LiveExchange Project::update_live(const LiveExchange& exchange) {
     auto db = storage->db;
     Transaction tx(db);
     const auto prior = journal_row(db, proposed.id);
-    require(prior.start == proposed.start && prior.outcome == LiveOutcome::in_flight &&
+    auto prior_start = prior.start;
+    prior_start.original_request.body = proposed.start.original_request.body;
+    require(prior_start == proposed.start &&
+            can_refine(prior.start.original_request, proposed.start.original_request) &&
+            prior.outcome == LiveOutcome::in_flight &&
             can_refine(prior.transmitted_request, proposed.transmitted_request) &&
             can_refine(prior.received_response, proposed.received_response) &&
             can_refine(prior.delivered_response, proposed.delivered_response));

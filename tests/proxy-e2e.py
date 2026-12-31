@@ -8,6 +8,7 @@ live history. MAP-179 passthrough and MAP-181 HTTPS inspection are separate mode
 from __future__ import annotations
 
 import queue
+import gzip
 import http.client
 import socket
 import ssl
@@ -355,6 +356,22 @@ class EarlyTlsClient:
 
 
 class RealProductHttpTests(unittest.TestCase):
+    def test_head_and_304_may_advertise_more_than_transfer_limit_without_a_body(self):
+        with fixture.OriginFixture("header-only-length") as origin, \
+                ProductHost(origin.port("http")) as host:
+            for method, path, expected_status in (
+                ("HEAD", "/response-head-huge-length", 200),
+                ("GET", "/response-304-huge-length", 304),
+            ):
+                with self.subTest(method=method, path=path):
+                    status, headers, body = fixture.request_via_proxy_once(
+                        origin, "http", host.port, method, path, proxy_headers=VALID_AUTH)
+                    self.assertEqual((status, body), (expected_status, b""))
+                    self.assertIn(("Content-Length",
+                                   str(fixture.OVER_TRANSFER_LIMIT_LENGTH)), headers)
+            self.assertEqual(len(origin.transcript.snapshot()), 2)
+            wait_for_active(host, 0)
+
     def test_chunked_304_has_no_wire_body_before_next_response(self):
         with fixture.OriginFixture("not-modified-A") as origin, \
                 ProductHost(origin.port("http")) as host:
@@ -737,7 +754,7 @@ class RealProductHttpTests(unittest.TestCase):
 
             oversized_length = (b"POST http://" + authority + b"/upload HTTP/1.1\r\n"
                                 + b"Host: " + authority + b"\r\n" + auth_line
-                                + b"Content-Length: 1048577\r\n\r\n")
+                                + b"Content-Length: 134217729\r\n\r\n")
             self.assertEqual(raw_status(host.port, oversized_length), 413)
             self.assertEqual(allowed.accepted_connections("http"), before_accepts)
 
@@ -835,6 +852,281 @@ class RealProductHttpTests(unittest.TestCase):
             stopped = host.command("STOP", "STOPPED").split()
             self.assertEqual(stopped[1:], ["drained", "0", "0"])
             fixture.assert_ports_released((host.port,))
+
+
+class RealProductStreamingTests(unittest.TestCase):
+    @staticmethod
+    def _linux_rss_kib(pid: int) -> Optional[int]:
+        if not sys.platform.startswith("linux"):
+            return None
+        status = (Path("/proc") / str(pid) / "status").read_text(encoding="ascii")
+        for line in status.splitlines():
+            if line.startswith("VmRSS:"):
+                return int(line.split()[1])
+        raise AssertionError("Linux process status has no VmRSS field")
+
+    @staticmethod
+    def _client(host: ProductHost, origin: fixture.OriginFixture,
+                transport: str, public_ca: Path):
+        if transport == "https":
+            connection = inspected_tls_connection(host, origin.port("https"), public_ca)
+            authority = f"localhost:{origin.port('https')}".encode("ascii")
+            target = b""
+            auth = b""
+        else:
+            connection = socket.create_connection((fixture.HOST, host.port),
+                                                  timeout=fixture.SOCKET_TIMEOUT)
+            authority = f"127.0.0.1:{origin.port('http')}".encode("ascii")
+            target = b"http://" + authority
+            auth = b"Proxy-Authorization: Bearer " + TEST_TOKEN.encode("ascii") + b"\r\n"
+        connection.settimeout(fixture.SOCKET_TIMEOUT)
+        return connection, authority, target, auth
+
+    def test_large_binary_transfer_and_content_encoding_over_http_and_https(self):
+        payload = fixture.large_binary_body()
+        self.assertGreater(len(payload), 2 * 1024 * 1024)
+        with tempfile.TemporaryDirectory(prefix="mapp-stream-e2e-") as directory, \
+                fixture.OriginFixture("large-transfer", "inspection_origin_valid") as origin:
+            ca_store, public_ca, origin_ca = RealProductInspectionTests.paths(directory)
+            with ProductHost(origin.port("http"), inspect_port=origin.port("https"),
+                             origin_ca=origin_ca, ca_store=ca_store, public_ca=public_ca) as host:
+                for transport in ("http", "https"):
+                    with self.subTest(transport=transport):
+                        connection, authority, target, auth = self._client(
+                            host, origin, transport, public_ca)
+                        with connection:
+                            connection.sendall(
+                                b"POST " + target + b"/large-upload HTTP/1.1\r\n"
+                                + b"Host: " + authority + b"\r\n" + auth
+                                + b"Content-Type: application/octet-stream\r\n"
+                                + b"Content-Length: " + str(len(payload)).encode("ascii")
+                                + b"\r\nConnection: close\r\n\r\n" + payload)
+                            response = http.client.HTTPResponse(connection)
+                            response.begin()
+                            self.assertEqual((response.status, response.read()),
+                                             (201, b"UPLOADED"))
+                        received = origin.transcript.snapshot()[-1]
+                        self.assertEqual(received.body, payload)
+                        self.assertEqual(received.transport, transport)
+                        self.assertFalse(any(name.lower() == "proxy-authorization"
+                                             for name, _ in received.headers))
+
+                        chunks = (payload[index:index + fixture.STREAM_CHUNK]
+                                  for index in range(0, len(payload), fixture.STREAM_CHUNK))
+                        wire_body = b"".join(
+                            f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n"
+                            for chunk in chunks) + b"0\r\nX-End: yes\r\n\r\n"
+                        connection, authority, target, auth = self._client(
+                            host, origin, transport, public_ca)
+                        with connection:
+                            connection.sendall(
+                                b"POST " + target + b"/large-upload HTTP/1.1\r\n"
+                                + b"Host: " + authority + b"\r\n" + auth
+                                + b"Transfer-Encoding: chunked\r\nTrailer: X-End\r\n"
+                                + b"Connection: close\r\n\r\n" + wire_body)
+                            response = http.client.HTTPResponse(connection)
+                            response.begin()
+                            self.assertEqual((response.status, response.read()),
+                                             (201, b"UPLOADED"))
+                        received = origin.transcript.snapshot()[-1]
+                        self.assertEqual(received.body, payload)
+                        self.assertEqual(received.trailers, (("X-End", "yes"),))
+                        self.assertFalse(any(name.lower() == "proxy-authorization"
+                                             for name, _ in received.headers))
+
+                        connection, authority, target, auth = self._client(
+                            host, origin, transport, public_ca)
+                        with connection:
+                            connection.sendall(b"GET " + target + b"/large-binary HTTP/1.1\r\n"
+                                               + b"Host: " + authority + b"\r\n" + auth
+                                               + b"Connection: close\r\n\r\n")
+                            response = http.client.HTTPResponse(connection)
+                            response.begin()
+                            self.assertEqual(response.status, 200)
+                            self.assertEqual(response.getheader("Content-Type"),
+                                             "application/octet-stream")
+                            self.assertEqual(int(response.getheader("Content-Length")),
+                                             len(payload))
+                            self.assertEqual(response.read(), payload)
+
+                        connection, authority, target, auth = self._client(
+                            host, origin, transport, public_ca)
+                        with connection:
+                            connection.sendall(b"GET " + target + b"/encoded-binary HTTP/1.1\r\n"
+                                               + b"Host: " + authority + b"\r\n" + auth
+                                               + b"Connection: close\r\n\r\n")
+                            response = http.client.HTTPResponse(connection)
+                            response.begin()
+                            encoded = response.read()
+                            self.assertEqual(response.status, 200)
+                            self.assertEqual(response.getheader("Content-Encoding"), "gzip")
+                            self.assertEqual(int(response.getheader("Content-Length")),
+                                             len(encoded))
+                            self.assertEqual(gzip.decompress(encoded),
+                                             b"MAPP synthetic binary\x00\xff" * 128)
+                self.assertEqual(len(origin.transcript.snapshot()), 8)
+                wait_for_active(host, 0)
+
+    def test_large_download_reaches_client_before_origin_releases_remainder(self):
+        payload = fixture.large_binary_body()
+        with tempfile.TemporaryDirectory(prefix="mapp-stream-e2e-") as directory, \
+                fixture.OriginFixture("incremental-download", "inspection_origin_valid") as origin:
+            ca_store, public_ca, origin_ca = RealProductInspectionTests.paths(directory)
+            with ProductHost(origin.port("http"), inspect_port=origin.port("https"),
+                             origin_ca=origin_ca, ca_store=ca_store, public_ca=public_ca) as host:
+                for transport in ("http", "https"):
+                    with self.subTest(transport=transport):
+                        origin.first_download_chunk_sent.clear()
+                        origin.release_download.clear()
+                        connection, authority, target, auth = self._client(
+                            host, origin, transport, public_ca)
+                        try:
+                            connection.sendall(
+                                b"GET " + target + b"/large-binary?gate=first-chunk HTTP/1.1\r\n"
+                                + b"Host: " + authority + b"\r\n" + auth
+                                + b"Connection: close\r\n\r\n")
+                            response = http.client.HTTPResponse(connection)
+                            response.begin()
+                            self.assertEqual(response.status, 200)
+                            self.assertEqual(int(response.getheader("Content-Length")),
+                                             len(payload))
+                            self.assertTrue(origin.first_download_chunk_sent.wait(2.0))
+                            self.assertEqual(response.read(fixture.STREAM_CHUNK),
+                                             payload[:fixture.STREAM_CHUNK])
+                            self.assertFalse(origin.release_download.is_set())
+                            origin.release_download.set()
+                            self.assertEqual(response.read(), payload[fixture.STREAM_CHUNK:])
+                        finally:
+                            origin.release_download.set()
+                            connection.close()
+                self.assertEqual(len(origin.transcript.snapshot()), 2)
+                wait_for_active(host, 0)
+
+    def test_upload_and_sse_forward_before_each_message_completes(self):
+        payload = fixture.large_binary_body()
+        with tempfile.TemporaryDirectory(prefix="mapp-stream-e2e-") as directory, \
+                fixture.OriginFixture("incremental", "inspection_origin_valid") as origin:
+            ca_store, public_ca, origin_ca = RealProductInspectionTests.paths(directory)
+            with ProductHost(origin.port("http"), inspect_port=origin.port("https"),
+                             origin_ca=origin_ca, ca_store=ca_store, public_ca=public_ca) as host:
+                for transport in ("http", "https"):
+                    with self.subTest(transport=transport):
+                        origin.first_upload_chunk.clear()
+                        previous_rows = len(origin.transcript.snapshot())
+                        connection, authority, target, auth = self._client(
+                            host, origin, transport, public_ca)
+                        with connection:
+                            connection.sendall(
+                                b"POST " + target + b"/large-upload HTTP/1.1\r\n"
+                                + b"Host: " + authority + b"\r\n" + auth
+                                + b"Content-Length: " + str(len(payload)).encode("ascii")
+                                + b"\r\nConnection: close\r\n\r\n"
+                                + payload[:fixture.STREAM_CHUNK])
+                            self.assertTrue(origin.first_upload_chunk.wait(2.0),
+                                            "origin must receive first upload bytes before client sends rest")
+                            self.assertEqual(len(origin.transcript.snapshot()), previous_rows)
+                            connection.sendall(payload[fixture.STREAM_CHUNK:])
+                            response = http.client.HTTPResponse(connection)
+                            response.begin()
+                            self.assertEqual((response.status, response.read()),
+                                             (201, b"UPLOADED"))
+                        self.assertEqual(origin.transcript.snapshot()[-1].body, payload)
+
+                        origin.first_event_sent.clear()
+                        origin.release_events.clear()
+                        connection, authority, target, auth = self._client(
+                            host, origin, transport, public_ca)
+                        try:
+                            connection.sendall(b"GET " + target + b"/events HTTP/1.1\r\n"
+                                               + b"Host: " + authority + b"\r\n" + auth
+                                               + b"Connection: close\r\n\r\n")
+                            response = http.client.HTTPResponse(connection)
+                            response.begin()
+                            self.assertEqual(response.status, 200)
+                            self.assertEqual(response.getheader("Content-Type"),
+                                             "text/event-stream")
+                            self.assertTrue(origin.first_event_sent.wait(2.0))
+                            self.assertEqual(response.read(len(b"data: one\n\n")),
+                                             b"data: one\n\n")
+                            self.assertFalse(origin.release_events.is_set())
+                            origin.release_events.set()
+                            self.assertEqual(response.read(), b"data: two\n\n")
+                        finally:
+                            origin.release_events.set()
+                            connection.close()
+                wait_for_active(host, 0)
+
+    def test_slow_consumer_backpressure_and_client_cancellation(self):
+        with fixture.OriginFixture("slow-consumer") as origin, \
+                ProductHost(origin.port("http")) as host:
+            authority = f"127.0.0.1:{origin.port('http')}".encode("ascii")
+            # Let sanitizer and HTTP libraries initialize before taking
+            # the RSS baseline. The transfer assertion measures growth from
+            # the streaming workload, not first-use runtime allocations.
+            self.assertEqual(raw_status(
+                host.port,
+                b"GET http://" + authority + b"/ok HTTP/1.1\r\n"
+                + b"Host: " + authority + b"\r\n"
+                + b"Proxy-Authorization: Bearer " + TEST_TOKEN.encode("ascii")
+                + b"\r\nConnection: close\r\n\r\n"), 200)
+            wait_for_active(host, 0)
+            initial_rss = self._linux_rss_kib(host.process.pid)
+            connection = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            connection.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            connection.settimeout(fixture.SOCKET_TIMEOUT)
+            try:
+                connection.connect((fixture.HOST, host.port))
+                connection.sendall(b"GET http://" + authority + b"/slow-stream HTTP/1.1\r\n"
+                                   + b"Host: " + authority + b"\r\n"
+                                   + b"Proxy-Authorization: Bearer "
+                                   + TEST_TOKEN.encode("ascii")
+                                   + b"\r\nConnection: close\r\n\r\n")
+                response = http.client.HTTPResponse(connection)
+                response.begin()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(int(response.getheader("Content-Length")),
+                                 fixture.SLOW_RESPONSE_SIZE)
+                time.sleep(0.25)
+                self.assertFalse(origin.slow_response_finished.is_set(),
+                                 "origin must be backpressured while client is not reading")
+                self.assertEqual(host.status(), ("running", 1, host.port))
+                if initial_rss is not None:
+                    current_rss = self._linux_rss_kib(host.process.pid)
+                    self.assertLessEqual(
+                        current_rss - initial_rss, 16 * 1024,
+                        "stalled 64 MiB transfer must keep warmed proxy RSS growth below 16 MiB "
+                        f"(baseline={initial_rss} KiB, current={current_rss} KiB)")
+            finally:
+                if "response" in locals():
+                    response.close()
+                connection.close()
+            wait_for_active(host, 0)
+            self.assertTrue(origin.slow_response_cancelled.wait(fixture.SOCKET_TIMEOUT),
+                            "client cancellation must close the owned origin transfer")
+            self.assertFalse(origin.slow_response_finished.is_set())
+
+    def test_idle_upload_timeout_closes_incomplete_exchange(self):
+        with fixture.OriginFixture("upload-timeout") as origin, \
+                ProductHost(origin.port("http")) as host:
+            authority = f"127.0.0.1:{origin.port('http')}".encode("ascii")
+            with socket.create_connection((fixture.HOST, host.port),
+                                          timeout=fixture.SOCKET_TIMEOUT) as connection:
+                connection.settimeout(fixture.SOCKET_TIMEOUT * 2)
+                connection.sendall(
+                    b"POST http://" + authority + b"/large-upload HTTP/1.1\r\n"
+                    + b"Host: " + authority + b"\r\n"
+                    + b"Proxy-Authorization: Bearer " + TEST_TOKEN.encode("ascii")
+                    + b"\r\nContent-Length: 131072\r\nConnection: close\r\n\r\n"
+                    + b"X" * fixture.STREAM_CHUNK)
+                self.assertTrue(origin.first_upload_chunk.wait(2.0))
+                began = time.monotonic()
+                try:
+                    self.assertEqual(connection.recv(1), b"")
+                except (ConnectionResetError, ConnectionAbortedError):
+                    pass
+                self.assertLess(time.monotonic() - began, 7.0)
+            self.assertEqual(origin.transcript.snapshot(), ())
+            wait_for_active(host, 0)
 
 
 class RealProductConnectTests(unittest.TestCase):

@@ -125,6 +125,41 @@ void check_projection(const LiveExchange& row) {
           "body metadata records omitted range without bytes");
 }
 
+void refine_streamed_original_without_rewriting_identity() {
+    TempProject temporary;
+    LiveRevision revision;
+    {
+        Project project(temporary.file);
+        LiveHistory live(project, project.reserve_live_generation());
+        auto admitted = request(project, 1, 1, "/stream");
+        admitted.original_request.body =
+            {LiveBodyAvailability::incomplete_transfer, 0, 0, 2, {}};
+        const auto id = live.start(admitted);
+        live.request_observed(id, {LiveBodyAvailability::incomplete_transfer, 1, 0, 2, {}});
+        check(live.snapshot().rows.front().start.original_request.body.observed_bytes == 1,
+              "live original body counter advances before upload completion");
+        auto altered = live.snapshot().rows.front();
+        altered.start.original_request.method = "DELETE";
+        rejected([&] { (void)project.update_live(altered); },
+                 "stream progress cannot rewrite original request identity");
+        live.request_observed(id, {LiveBodyAvailability::omitted_by_policy, 2, 0, 2, {}});
+        live.request_transmitted(id, admitted.original_request);
+        live.response_received(id, response(200, 0, 0));
+        live.response_delivered(id, response(200, 0, 0));
+        live.finish(id, LiveOutcome::complete, 1.0);
+        check(live.snapshot().rows.front().start.original_request.body.observed_bytes == 2,
+              "completed original body count stays separate from sent revision");
+        revision = live.freeze();
+    }
+    Project reopened(temporary.file, Project::Open::existing);
+    const auto row = reopened.load_live(revision).rows.front();
+    check(row.start.original_request.body.observed_bytes == 2 &&
+          row.start.original_request.body.availability ==
+              LiveBodyAvailability::omitted_by_policy &&
+          row.start.original_request.method == "GET",
+          "streamed original progress survives frozen offline reopen");
+}
+
 void exercise_live_project() {
     TempProject temporary;
     LiveRevision frozen;
@@ -398,6 +433,7 @@ void migrate_v5_without_losing_saved_history() {
 int main() {
     try {
         exercise_live_project();
+        refine_streamed_original_without_rewriting_identity();
         admission_limit_and_recovery();
         recover_after_failed_finish();
         generation_without_requests();

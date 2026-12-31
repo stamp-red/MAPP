@@ -235,7 +235,7 @@ The self-hosted Linux service has a separate deployment gate. The 24 tasks do no
 - [x] [MAP-180] **M2** · Implement local CA lifecycle and explicit trust installation and removal instructions for supported systems and browsers. Use established TLS libraries and supported trust mechanisms.
 - [x] [MAP-181] **M2** · Add HTTPS termination for configured clients, origin TLS verification, SNI, connection diagnostics and explicit private test trust stores. Report clients that do not accept local trust without bypassing their protections.
 - [x] [MAP-182] **M2** · Feed live HTTP and HTTPS exchanges into the shared history model. Retain original and transmitted revisions separately, account for dropped or incomplete messages, and mark omitted body ranges.
-- [ ] [MAP-183] **M2** · Support incremental transfer, binary content, content-encoding metadata and bounded capture for long-running streams. Distinguish a display or capture limit from a network transfer failure.
+- [x] [MAP-183] **M2** · Support incremental transfer, binary content, content-encoding metadata and bounded capture for long-running streams. Distinguish a display or capture limit from a network transfer failure. [Streaming contract](docs/proxy-streaming.md)
 
 #### Interception and desktop integration
 

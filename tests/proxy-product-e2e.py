@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
+import gzip
 import http.client
 import json
 import os
@@ -595,6 +596,206 @@ class ProductProxyHistoryTests(unittest.TestCase):
             for file in root.glob("project.db*"):
                 self.assertNotIn(QUERY_SECRET.encode("ascii"), file.read_bytes())
 
+    def test_large_binary_and_encoded_http_https_history_reopens(self):
+        payload = fixture.large_binary_body()
+        self.assertGreater(len(payload), 2 * 1024 * 1024)
+        decoded = b"MAPP synthetic binary\x00\xff" * 128
+        with product_directory() as root, \
+                fixture.OriginFixture("product-large-history-A",
+                                      "inspection_origin_valid") as origin:
+            project = root / "project.db"
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            public_ca = root / "public-local-ca.crt"
+            origin_ca = fixture.inspection_origin_roles()["inspection_origin_valid"]["trust_certificate"]
+            with ProductProxy(project, token_file, origin, root / "installation-ca",
+                              public_ca, origin_ca) as product:
+                def project_storage_bytes() -> int:
+                    # Include SQLite's WAL and sidecars on each platform.
+                    return sum(path.stat().st_size for path in root.glob("project.db*")
+                               if path.is_file())
+
+                initial_storage = project_storage_bytes()
+                largest_storage = initial_storage
+                expected = []
+                for scheme in ("http", "https"):
+                    for method, path, request_body, status, response_body in (
+                            ("POST", "/large-upload", payload, 201, b"UPLOADED"),
+                            ("GET", "/large-binary", b"", 200, payload),
+                            ("GET", "/encoded-binary", b"", 200, None)):
+                        if scheme == "http":
+                            actual_status, headers, actual_body = fixture.request_via_proxy_once(
+                                origin, scheme, product.port, method, path, body=request_body,
+                                proxy_headers=(("Proxy-Authorization", "Bearer " + TOKEN),))
+                            if path == "/encoded-binary":
+                                self.assertIn(("Content-Encoding", "gzip"), headers)
+                        else:
+                            actual_status, actual_body = inspected_request(
+                                product.port, origin.port("https"), public_ca,
+                                method, path, request_body)
+                        self.assertEqual(actual_status, status)
+                        if path == "/encoded-binary":
+                            self.assertEqual(gzip.decompress(actual_body), decoded)
+                        else:
+                            self.assertEqual(actual_body, response_body)
+                        expected.append((scheme, method, path, request_body, actual_body))
+                        largest_storage = max(largest_storage, project_storage_bytes())
+
+                wait_for_idle(product)
+                live = product.command("HISTORY", "history")
+                self.assertEqual((live["admitted"], live["retained"], live["visible"]),
+                                 (6, 6, 6))
+                self.assertEqual(len(origin.transcript.snapshot()), 6)
+                for row, (scheme, method, path, request_body, response_body) in zip(
+                        live["rows"], expected):
+                    with self.subTest(scheme=scheme, path=path):
+                        self.assertEqual((row["scheme"], row["outcome"]),
+                                         (scheme, "complete"))
+                        self.assertEqual(row["transmitted_request"]["method"], method)
+                        self.assertEqual(row["transmitted_request"]["target"], path)
+                        self.assertEqual(row["received_response"]["status"],
+                                         201 if method == "POST" else 200)
+                        self.assertEqual(row["delivered_response"]["status"],
+                                         row["received_response"]["status"])
+                        self.assertEqual(row["transmitted_request"]["body"]["observed_bytes"],
+                                         len(request_body))
+                        for response_key in ("received_response", "delivered_response"):
+                            body = row[response_key]["body"]
+                            self.assertEqual(body["availability"], "omitted_by_policy")
+                            self.assertEqual((body["observed_bytes"], body["known_total"],
+                                              body["retained_bytes"]),
+                                             (len(response_body), len(response_body), 0))
+                            self.assertEqual(body["omitted_ranges"],
+                                             [{"offset": 0, "length": len(response_body)}])
+                        if request_body:
+                            original_body = row["original_request"]["body"]
+                            self.assertEqual((original_body["observed_bytes"],
+                                              original_body["known_total"]),
+                                             (len(request_body), len(request_body)))
+                            body = row["transmitted_request"]["body"]
+                            self.assertEqual(body["availability"], "omitted_by_policy")
+                            self.assertEqual((body["known_total"], body["retained_bytes"]),
+                                             (len(request_body), 0))
+                        if path == "/encoded-binary":
+                            for response_key in ("received_response", "delivered_response"):
+                                fields = row[response_key]["headers"]
+                                self.assertIn({"name": "Content-Encoding", "value": "gzip"},
+                                              fields)
+                received = origin.transcript.snapshot()
+                self.assertEqual((received[0].body, received[3].body), (payload, payload))
+                self.assertEqual([item.transport for item in received],
+                                 ["http"] * 3 + ["https"] * 3)
+                product.command("STOP", "stopped")
+                revision = product.command("FREEZE", "frozen")["revision"]
+                largest_storage = max(largest_storage, project_storage_bytes())
+                self.assertLess(largest_storage - initial_storage, 1024 * 1024,
+                                "capture-policy omissions must not spool multi-MiB bodies "
+                                "into the project database or WAL")
+
+            reopened = subprocess.run(
+                [MAPP, "proxy", "reopen", "--project", str(project),
+                 "--revision", str(revision)],
+                text=True, capture_output=True, timeout=fixture.SOCKET_TIMEOUT)
+            self.assertEqual(reopened.returncode, 0, reopened.stderr)
+            self.assertEqual(json.loads(reopened.stdout)["rows"], live["rows"])
+
+    def test_sse_live_row_and_capture_omission_distinguish_transfer_failure(self):
+        first_event = b"data: one\n\n"
+        second_event = b"data: two\n\n"
+        with product_directory() as root, \
+                fixture.OriginFixture("product-stream-history-A") as origin:
+            project = root / "project.db"
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            with ProductProxy(project, token_file, origin) as product:
+                authority = f"{fixture.HOST}:{origin.port('http')}"
+                connection = http.client.HTTPConnection(
+                    fixture.HOST, product.port, timeout=fixture.SOCKET_TIMEOUT)
+                try:
+                    connection.request("GET", f"http://{authority}/events", headers={
+                        "Host": authority,
+                        "Proxy-Authorization": "Bearer " + TOKEN,
+                        "Connection": "close",
+                    })
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertTrue(origin.first_event_sent.wait(fixture.SOCKET_TIMEOUT))
+                    self.assertEqual(response.read(len(first_event)), first_event)
+                    deadline = time.monotonic() + fixture.SOCKET_TIMEOUT
+                    while True:
+                        in_flight = product.command("HISTORY", "history")
+                        row = in_flight["rows"][0]
+                        if (row.get("received_response") and row.get("delivered_response") and
+                                row["received_response"]["body"]["observed_bytes"] >=
+                                len(first_event) and
+                                row["delivered_response"]["body"]["observed_bytes"] >=
+                                len(first_event)):
+                            break
+                        self.assertLess(time.monotonic(), deadline,
+                                        "first SSE event must appear in paired live history")
+                        time.sleep(0.01)
+                    self.assertEqual(in_flight["admitted"], 1)
+                    self.assertEqual(row["outcome"], "in_flight")
+                    self.assertEqual(row["received_response"]["status"], 200)
+                    self.assertFalse(origin.release_events.is_set())
+                    origin.release_events.set()
+                    self.assertEqual(response.read(), second_event)
+                    response.close()
+                finally:
+                    origin.release_events.set()
+                    connection.close()
+
+                wait_for_idle(product)
+                completed = product.command("HISTORY", "history")["rows"][0]
+                self.assertEqual(completed["outcome"], "complete")
+                for key in ("received_response", "delivered_response"):
+                    body = completed[key]["body"]
+                    self.assertEqual(body["availability"], "omitted_by_policy")
+                    self.assertEqual((body["observed_bytes"], body["known_total"],
+                                      body["retained_bytes"]),
+                                     (len(first_event + second_event),
+                                      len(first_event + second_event), 0))
+
+                connection = http.client.HTTPConnection(
+                    fixture.HOST, product.port, timeout=fixture.SOCKET_TIMEOUT)
+                try:
+                    connection.request("GET", f"http://{authority}/disconnect", headers={
+                        "Host": authority,
+                        "Proxy-Authorization": "Bearer " + TOKEN,
+                        "Connection": "close",
+                    })
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 200)
+                    with self.assertRaises(http.client.IncompleteRead) as interrupted:
+                        response.read()
+                    self.assertEqual(interrupted.exception.partial, b"part")
+                    response.close()
+                finally:
+                    connection.close()
+                wait_for_idle(product)
+                live = product.command("HISTORY", "history")
+                self.assertEqual((live["admitted"], live["retained"]), (2, 2))
+                self.assertEqual([row["outcome"] for row in live["rows"]],
+                                 ["complete", "incomplete"])
+                failed = live["rows"][1]["received_response"]["body"]
+                self.assertEqual((failed["availability"], failed["observed_bytes"],
+                                  failed["known_total"]),
+                                 ("incomplete_transfer", 4, 12))
+                self.assertEqual([item.request_line for item in origin.transcript.snapshot()],
+                                 [b"GET /events HTTP/1.1\r\n",
+                                  b"GET /disconnect HTTP/1.1\r\n"])
+                product.command("STOP", "stopped")
+                revision = product.command("FREEZE", "frozen")["revision"]
+
+            reopened = subprocess.run(
+                [MAPP, "proxy", "reopen", "--project", str(project),
+                 "--revision", str(revision)],
+                text=True, capture_output=True, timeout=fixture.SOCKET_TIMEOUT)
+            self.assertEqual(reopened.returncode, 0, reopened.stderr)
+            self.assertEqual(json.loads(reopened.stdout)["rows"], live["rows"])
+
     def test_origin_disconnect_preserves_incomplete_pair(self):
         with product_directory() as root, \
                 fixture.OriginFixture("product-disconnect-A", "inspection_origin_valid") as origin:
@@ -615,8 +816,10 @@ class ProductProxyHistoryTests(unittest.TestCase):
                         "Connection": "close",
                     })
                     response = connection.getresponse()
-                    self.assertEqual(response.status, 502)
-                    self.assertLessEqual(len(response.read()), 128)
+                    self.assertEqual(response.status, 200)
+                    with self.assertRaises(http.client.IncompleteRead) as interrupted:
+                        response.read()
+                    self.assertEqual(interrupted.exception.partial, b"part")
                     response.close()
                 finally:
                     connection.close()
@@ -634,7 +837,9 @@ class ProductProxyHistoryTests(unittest.TestCase):
                     "known_total": 12,
                     "omitted_ranges": [{"offset": 0, "length": 12}],
                 })
-                self.assertEqual(row["delivered_response"]["status"], 502)
+                self.assertEqual(row["delivered_response"]["status"], 200)
+                self.assertEqual(row["delivered_response"]["body"],
+                                 row["received_response"]["body"])
                 self.assertEqual(row["outcome"], "incomplete")
                 self.assertEqual(origin.transcript.snapshot()[0].request_line,
                                  b"GET /disconnect HTTP/1.1\r\n")

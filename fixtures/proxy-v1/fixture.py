@@ -8,6 +8,7 @@ the origin's per-project transcript.
 from __future__ import annotations
 
 import base64
+import gzip
 import http.client
 import json
 import socket
@@ -25,6 +26,17 @@ HOST = "127.0.0.1"
 MAX_BODY = 64 * 1024
 SOCKET_TIMEOUT = 4.0
 FIXTURE_ROOT = Path(__file__).resolve().parent
+LARGE_BODY_SIZE = 2 * 1024 * 1024 + 65537
+LARGE_BODY_LIMIT = 3 * 1024 * 1024
+SLOW_RESPONSE_SIZE = 64 * 1024 * 1024
+STREAM_CHUNK = 16 * 1024
+OVER_TRANSFER_LIMIT_LENGTH = 128 * 1024 * 1024 + 1
+
+
+def large_binary_body() -> bytes:
+    """Deterministic binary data larger than the product's old body limit."""
+    pattern = bytes(range(256))
+    return (pattern * (LARGE_BODY_SIZE // len(pattern) + 1))[:LARGE_BODY_SIZE]
 
 
 @dataclass(frozen=True)
@@ -190,7 +202,8 @@ class _OriginHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         self._respond()
 
-    def _read_body(self):
+    def _read_body(self, *, large_upload: bool = False):
+        limit = LARGE_BODY_LIMIT if large_upload else MAX_BODY
         transfer = self.headers.get("Transfer-Encoding", "").lower()
         if transfer:
             if transfer != "chunked" or self.headers.get("Content-Length") is not None:
@@ -204,7 +217,7 @@ class _OriginHandler(BaseHTTPRequestHandler):
                     raise ValueError("invalid chunk size line")
                 wire.extend(size_line)
                 size = int(size_line.split(b";", 1)[0].strip(), 16)
-                if size > MAX_BODY - len(decoded):
+                if size > limit - len(decoded):
                     raise ValueError("request body exceeds fixture limit")
                 if size == 0:
                     while True:
@@ -223,24 +236,43 @@ class _OriginHandler(BaseHTTPRequestHandler):
                     raise ValueError("incomplete chunk")
                 decoded.extend(part[:-2])
                 wire.extend(part)
+                if large_upload and decoded:
+                    self.server.fixture.first_upload_chunk.set()
         length_text = self.headers.get("Content-Length")
         if length_text is None:
             return b"", b"", ()
         length = int(length_text)
-        if length < 0 or length > MAX_BODY:
+        if length < 0 or length > limit:
             raise ValueError("request body exceeds fixture limit")
-        body = self.rfile.read(length)
-        if len(body) != length:
-            raise ValueError("incomplete request body")
+        if large_upload:
+            body = bytearray()
+            while len(body) < length:
+                part = self.rfile.read(min(STREAM_CHUNK, length - len(body)))
+                if not part:
+                    raise ValueError("incomplete request body")
+                body.extend(part)
+                self.server.fixture.first_upload_chunk.set()
+            body = bytes(body)
+        else:
+            body = self.rfile.read(length)
+            if len(body) != length:
+                raise ValueError("incomplete request body")
         return body, body, ()
 
     def _respond(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/large-upload":
+            # The product's five-second idle timeout must fire before this
+            # origin gives up on a deliberately incomplete upload.
+            self.connection.settimeout(SOCKET_TIMEOUT * 2)
         try:
-            body, wire_body, trailers = self._read_body()
+            body, wire_body, trailers = self._read_body(large_upload=path == "/large-upload")
         except (ValueError, OSError, TimeoutError):
             self.send_error(400, "Invalid fixture request")
             self.close_connection = True
             return
+        if path == "/large-upload":
+            self.connection.settimeout(SOCKET_TIMEOUT)
         fixture = self.server.fixture
         fixture.transcript.append(ReceivedRequest(
             project=fixture.project,
@@ -251,7 +283,42 @@ class _OriginHandler(BaseHTTPRequestHandler):
             wire_body=wire_body,
             trailers=trailers,
         ))
-        path = self.path.split("?", 1)[0]
+        if path == "/large-binary":
+            result = large_binary_body()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(result)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if self.command != "HEAD":
+                if self.path.endswith("?gate=first-chunk"):
+                    try:
+                        self.wfile.write(result[:STREAM_CHUNK])
+                        self.wfile.flush()
+                        fixture.first_download_chunk_sent.set()
+                        if fixture.release_download.wait(SOCKET_TIMEOUT):
+                            self.wfile.write(result[STREAM_CHUNK:])
+                    except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
+                        pass
+                else:
+                    self.wfile.write(result)
+            self.close_connection = True
+            return
+        if path == "/encoded-binary":
+            result = gzip.compress(b"MAPP synthetic binary\x00\xff" * 128, mtime=0)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(result)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(result)
+            self.close_connection = True
+            return
+        if path == "/slow-stream":
+            self._slow_stream(fixture)
+            return
         if path == "/events":
             self._stream_events(fixture)
             return
@@ -308,6 +375,13 @@ class _OriginHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.close_connection = True
             return
+        if path in ("/response-head-huge-length", "/response-304-huge-length"):
+            self.send_response(200 if path == "/response-head-huge-length" else 304)
+            self.send_header("Content-Length", str(OVER_TRANSFER_LIMIT_LENGTH))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            return
         if path == "/response-extra":
             if self.command != "HEAD":
                 # One TCP write reliably puts the forged response in the
@@ -357,6 +431,7 @@ class _OriginHandler(BaseHTTPRequestHandler):
         responses = {
             "/ok": (200, b"OK"),
             "/upload": (201, b"UPLOADED"),
+            "/large-upload": (201, b"UPLOADED"),
             "/cookie": (200, b"COOKIE"),
             "/repeat": (200, b"REPEATED"),
             "/binary": (200, b"\x00\xffOK"),
@@ -376,6 +451,26 @@ class _OriginHandler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(result)
         self.close_connection = True
+
+    def _slow_stream(self, fixture: "OriginFixture"):
+        """Send a bounded large body in chunks to exercise client backpressure."""
+        self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, STREAM_CHUNK)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(SLOW_RESPONSE_SIZE))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        chunk = bytes(range(256)) * (STREAM_CHUNK // 256)
+        try:
+            for _ in range(SLOW_RESPONSE_SIZE // STREAM_CHUNK):
+                self.wfile.write(chunk)
+            self.wfile.flush()
+            fixture.slow_response_finished.set()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError,
+                socket.timeout, ssl.SSLError):
+            fixture.slow_response_cancelled.set()
+        finally:
+            self.close_connection = True
 
     def _stream_events(self, fixture: "OriginFixture"):
         self.send_response(200)
@@ -433,6 +528,11 @@ class OriginFixture:
         self.transcript = Transcript(project)
         self.first_event_sent = threading.Event()
         self.release_events = threading.Event()
+        self.first_upload_chunk = threading.Event()
+        self.first_download_chunk_sent = threading.Event()
+        self.release_download = threading.Event()
+        self.slow_response_finished = threading.Event()
+        self.slow_response_cancelled = threading.Event()
         self.held_request_ready = threading.Event()
         self.held_peer_closed = threading.Event()
         self._accept_counts = {"http": 0, "https": 0}
@@ -488,6 +588,7 @@ class OriginFixture:
         if not self._servers:
             return
         self.release_events.set()
+        self.release_download.set()
         self.released_ports = self.ports()
         for transport, server in self._servers.items():
             if transport in self._started:
