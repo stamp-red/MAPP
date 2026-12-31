@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+
+# Keep service-owned projects, trust material, and the dedicated account on
+# remove or purge. Deletion needs a separately reviewed operator action.
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+fi

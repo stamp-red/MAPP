@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+# Do not replace or remove the executable while an older service process is
+# still running. The unit has a five-second stop bound and an active listener
+# must complete its drain or report failure before dpkg proceeds.
+if [ -d /run/systemd/system ]; then
+    systemctl stop mapp-proxyd.service
+    if systemctl is-active --quiet mapp-proxyd.service; then
+        echo 'E_SERVICE_STILL_ACTIVE: refusing package transition' >&2
+        exit 1
+    fi
+fi
