@@ -156,6 +156,7 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     details = label("No occurrence selected", "details");
     side->addWidget(details);
     preview = new QPlainTextEdit;
+    preview->setObjectName("sourcePreview");
     preview->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     preview->setReadOnly(true);
     preview->setAccessibleName("Selected text");
@@ -240,10 +241,8 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     button(actions, add(compareMenu, "Compare texts", "Ctrl+Return", [this] { compare(); }),
            "Compare   Ctrl+Enter");
     add(compareMenu, "Switch pairing", "Ctrl+J", [this] {
-        if (diff->findChild<QComboBox*>()->count() < 2)
+        if (!diff->flip())
             statusBar()->showMessage("No alternative pairing for this result.");
-        else
-            diff->flip();
     });
     auto* paletteAction = view->addAction("Command palette");
     paletteAction->setShortcut(QKeySequence("Ctrl+K"));

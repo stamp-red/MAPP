@@ -4,6 +4,7 @@ class DesktopTest : public QObject {
     Q_OBJECT
   private slots:
     void keyboard();
+    void profiles();
     void paging();
     void large();
     void otherInputs();
@@ -17,6 +18,7 @@ QTEST_MAIN(DesktopTest)
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QStatusBar>
+#include <QTabBar>
 #include <QTableView>
 
 using namespace desktop;
@@ -131,6 +133,111 @@ void DesktopTest::keyboard() {
     key(Qt::Key_D, Qt::ControlModifier);
     QVERIFY(label(w, "slots").contains("Unassigned"));
     QCOMPARE(result->rowCount(), 0);
+}
+void DesktopTest::profiles() {
+    applyTheme();
+    Workspace w;
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    key(Qt::Key_D, Qt::ControlModifier);
+    auto compare = [&] {
+        key(Qt::Key_A, Qt::AltModifier);
+        key(Qt::Key_Down);
+        key(Qt::Key_B, Qt::AltModifier);
+        key(Qt::Key_Return, Qt::ControlModifier);
+    };
+    compare();
+    auto* tabs = w.findChild<QTabBar*>("profiles");
+    QVERIFY(tabs);
+    QCOMPARE(tabs->count(), 4);
+    QCOMPARE(tabs->tabText(tabs->currentIndex()), "Ordered lines");
+    auto select = [&](QString name) {
+        for (int i = 0; i < tabs->count(); ++i) {
+            if (tabs->tabText(i) == name) {
+                tabs->setCurrentIndex(i);
+                return;
+            }
+        }
+        QFAIL("Missing comparison profile");
+    };
+    auto* table = w.findChild<QTableView*>("comparison");
+    auto* pairing = w.findChild<QComboBox*>("pairing");
+    auto* left = w.findChild<QPlainTextEdit*>("profileA");
+    auto* right = w.findChild<QPlainTextEdit*>("profileB");
+    QVERIFY(table && pairing && left && right);
+    const auto revision = label(w, "title");
+    const auto assigned = label(w, "slots");
+    QCOMPARE(label(w, "summary"), "Different  ·  1 deletion");
+    auto cell = [&](int row, int col) { return table->model()->index(row, col).data().toString(); };
+    QCOMPARE(cell(0, 2), "○ Optional");
+    key(Qt::Key_J, Qt::ControlModifier);
+    QCOMPARE(cell(1, 2), "○ Optional");
+    QCOMPARE(cell(2, 2), "● Required");
+    tabs->setFocus();
+    key(Qt::Key_Right);
+    key(Qt::Key_Right);
+    QCOMPARE(tabs->tabText(tabs->currentIndex()), "Distinct values");
+    QVERIFY(!pairing->isVisible() && !table->isVisible());
+    QCOMPARE(label(w, "summary"), "Agree  ·  2 distinct values");
+    QVERIFY(label(w, "certainty").contains("order and multiplicity"));
+    QVERIFY(left->toPlainText().contains("standard × 2"));
+    QVERIFY(right->toPlainText().contains("standard × 1"));
+    capture(w, "distinct");
+    key(Qt::Key_J, Qt::ControlModifier);
+    QCOMPARE(pairing->currentIndex(), 1);
+    QTest::mouseClick(tabs, Qt::LeftButton, Qt::NoModifier, tabs->tabRect(0).center());
+    QCOMPARE(label(w, "summary"), "Different  ·  1 deletion");
+    QCOMPARE(label(w, "title"), revision);
+    QCOMPARE(label(w, "slots"), assigned);
+    QCOMPARE(cell(1, 0), "2");
+    QCOMPARE(cell(1, 2), "○ Optional");
+    QCOMPARE(cell(1, 3), "1");
+    QCOMPARE(cell(2, 0), "3");
+    QCOMPARE(cell(2, 2), "● Required");
+    QCOMPARE(cell(2, 3), "2");
+    capture(w, "restored");
+    key(Qt::Key_J, Qt::ControlModifier);
+    QCOMPARE(cell(0, 2), "○ Optional");
+    select("Preserved text");
+    QCOMPARE(left->toPlainText(), "standard\\n\nstandard\\n\nexpress\\n\n");
+    QCOMPARE(right->toPlainText(), "standard\\n\nexpress\\n\n");
+    capture(w, "preserved");
+    w.showSource(texts("a\r\n", "a\n"), {"endings", 2}, "Terminators");
+    QVERIFY(left->toPlainText().isEmpty() && right->toPlainText().isEmpty());
+    compare();
+    QCOMPARE(label(w, "summary"), "Agree  ·  0 changes");
+    select("Preserved text");
+    QVERIFY(label(w, "summary").startsWith("Different"));
+    QCOMPARE(left->toPlainText(), "a\\r\\n\n");
+    const std::string object = R"({"x":"ice","y":2})";
+    w.showSource(texts(object, R"({ "y": 2, "x":"ice" })"), {"json", 3}, "JSON");
+    compare();
+    select("JSON values");
+    QVERIFY(label(w, "summary").startsWith("Agree"));
+    QCOMPARE(left->toPlainText(), right->toPlainText());
+    capture(w, "json");
+    for (const std::string bad : {R"({"x":1,"x":2})", R"({"obj":{"a":1,"\u0061":2}})"}) {
+        w.showSource(texts(bad, bad), {"json", 4}, "Repeated key");
+        compare();
+        select("JSON values");
+        QVERIFY(label(w, "summary").startsWith("Unsupported"));
+        QVERIFY(label(w, "certainty").contains("duplicate", Qt::CaseInsensitive));
+        QVERIFY(left->toPlainText().isEmpty() && right->toPlainText().isEmpty());
+        QVERIFY(!table->isVisible());
+        capture(w, "duplicate");
+    }
+    w.showSource(texts("<b>ice</b>", "<b>ice</b>"), {"literal", 5}, "Markup");
+    compare();
+    select("Preserved text");
+    QCOMPARE(left->toPlainText(), "<b>ice</b>");
+    key(Qt::Key_A, Qt::AltModifier);
+    QVERIFY(!tabs->isEnabled());
+    QVERIFY(left->toPlainText().isEmpty() && right->toPlainText().isEmpty());
+    w.showSource(texts("", std::nullopt), {"missing", 6}, "Missing");
+    compare();
+    QVERIFY(!tabs->isEnabled());
+    QVERIFY(label(w, "certainty").contains("Missing"));
 }
 void DesktopTest::paging() {
     for (int count : {0, Rows::page, Rows::page + 1, Rows::page * 2 + 37}) {

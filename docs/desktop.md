@@ -21,6 +21,23 @@ Use a display or prefix the test command with `xvfb-run -a env` on Linux. Withou
 
 For an independent check, run `build/core-debug/mapp compare fixtures/lines-v1/before.txt fixtures/lines-v1/after.txt --explain`. Expect Different, exit 1, two retained lines and the required and optional pairs above.
 
+## Comparison profiles
+
+Compare two available texts with Ctrl+Enter, then use the tabs above the result. Arrow keys move between tabs when the tab bar has focus. Each view starts from the same two assigned texts. The explanation below the result names the active rule. Changing a slot, source or project clears all four views. The CLI still uses Lines v1.
+
+| View | What to look for |
+| --- | --- |
+| Ordered lines · Lines v1 | Open the delivery example. Two lines survive and one is deleted. With Ctrl+J, change the optional match from A1→B1 to A2→B1. The required A3→B2 match stays in both alignments. |
+| Preserved text v1 | Compare all available UTF-8 bytes. The texts ending in `a\r\n` and `a\n` agree as lines but differ here. The display escapes controls, quotes, backslashes, the byte order mark, nonbreaking spaces and Unicode line and paragraph separators. Each LF also starts a new display line. A saved text comparison cannot establish equality of original wire bytes. |
+| Distinct values v1 | The delivery texts agree on `express` and `standard`. Sorting removes order. Each value counts once for equality, while the numbers after × show how often it occurred. `standard` occurs twice in A and once in B. Click Ordered lines once to recover the selected alignment and original line numbers. |
+| JSON values v1 | Compare `{"x":"ice","y":2}` with `{ "y":2, "x":"\u0069ce" }`. Decoding escapes, sorting object keys and removing formatting give the same result. Array positions still matter. Each container or scalar counts as one value. |
+
+JSON comparisons reject duplicate decoded keys anywhere in an object, including `{"obj":{"a":1,"\u0061":2}}`. This initial view accepts integers with up to 15 digits excluding the sign. Zero and negative zero agree. Fractions, exponents and wider numbers report unsupported precision without rounding. Invalid JSON, invalid UTF-8 and duplicate keys produce no equality verdict.
+
+The three additional views accept up to 1 MiB per side. Distinct values uses the [Lines v1](lines-v1.md) token and line-count rules. The JSON root has depth zero. Each input allows depth up to 32 and at most 65,536 values. A limit leaves that view incomplete. Missing input disables profile switching. Empty text is present and has zero lines.
+
+Run the headless `profiles` test and the desktop `test_desktop profiles` case on a display. Set `MAPP_SHOTS` to an existing private directory to capture the synthetic comparison views.
+
 ## Project recovery
 
 1. Use Ctrl+Shift+N to create a project at a new local file path. Open the delivery example or a fictional text pair. The title marks this as session only. Review both texts before using Ctrl+Alt+S to commit. Cancel is the default. Save includes both full texts even when filtered. This stores approved content in clear text under policy `desktop-pair-v1`. Use a private folder.

@@ -1,0 +1,303 @@
+#include "mapp/profiles.hpp"
+
+#include "mapp/input.hpp"
+#include "mapp/utf8.hpp"
+
+#include <algorithm>
+#include <map>
+#include <utility>
+
+namespace mapp {
+namespace {
+// Keep control characters visible, including embedded NUL and literal backslashes.
+std::string visible(std::string_view input, bool split = false) {
+    constexpr char hex[] = "0123456789abcdef";
+    std::string out;
+    while (!input.empty()) {
+        // Text widgets can discard a leading BOM or replace separators with ASCII.
+        if (input.starts_with("\uFEFF") || input.starts_with("\u2028") ||
+            input.starts_with("\u2029") || input.starts_with("\u00a0")) {
+            if (input.starts_with("\uFEFF"))
+                out += "\\ufeff";
+            else if (input.starts_with("\u2028"))
+                out += "\\u2028";
+            else if (input.starts_with("\u2029"))
+                out += "\\u2029";
+            else
+                out += "\\u00a0";
+            input.remove_prefix(scalar_width(input));
+            continue;
+        }
+        auto c = static_cast<unsigned char>(input.front());
+        input.remove_prefix(1);
+        switch (c) {
+        case '"':
+            out += "\\\"";
+            break;
+        case '\\':
+            out += "\\\\";
+            break;
+        case '\n':
+            out += split ? "\\n\n" : "\\n";
+            break;
+        case '\r':
+            out += "\\r";
+            break;
+        case '\t':
+            out += "\\t";
+            break;
+        default:
+            if (c < 32 || c == 127) {
+                out += "\\u00";
+                out += hex[c / 16];
+                out += hex[c % 16];
+            } else {
+                out += static_cast<char>(c);
+            }
+        }
+    }
+    return out;
+}
+
+using Counts = std::map<std::string, std::size_t>;
+Counts distinct(Side side, std::string_view text) {
+    auto parsed = parse_lines(side, text);
+    if (const auto* error = std::get_if<InputFailure>(&parsed))
+        throw error->reason == InputError::invalid_utf8 ? ProfileError::invalid_text
+                                                        : ProfileError::limit;
+    Counts counts;
+    for (auto& line : *std::get<Source>(parsed))
+        ++counts[std::move(line.text)];
+    return counts;
+}
+
+std::string list(const Counts& counts) {
+    std::string out;
+    for (const auto& [line, count] : counts) {
+        if (!out.empty())
+            out += '\n';
+        out += line.empty() ? "\"\"" : visible(line);
+        out += " × " + std::to_string(count);
+    }
+    return out;
+}
+
+// Bounded, in-memory JSON projection. Decode names before insertion so a map
+// cannot silently discard a duplicate. No number passes through floating point.
+class JsonValues {
+    std::string_view rest;
+    std::size_t values = 0;
+
+    [[noreturn]] static void invalid() {
+        throw ProfileError::invalid_json;
+    }
+    bool take(char c) {
+        if (!rest.starts_with(c))
+            return false;
+        rest.remove_prefix(1);
+        return true;
+    }
+    void spaces() {
+        rest.remove_prefix(std::min(rest.size(), rest.find_first_not_of(" \n\r\t")));
+    }
+
+    unsigned unit() {
+        unsigned u = 0;
+        for (int i = 0; i < 4; ++i) {
+            if (rest.empty())
+                invalid();
+            char c = rest.front();
+            rest.remove_prefix(1);
+            u *= 16;
+            if (c >= '0' && c <= '9')
+                u += c - '0';
+            else if (c >= 'a' && c <= 'f')
+                u += c - 'a' + 10;
+            else if (c >= 'A' && c <= 'F')
+                u += c - 'A' + 10;
+            else
+                invalid();
+        }
+        return u;
+    }
+
+    void unicode(std::string& out) {
+        unsigned cp = unit();
+        if (cp >= 0xd800 && cp <= 0xdbff) {
+            if (!take('\\') || !take('u'))
+                invalid();
+            unsigned low = unit();
+            if (low < 0xdc00 || low > 0xdfff)
+                invalid();
+            cp = 0x10000 + (cp - 0xd800) * 1024 + low - 0xdc00;
+        } else if (cp >= 0xdc00 && cp <= 0xdfff) {
+            invalid();
+        }
+        auto byte = [&](unsigned b) { out += static_cast<char>(b); };
+        if (cp < 128) {
+            byte(cp);
+            return;
+        }
+        if (cp >= 0x10000) {
+            byte(0xf0 | (cp >> 18));
+            byte(0x80 | ((cp >> 12) & 63));
+        } else if (cp >= 0x800) {
+            byte(0xe0 | (cp >> 12));
+        } else {
+            byte(0xc0 | (cp >> 6));
+        }
+        if (cp >= 0x800)
+            byte(0x80 | ((cp >> 6) & 63));
+        byte(0x80 | (cp & 63));
+    }
+    std::string string() {
+        if (!take('"'))
+            invalid();
+        std::string out;
+        while (!take('"')) {
+            if (rest.empty() || static_cast<unsigned char>(rest.front()) < 32)
+                invalid();
+            if (!take('\\')) {
+                out += rest.front();
+                rest.remove_prefix(1);
+            } else if (take('u')) {
+                unicode(out);
+            } else {
+                constexpr std::string_view escapes = "\"\\/bfnrt";
+                constexpr std::string_view decoded = "\"\\/\b\f\n\r\t";
+                if (rest.empty())
+                    invalid();
+                auto i = escapes.find(rest.front());
+                if (i == escapes.npos)
+                    invalid();
+                out += decoded[i];
+                rest.remove_prefix(1);
+            }
+        }
+        return out;
+    }
+
+    std::string integer() {
+        bool negative = take('-');
+        auto end = std::min(rest.size(), rest.find_first_not_of("0123456789"));
+        auto digits = rest.substr(0, end);
+        if (digits.empty() || (digits.size() > 1 && digits.starts_with('0')))
+            invalid();
+        rest.remove_prefix(end);
+        if (digits.size() > 15 || rest.starts_with('.') || rest.starts_with('e') ||
+            rest.starts_with('E'))
+            throw ProfileError::unsupported_number;
+        return (negative && digits != "0" ? "-" : "") + std::string(digits);
+    }
+
+    std::string value(unsigned depth) {
+        if (++values > 65536 || depth > 32)
+            throw ProfileError::limit;
+        spaces();
+        if (rest.starts_with('"'))
+            return '"' + visible(string()) + '"';
+        if (take('{')) {
+            std::map<std::string, std::string> members;
+            spaces();
+            if (!take('}')) {
+                do {
+                    spaces();
+                    auto [it, inserted] = members.try_emplace(string());
+                    if (!inserted)
+                        throw ProfileError::duplicate_key;
+                    spaces();
+                    if (!take(':'))
+                        invalid();
+                    it->second = value(depth + 1);
+                    spaces();
+                } while (take(','));
+                if (!take('}'))
+                    invalid();
+            }
+            std::string out = "{";
+            for (const auto& [key, item] : members) {
+                if (out.size() > 1)
+                    out += ',';
+                out += '"' + visible(key) + "\":" + item;
+            }
+            return out + '}';
+        }
+        if (take('[')) {
+            spaces();
+            std::string out = "[";
+            if (!take(']')) {
+                do {
+                    if (out.size() > 1)
+                        out += ',';
+                    out += value(depth + 1);
+                    spaces();
+                } while (take(','));
+                if (!take(']'))
+                    invalid();
+            }
+            return out + ']';
+        }
+        for (std::string_view word : {"null", "true", "false"}) {
+            if (rest.starts_with(word)) {
+                rest.remove_prefix(word.size());
+                return std::string(word);
+            }
+        }
+        return integer();
+    }
+
+  public:
+    explicit JsonValues(std::string_view text) : rest(text) {}
+    std::string read() {
+        auto out = value(0);
+        spaces();
+        if (!rest.empty())
+            invalid();
+        return out;
+    }
+    std::size_t count() const {
+        return values;
+    }
+};
+
+void validate(std::string_view input) {
+    if (input.size() > 1024 * 1024)
+        throw ProfileError::limit;
+    while (!input.empty()) {
+        auto n = scalar_width(input);
+        if (!n)
+            throw ProfileError::invalid_text;
+        input.remove_prefix(n);
+    }
+}
+} // namespace
+
+ValueResult compare_values(ValueProfile profile, std::string_view before, std::string_view after) {
+    Side side = Side::left;
+    try {
+        validate(before);
+        side = Side::right;
+        validate(after);
+        side = Side::left;
+        if (profile == ValueProfile::preserved)
+            return ValueView{before == after, visible(before, true), visible(after, true),
+                             before.size(), after.size()};
+        if (profile == ValueProfile::distinct) {
+            auto a = distinct(side, before);
+            side = Side::right;
+            auto b = distinct(side, after);
+            bool same = a.size() == b.size() &&
+                        std::equal(a.begin(), a.end(), b.begin(),
+                                   [](const auto& x, const auto& y) { return x.first == y.first; });
+            return ValueView{same, list(a), list(b), a.size(), b.size()};
+        }
+        JsonValues a(before), b(after);
+        auto left = a.read();
+        side = Side::right;
+        auto right = b.read();
+        return ValueView{left == right, std::move(left), std::move(right), a.count(), b.count()};
+    } catch (ProfileError reason) {
+        return ProfileFailure{side, reason};
+    }
+}
+} // namespace mapp

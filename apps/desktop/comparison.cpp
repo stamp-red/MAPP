@@ -1,10 +1,14 @@
 #include "comparison.hpp"
+#include "mapp/profiles.hpp"
 #include <QComboBox>
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QHeaderView>
 #include <QLabel>
 #include <QPalette>
+#include <QPlainTextEdit>
+#include <QSignalBlocker>
+#include <QTabBar>
 #include <QTableView>
 #include <QVBoxLayout>
 
@@ -83,6 +87,33 @@ class Evidence final : public QAbstractTableModel {
 Comparison::Comparison(QWidget* parent) : QWidget(parent) {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
+    profiles = new QTabBar;
+    profiles->setObjectName("profiles");
+    profiles->setAccessibleName("Comparison profile");
+    profiles->setExpanding(false);
+    profiles->setUsesScrollButtons(true);
+    profiles->addTab("Ordered lines");
+    profiles->addTab("Preserved text");
+    profiles->addTab("Distinct values");
+    profiles->addTab("JSON values");
+    values = new QWidget;
+    auto* columns = new QHBoxLayout(values);
+    columns->setContentsMargins(0, 0, 0, 0);
+    auto pane = [&](QString name, QString id) {
+        auto* column = new QVBoxLayout;
+        column->addWidget(new QLabel(name));
+        auto* text = new QPlainTextEdit;
+        text->setObjectName(id);
+        text->setAccessibleName(name);
+        text->setReadOnly(true);
+        text->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+        text->setLineWrapMode(QPlainTextEdit::NoWrap);
+        column->addWidget(text);
+        columns->addLayout(column);
+        return text;
+    };
+    before = pane("A  ·  Before", "profileA");
+    after = pane("B  ·  After", "profileB");
     summary = new QLabel;
     summary->setObjectName("summary");
     auto font = summary->font();
@@ -113,10 +144,13 @@ Comparison::Comparison(QWidget* parent) : QWidget(parent) {
         l->setTextFormat(Qt::PlainText);
         l->setWordWrap(true);
     }
+    layout->addWidget(profiles);
     layout->addWidget(summary);
     layout->addWidget(pairing);
     layout->addWidget(table, 1);
+    layout->addWidget(values, 1);
     layout->addWidget(certainty);
+    connect(profiles, &QTabBar::currentChanged, this, &Comparison::selectProfile);
     connect(pairing, &QComboBox::currentIndexChanged, this, [this](int n) {
         if (n >= 0)
             evidence->draw(n);
@@ -124,6 +158,17 @@ Comparison::Comparison(QWidget* parent) : QWidget(parent) {
     clear();
 }
 void Comparison::clear(QString message) {
+    const QSignalBlocker block(profiles);
+    profiles->setCurrentIndex(0);
+    profiles->setEnabled(false);
+    rawA.clear();
+    rawB.clear();
+    lineSummary.clear();
+    lineNote.clear();
+    before->clear();
+    after->clear();
+    values->hide();
+    table->show();
     pairing->clear();
     pairing->hide();
     summary->setText("Lines v1");
@@ -133,10 +178,86 @@ void Comparison::clear(QString message) {
     evidence->result = {};
     evidence->draw(0);
 }
-void Comparison::flip() {
-    if (pairing->count() == 2)
-        pairing->setCurrentIndex(1 - pairing->currentIndex());
+bool Comparison::flip() {
+    if (profiles->currentIndex() != 0 || pairing->count() != 2)
+        return false;
+    pairing->setCurrentIndex(1 - pairing->currentIndex());
+    return true;
 }
+
+void Comparison::selectProfile(int index) {
+    if (!profiles->isEnabled())
+        return;
+    const bool lines = index == 0;
+    table->setVisible(lines);
+    pairing->setVisible(lines && pairing->count() == 2);
+    values->setVisible(!lines);
+    before->clear();
+    after->clear();
+    if (lines) {
+        summary->setText(lineSummary);
+        certainty->setText(lineNote);
+        return;
+    }
+
+    const auto profile = index == 1   ? ValueProfile::preserved
+                         : index == 2 ? ValueProfile::distinct
+                                      : ValueProfile::json;
+    const auto result = compare_values(profile, rawA, rawB);
+    if (const auto* error = std::get_if<ProfileFailure>(&result)) {
+        const QString side = error->side == Side::left ? "A" : "B";
+        summary->setText("Unsupported comparison  ·  " + side);
+        switch (error->reason) {
+        case ProfileError::invalid_text:
+            certainty->setText("This view requires valid UTF-8 text.");
+            break;
+        case ProfileError::limit:
+            summary->setText("Incomplete comparison  ·  " + side);
+            certainty->setText("Input exceeds the size or complexity limit for this view.");
+            break;
+        case ProfileError::invalid_json:
+            certainty->setText("Expected a single valid JSON value.");
+            break;
+        case ProfileError::duplicate_key:
+            certainty->setText("Duplicate JSON key after decoding. No value was selected.");
+            break;
+        case ProfileError::unsupported_number:
+            certainty->setText("Unsupported numeric precision. Use integers of up to 15 digits.");
+            break;
+        }
+        return;
+    }
+    const auto& view = std::get<ValueView>(result);
+    before->setPlainText(QString::fromStdString(view.before));
+    after->setPlainText(QString::fromStdString(view.after));
+    QString verdict = view.agree ? "Agree" : "Different";
+    const QString counts = QString("A %1  /  B %2").arg(view.before_count).arg(view.after_count);
+    switch (profile) {
+    case ValueProfile::preserved:
+        summary->setText(verdict + "  ·  " + counts + " bytes");
+        certainty->setText(
+            "Preserved text v1  ·  Compare every saved UTF-8 byte, including line "
+            "endings. Escapes show control characters. Source wire bytes are unknown.");
+        break;
+    case ValueProfile::distinct:
+        if (view.agree)
+            summary->setText(verdict + QString("  ·  %1 distinct value%2")
+                                           .arg(view.before_count)
+                                           .arg(view.before_count == 1 ? "" : "s"));
+        else
+            summary->setText(verdict + "  ·  " + counts + " distinct values");
+        certainty->setText("Distinct values v1  ·  Ignores order and multiplicity. Counts after × "
+                           "show original occurrences. Each Lines v1 value counts once.");
+        break;
+    case ValueProfile::json:
+        summary->setText(verdict + "  ·  " + counts + " JSON values");
+        certainty->setText(
+            "JSON values v1  ·  Decode escapes, sort object keys and remove formatting. "
+            "Array order matters. Only integers up to 15 digits are supported.");
+        break;
+    }
+}
+
 void Comparison::compare(const Record& a, const Record& b) {
     clear();
     if (a.body != har::BodyState::present || b.body != har::BodyState::present) {
@@ -144,6 +265,15 @@ void Comparison::compare(const Record& a, const Record& b) {
               ". Both texts are needed.");
         return;
     }
+    ordered(a, b);
+    // Preserve the exact line evidence and current pairing while another profile is open.
+    rawA = a.text;
+    rawB = b.text;
+    lineSummary = summary->text();
+    lineNote = certainty->text();
+    profiles->setEnabled(true);
+}
+void Comparison::ordered(const Record& a, const Record& b) {
     auto l = parse_lines(Side::left, a.text), r = parse_lines(Side::right, b.text);
     if (!std::holds_alternative<Source>(l) || !std::holds_alternative<Source>(r)) {
         clear("Incomplete  ·  Use valid UTF-8 within the Lines v1 input limits.");
@@ -168,7 +298,9 @@ void Comparison::compare(const Record& a, const Record& b) {
         counts << QString("%1 addition%2").arg(added).arg(added == 1 ? "" : "s");
     summary->setText(counts.isEmpty() ? "Agree  ·  0 changes"
                                       : "Different  ·  " + counts.join("  ·  "));
-    QString note = QString("Lines v1   /   2 inputs available   /   %1 lines retained").arg(kept);
+    QString note = QString("Lines v1  ·  %1 lines retained. LF and CRLF delimit lines. "
+                           "Order and repeats matter.")
+                       .arg(kept);
     if (auto other = evidence->result.alternative()) {
         auto chosen = evidence->result.choose();
         auto at =

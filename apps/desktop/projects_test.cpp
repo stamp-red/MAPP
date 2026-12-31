@@ -56,7 +56,7 @@ const Rows& model(Workspace& w) {
 }
 // Trace only fixture IDs. Keep approved bytes in the view and the owning project.
 QString previewId(Workspace& w) {
-    auto text = w.findChild<QPlainTextEdit*>()->toPlainText();
+    auto text = w.findChild<QPlainTextEdit*>("sourcePreview")->toPlainText();
     for (auto id : {Id::approved_a, Id::approved_b})
         if (text == QString::fromLatin1(bytes(id)))
             return QString::fromStdString(std::string(marker(id).id));
