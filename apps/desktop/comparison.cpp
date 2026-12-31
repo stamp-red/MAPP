@@ -214,6 +214,20 @@ Comparison::Comparison(QWidget* parent, Matcher matcher)
     });
     clear();
 }
+void Comparison::zoom(int percent) {
+    auto fixed = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    fixed.setPointSizeF(QFontInfo(fixed).pointSizeF() * percent / 100.0);
+    for (auto* editor : {before, after})
+        editor->setFont(fixed);
+    path->setFont(fixed);
+    table->setFont(fixed);
+    const auto metrics = table->fontMetrics();
+    table->verticalHeader()->setDefaultSectionSize(qMax(40, metrics.height() + 10));
+    for (int i : {0, 3})
+        table->setColumnWidth(i, qMax(55, metrics.horizontalAdvance("100000") + 12));
+    table->setColumnWidth(2, metrics.horizontalAdvance("● Required") + 40);
+}
+
 void Comparison::clear(QString message) {
     const QSignalBlocker block(profiles);
     profiles->setCurrentIndex(0);

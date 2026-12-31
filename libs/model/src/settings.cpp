@@ -142,6 +142,8 @@ SettingsRegistry SettingsRegistry::builtins() {
     return SettingsRegistry({
         {"appearance.high_contrast", SettingCategory::appearance, SettingType::boolean, false,
          SettingScopes::user, BooleanRule{}},
+        {"appearance.reduced_motion", SettingCategory::appearance, SettingType::boolean, false,
+         SettingScopes::user, BooleanRule{}},
         {"appearance.theme", SettingCategory::appearance, SettingType::text, std::string("system"),
          SettingScopes::user, TextChoices{{"system", "light", "dark"}}},
         {"shortcuts.keymap", SettingCategory::shortcuts, SettingType::text, std::string("standard"),

@@ -23,9 +23,9 @@ QString settingName(const std::string& key) {
     if (key == visibleRows)
         return "Visible rows";
     if (key == "appearance.theme")
-        return "Theme (stored preference)";
+        return "Theme";
     if (key == "appearance.high_contrast")
-        return "High contrast (stored preference)";
+        return "High contrast";
     if (key == "shortcuts.keymap")
         return "Keymap (stored preference)";
     if (key == "project.history_default_rows")

@@ -61,35 +61,6 @@ std::optional<std::string> readText(QString path) {
     return bytes.toStdString();
 }
 } // namespace
-void applyTheme() {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-    if (qApp->styleHints()->accessibility()->contrastPreference() ==
-        Qt::ContrastPreference::HighContrast)
-        return;
-#endif
-    auto p = qApp->palette();
-    p.setColor(QPalette::Window, QColor("#1c1e21"));
-    p.setColor(QPalette::Base, QColor("#141619"));
-    p.setColor(QPalette::AlternateBase, QColor("#222428"));
-    p.setColor(QPalette::Button, QColor("#303339"));
-    p.setColor(QPalette::Highlight, QColor("#394755"));
-    for (auto role :
-         {QPalette::Text, QPalette::ButtonText, QPalette::WindowText, QPalette::HighlightedText})
-        p.setColor(role, QColor("#f3f4f6"));
-    p.setColor(QPalette::PlaceholderText, QColor("#aeb5be"));
-    qApp->setPalette(p);
-    qApp->setStyleSheet(R"(
-        QMainWindow, QDialog {font-size: 14px}
-        QLabel#title {font-size: 18px; font-weight: bold}
-        QTableView, QPlainTextEdit, QLineEdit, QComboBox, QListWidget {border: 1px solid #494d52; padding: 4px}
-        QHeaderView::section {background: palette(window); color: #c1cad5; border: none; padding: 8px 4px}
-        QToolButton {background: palette(button); padding: 7px; border: 1px solid #4b5058; border-radius: 4px}
-        QToolButton:hover {background: palette(highlight)}
-        QTableView::item:selected {background: palette(highlight); color: palette(highlighted-text)}
-        QTableView::item:selected:first {border-left: 3px solid palette(highlighted-text)}
-        QTableView:focus, QLineEdit:focus, QComboBox:focus, QToolButton:focus, QPlainTextEdit:focus, QListWidget:focus {border: 1px solid #9cd2ff}
-    )");
-}
 Workspace::Workspace(Preferences& settings, LargeLoader loader)
     : preferences(settings), largeLoader(std::move(loader)) {
     if (!largeLoader)
@@ -104,6 +75,10 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     auto* top = new QHBoxLayout;
     stack->addLayout(top);
     title = label("MAPP   /   Local workspace", "title");
+    auto headingFont = title->font();
+    headingFont.setBold(true);
+    headingFont.setPointSizeF(QFontInfo(headingFont).pointSizeF() * 1.25);
+    title->setFont(headingFont);
     top->addWidget(title, 1);
     split = new QSplitter;
     stack->addWidget(split, 1);
@@ -244,6 +219,11 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     button(actions, add(compareMenu, "Compare texts", "Ctrl+Return", [this] { compare(); }),
            "Compare   Ctrl+Enter");
     add(compareMenu, "Compare preserved bytes", "Ctrl+B", [this] { compareBytes(); });
+    add(compareMenu, "Linear reading view", "Ctrl+Shift+L", [this] { readingView(); });
+    auto* enlarge = add(compareMenu, "Zoom in", "Ctrl++", [this] { zoom(magnification + 25); });
+    enlarge->setShortcuts({QKeySequence("Ctrl++"), QKeySequence("Ctrl+=")});
+    add(compareMenu, "Zoom out", "Ctrl+-", [this] { zoom(magnification - 25); });
+    add(compareMenu, "Reset zoom", "Ctrl+0", [this] { zoom(100); });
     auto* navigation = new QHBoxLayout;
     panel->addLayout(navigation);
     button(navigation, add(compareMenu, "Swap A and B", "Ctrl+Shift+X", [this] { swapSides(); }),
@@ -281,6 +261,15 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     statusBar()->showMessage(
         "Open the delivery example with Ctrl+D or two local texts with Ctrl+O.");
     connect(&preferences, &Preferences::changed, this, &Workspace::showPreferences);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+    auto* hints = qApp->styleHints()->accessibility();
+    connect(hints, &QAccessibilityHints::contrastPreferenceChanged, this,
+            &Workspace::updateAppearance);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+    connect(hints, &QAccessibilityHints::motionPreferenceChanged, this,
+            &Workspace::updateAppearance);
+#endif
+#endif
     showPreferences();
     history->setFocus();
 }
@@ -627,6 +616,7 @@ std::string Workspace::projectId() const {
 }
 
 void Workspace::showPreferences() {
+    updateAppearance();
     auto effective = preferences.resolve(visibleRows, projectId());
     int count = int(std::get<std::int64_t>(effective.value));
     visible->setWordWrap(!preferences.warning().isEmpty());
@@ -728,6 +718,8 @@ void Workspace::settingsDialog() {
             return "Theme";
         if (def.key == "appearance.high_contrast")
             return "High contrast";
+        if (def.key == "appearance.reduced_motion")
+            return "Reduced motion";
         if (def.key == "shortcuts.keymap")
             return "Keymap";
         if (def.key == "project.history_default_rows")
@@ -817,7 +809,9 @@ void Workspace::settingsDialog() {
         if (def->key == visibleRows)
             hint += " Target rows in History when space permits. Smaller windows scroll. All rows "
                     "stay available.";
-        else if (def->key != historyLayout)
+        else if (def->key == "appearance.reduced_motion")
+            hint += " Disable Qt interface animations in all windows.";
+        else if (def->key != historyLayout && def->category != mapp::SettingCategory::appearance)
             hint += " Stored preference; its runtime behavior is not implemented here.";
         help->setText(hint);
         category->setText("Reset " + categoryName(def->category) + " (preview)");

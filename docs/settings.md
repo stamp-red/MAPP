@@ -5,6 +5,7 @@ The C++20 `mapp::SettingsRegistry` in [`mapp_model`](../libs/model/include/mapp/
 | Stable key | Category | Type and default | Allowed scope | Rule |
 | --- | --- | --- | --- | --- |
 | `appearance.high_contrast` | Appearance | Boolean `false` | User | Boolean |
+| `appearance.reduced_motion` | Appearance | Boolean `false` | User | Boolean, local only |
 | `appearance.theme` | Appearance | Text `system` | User | `system`, `light`, `dark` |
 | `shortcuts.keymap` | Shortcuts | Text `standard` | User | `standard`, `vim` |
 | `tables.history_layout` | Table layouts | Text, versioned canonical layout | User or project | Known column IDs, bounded widths, visibility/pin flags and distinct ordered sort keys |

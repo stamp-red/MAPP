@@ -19,6 +19,10 @@ QTEST_MAIN(PreferencesTest)
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QTableView>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+#include <QAccessibilityHints>
+#include <QStyleHints>
+#endif
 #include <functional>
 using namespace desktop;
 
@@ -131,7 +135,12 @@ void PreferencesTest::matrix() {
     auto path = root + "/preferences.json";
     auto pathA = root + "/a/item", pathB = root + "/b/item", renamed = root + "/a/new";
     Preferences prefs(path);
+    QApplication::setEffectEnabled(Qt::UI_General, true);
     Workspace a(prefs), b(prefs);
+    if (stage != "start") {
+        QVERIFY(std::get<bool>(prefs.resolve("appearance.reduced_motion", "").value));
+        QVERIFY(!QApplication::isEffectEnabled(Qt::UI_General));
+    }
     QVERIFY(prefs.warning().isEmpty());
     qInfo().noquote() << "Matrix stage" << stage;
     if (stage == "start") {
@@ -165,6 +174,29 @@ void PreferencesTest::matrix() {
         check(a, 80, "Project");
         check(b, 60, "User");
         change(b, Scope::user, 40);
+        QVERIFY(prefs.edit("appearance.reduced_motion", Scope::user, "", true).isEmpty());
+        QVERIFY(!QApplication::isEffectEnabled(Qt::UI_General));
+        QVERIFY(prefs.edit("appearance.theme", Scope::user, "", std::string("dark")).isEmpty());
+        bool nativeContrast = false;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+        nativeContrast = qApp->styleHints()->accessibility()->contrastPreference() ==
+                         Qt::ContrastPreference::HighContrast;
+#endif
+        if (!nativeContrast)
+            QVERIFY(a.palette().base().color().lightness() < 128);
+        QVERIFY(prefs.edit("appearance.high_contrast", Scope::user, "", true).isEmpty());
+        if (!nativeContrast) {
+            QCOMPARE(b.palette().base().color(), QColor(Qt::black));
+            QCOMPARE(b.palette().text().color(), QColor(Qt::white));
+        }
+        QVERIFY(prefs.edit("appearance.theme", Scope::user, "", std::string("light")).isEmpty());
+        if (!nativeContrast) {
+            QCOMPARE(a.palette().base().color(), QColor(Qt::white));
+            QCOMPARE(a.palette().text().color(), QColor(Qt::black));
+        }
+        QVERIFY(prefs.edit("appearance.high_contrast", Scope::user, "", {}).isEmpty());
+        QVERIFY(prefs.edit("appearance.theme", Scope::user, "", {}).isEmpty());
+        QCOMPARE(a.palette().base().color(), qApp->palette().base().color());
     }
     if (stage != "clean") {
         check(a, 80, "Project");

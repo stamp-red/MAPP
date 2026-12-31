@@ -49,6 +49,10 @@ class Workspace final : public QMainWindow {
     QLabel* visible;
     void settingsDialog();
     void showPreferences();
+    void updateAppearance();
+    void readingView();
+    void zoom(int percent);
+    int magnification = 100;
     std::string projectId() const;
     std::optional<Identity> chosen, slotA, slotB;
     std::unique_ptr<mapp::Project> project;
