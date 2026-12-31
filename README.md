@@ -1,41 +1,10 @@
 <p dir="ltr">
-<a href="https://github.com/stamp-red#gh-light-mode-only"><picture><source
-  media="(max-width: 637px) and (max-resolution: 1.49dppx) and (prefers-reduced-motion: no-preference), (min-width: 768px) and (max-width: 901px) and (max-resolution: 1.49dppx) and (prefers-reduced-motion: no-preference)" srcset="./.github/art/light/mapp-web-flight-compact-phone.webp"><source
-  media="(max-width: 637px) and (prefers-reduced-motion: no-preference), (min-width: 768px) and (max-width: 901px) and (prefers-reduced-motion: no-preference)" srcset="./.github/art/light/mapp-web-flight-loop-phone.webp"><source
-  media="(max-width: 637px), (min-width: 768px) and (max-width: 901px)" srcset="./.github/art/light/mapp-web-phone.webp"><source
-  media="(prefers-reduced-motion: no-preference)" srcset="./.github/art/light/mapp-web-flight-loop.webp"><img
-  src="./.github/art/light/mapp-web.webp" width="100%" align="top" alt="MAPP. A luna moth beneath an eclipse. An open-source alternative to Burp Suite for web security testing. A STAMP project in research. Visit STAMP."></picture></a><a href="https://github.com/stamp-red#gh-dark-mode-only"><picture><source
-  media="(max-width: 637px) and (max-resolution: 1.49dppx) and (prefers-reduced-motion: no-preference), (min-width: 768px) and (max-width: 901px) and (max-resolution: 1.49dppx) and (prefers-reduced-motion: no-preference)" srcset="./.github/art/clear/mapp-web-flight-compact-phone.webp"><source
-  media="(max-width: 637px) and (prefers-reduced-motion: no-preference), (min-width: 768px) and (max-width: 901px) and (prefers-reduced-motion: no-preference)" srcset="./.github/art/clear/mapp-web-flight-loop-phone.webp"><source
-  media="(max-width: 637px), (min-width: 768px) and (max-width: 901px)" srcset="./.github/art/clear/mapp-web-phone.webp"><source
-  media="(prefers-reduced-motion: no-preference)" srcset="./.github/art/clear/mapp-web-flight-loop.webp"><img
-  src="./.github/art/clear/mapp-web.webp" width="100%" align="top" alt="MAPP. A luna moth beneath an eclipse. An open-source alternative to Burp Suite for web security testing. A STAMP project in research. Visit STAMP."></picture></a>
-<a href="./ROADMAP.md#gh-light-mode-only"><picture><source
-  media="(max-width: 637px) and (prefers-reduced-motion: no-preference), (min-width: 768px) and (max-width: 901px) and (prefers-reduced-motion: no-preference)" srcset="./.github/art/light/roadmap-loop-phone.webp"><source
-  media="(max-width: 637px), (min-width: 768px) and (max-width: 901px)" srcset="./.github/art/light/roadmap-phone.webp"><source
-  media="(prefers-reduced-motion: no-preference)" srcset="./.github/art/light/roadmap-loop.webp"><img
-  src="./.github/art/light/roadmap.webp" width="33%" align="top" alt="Roadmap"></picture></a><a href="./ROADMAP.md#gh-dark-mode-only"><picture><source
-  media="(max-width: 637px) and (prefers-reduced-motion: no-preference), (min-width: 768px) and (max-width: 901px) and (prefers-reduced-motion: no-preference)" srcset="./.github/art/clear/roadmap-loop-phone.webp"><source
-  media="(max-width: 637px), (min-width: 768px) and (max-width: 901px)" srcset="./.github/art/clear/roadmap-phone.webp"><source
-  media="(prefers-reduced-motion: no-preference)" srcset="./.github/art/clear/roadmap-loop.webp"><img
-  src="./.github/art/clear/roadmap.webp" width="33%" align="top" alt="Roadmap"></picture></a><a href="https://github.com/stamp-red/MAPP/tree/main/research#gh-light-mode-only"><picture><source
-  media="(max-width: 637px) and (prefers-reduced-motion: no-preference), (min-width: 768px) and (max-width: 901px) and (prefers-reduced-motion: no-preference)" srcset="./.github/art/light/research-loop-phone.webp"><source
-  media="(max-width: 637px), (min-width: 768px) and (max-width: 901px)" srcset="./.github/art/light/research-phone.webp"><source
-  media="(prefers-reduced-motion: no-preference)" srcset="./.github/art/light/research-loop.webp"><img
-  src="./.github/art/light/research.webp" width="34%" align="top" alt="Research"></picture></a><a href="https://github.com/stamp-red/MAPP/tree/main/research#gh-dark-mode-only"><picture><source
-  media="(max-width: 637px) and (prefers-reduced-motion: no-preference), (min-width: 768px) and (max-width: 901px) and (prefers-reduced-motion: no-preference)" srcset="./.github/art/clear/research-loop-phone.webp"><source
-  media="(max-width: 637px), (min-width: 768px) and (max-width: 901px)" srcset="./.github/art/clear/research-phone.webp"><source
-  media="(prefers-reduced-motion: no-preference)" srcset="./.github/art/clear/research-loop.webp"><img
-  src="./.github/art/clear/research.webp" width="34%" align="top" alt="Research"></picture></a><a href="https://github.com/stamp-red/.github/blob/main/DOWNLOADS.md#gh-light-mode-only"><picture><source
-  media="(max-width: 637px) and (prefers-reduced-motion: no-preference), (min-width: 768px) and (max-width: 901px) and (prefers-reduced-motion: no-preference)" srcset="./.github/art/light/downloads-loop-phone.webp"><source
-  media="(max-width: 637px), (min-width: 768px) and (max-width: 901px)" srcset="./.github/art/light/downloads-phone.webp"><source
-  media="(prefers-reduced-motion: no-preference)" srcset="./.github/art/light/downloads-loop.webp"><img
-  src="./.github/art/light/downloads.webp" width="33%" align="top" alt="Download"></picture></a><a href="https://github.com/stamp-red/.github/blob/main/DOWNLOADS.md#gh-dark-mode-only"><picture><source
-  media="(max-width: 637px) and (prefers-reduced-motion: no-preference), (min-width: 768px) and (max-width: 901px) and (prefers-reduced-motion: no-preference)" srcset="./.github/art/clear/downloads-loop-phone.webp"><source
-  media="(max-width: 637px), (min-width: 768px) and (max-width: 901px)" srcset="./.github/art/clear/downloads-phone.webp"><source
-  media="(prefers-reduced-motion: no-preference)" srcset="./.github/art/clear/downloads-loop.webp"><img
-  src="./.github/art/clear/downloads.webp" width="33%" align="top" alt="Download"></picture></a>
+<a href="https://github.com/stamp-red"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="./.github/art/continuous/00-00.gif"><img src="./.github/art/continuous/00-00.png" width="100%" align="top" alt="MAPP — An open-source alternative to Burp Suite for web security testing. A STAMP project."></picture></a>
+<a href="https://github.com/stamp-red/MAPP/blob/main/ROADMAP.md"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="./.github/art/continuous/01-00.gif"><img src="./.github/art/continuous/01-00.png" width="33%" align="top" alt="Roadmap"></picture></a><a href="https://github.com/stamp-red/MAPP/tree/main/research"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="./.github/art/continuous/01-01.gif"><img src="./.github/art/continuous/01-01.png" width="34%" align="top" alt="Research"></picture></a><a href="https://github.com/stamp-red/.github/blob/main/DOWNLOADS.md"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="./.github/art/continuous/01-02.gif"><img src="./.github/art/continuous/01-02.png" width="33%" align="top" alt="Download"></picture></a>
+<a href="https://github.com/stamp-red/MAPP"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="./.github/art/continuous/02-00.gif"><img src="./.github/art/continuous/02-00.png" width="100%" align="top" alt="Inspect traffic. Compare evidence. Share reproducible findings."></picture></a>
 </p>
+
+[Roadmap](./ROADMAP.md) · [Research](./research) · [Download](https://github.com/stamp-red/.github/blob/main/DOWNLOADS.md)
 
 ## Desktop concepts
 
