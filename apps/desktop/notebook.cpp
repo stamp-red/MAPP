@@ -29,8 +29,9 @@ QString profileName(SavedProfile profile) {
         return "Distinct values v1";
     case SavedProfile::json_v1:
         return "JSON values v1";
+    default:
+        return QString("Unsupported notebook profile #%1").arg(static_cast<qint64>(profile));
     }
-    return {};
 }
 
 QString reference(const ComparisonNote& n) {
@@ -289,6 +290,13 @@ void Workspace::notebook() {
                                       QString::fromStdString(note.author) + "\nTags   " +
                                       QString::fromStdString(note.tags) + "\n\n" +
                                       QString::fromStdString(note.note));
+                if (auto problem =
+                        mapp::check_profile(note.selection.pin(), mapp::Representation::text,
+                                            mapp::Representation::text)) {
+                    title->setText(title->text() + "\n" +
+                                   QString::fromUtf8(problem->explanation.data()));
+                    return;
+                }
                 try {
                     const auto source = project->load(note.source);
                     auto find = [&](auto ordinal) {

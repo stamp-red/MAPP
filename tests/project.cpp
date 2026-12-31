@@ -1,4 +1,5 @@
 #include "mapp/project.hpp"
+#include "mapp/pinned.hpp"
 
 #ifdef _MSC_VER
 #include <winsqlite/winsqlite3.h>
@@ -28,6 +29,58 @@ template <class F> void rejected(F operation) {
     }
     check(false);
 }
+
+void replay_profiles(const std::filesystem::path& path) {
+    auto defaults = SavedProfile::distinct_v1;
+    auto compare = [](ProfilePin pin, const har::Snapshot& source) {
+        auto result = compare_pinned(pin, source.rows[0].text, source.rows[1].text);
+        return std::get<ValueView>(std::get<ValueResult>(result)).agree;
+    };
+    {
+        Project project(path);
+        har::Snapshot input;
+        input.rows = {
+            {1, "GET", "a", 200, 1, har::MediaType::text_plain, har::BodyState::present, "a\na\nb"},
+            {2, "GET", "b", 200, 1, har::MediaType::text_plain, har::BodyState::present, "b\na"}};
+        check(compare(profile_pin(defaults), input));
+        ComparisonNote note{
+            project.save(input).value(), 1, 2, {defaults}, "First", "Reader", "", ""};
+        check(project.save_note(note) == 1);
+        note.name = "Future";
+        check(project.save_note(note) == 2);
+        input.rows[1].text = "c";
+        check(project.save(input).has_value());
+    }
+
+    // Same schema, newer profile. Truncating to 32 bits would turn it back into distinct-v1.
+    const auto filename = path.u8string();
+    sqlite3* db = nullptr;
+    check(sqlite3_open_v2(reinterpret_cast<const char*>(filename.c_str()), &db,
+                          SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+    check(sqlite3_exec(db, "UPDATE comparison_note SET profile=4294967298 WHERE result=2", nullptr,
+                       nullptr, nullptr) == SQLITE_OK);
+    check(sqlite3_close(db) == SQLITE_OK);
+    defaults = SavedProfile::preserved_v1;
+    Project reopened(path, Project::Open::existing);
+    auto notes = reopened.notes();
+    check(notes.size() == 2);
+    const auto pin = notes.back().selection.pin();
+    check(pin.id == SavedProfile::distinct_v1 && pin.version == 1 &&
+          pin.input == Representation::text &&
+          pin.options == "endings=lf-or-crlf,order=ignore,repeats=ignore,values=exact");
+    const auto original = reopened.load(notes.back().source);
+    check(compare(pin, original));
+    check(!compare(profile_pin(defaults), original));
+    check(!compare(pin, reopened.load(reopened.latest().value())));
+    auto& future = notes.front();
+    check(static_cast<std::int64_t>(future.selection.profile) == 4294967298LL);
+    auto unsupported = compare_pinned(future.selection.pin(), "a", "a");
+    check(std::get<ProfileProblem>(unsupported).reason == InvalidRequest::unsupported_profile);
+    future.result = 0;
+    rejected([&] { (void)reopened.save_note(future); });
+    future.selection.profile = SavedProfile::preserved_bytes_v1;
+    rejected([&] { (void)reopened.save_note(future); });
+}
 } // namespace
 
 int main() {
@@ -39,6 +92,8 @@ int main() {
     const auto dir = fs::path(
         "storage-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     check(fs::create_directory(dir));
+    replay_profiles(dir / "pins.db");
+    check(fs::remove(dir / "pins.db"));
     const auto path = dir / "example.db";
     rejected([&] { Project missing(path, Project::Open::existing); });
     rejected([&] { (void)Project::read_existing_id(path); });

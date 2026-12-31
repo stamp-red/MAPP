@@ -126,6 +126,7 @@ class ProjectTest : public QObject {
     void errors();
     void migration();
     void notebook();
+    void pinnedProfiles();
     void staleLargeImportDoesNotCrossProjects_data();
     void staleLargeImportDoesNotCrossProjects();
 };
@@ -304,6 +305,73 @@ void ProjectTest::notebook() {
     focus(w);
     key(Qt::Key_B, open);
     QVERIFY(w.statusBar()->currentMessage().contains("No snapshots"));
+}
+
+void ProjectTest::pinnedProfiles() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto path = root.filePath("pinned.db");
+    const auto source = texts("a\na\nb", "b\na");
+    mapp::ResultSelection original{mapp::SavedProfile::distinct_v1, false, true};
+    {
+        mapp::Project file(QFile(path).filesystemFileName());
+        mapp::ComparisonNote note{file.save(source).value(),
+                                  1,
+                                  2,
+                                  original,
+                                  "Version one",
+                                  "Reviewer",
+                                  "",
+                                  "Known result"};
+        QCOMPARE(file.save_note(note), 1);
+        note.name = "Future version";
+        note.note = "Keep this annotation";
+        QCOMPARE(file.save_note(note), 2);
+    }
+    sqlite3* db = nullptr;
+    QCOMPARE(sqlite3_open(path.toUtf8().constData(), &db), SQLITE_OK);
+    const auto rc = sqlite3_exec(db, "UPDATE comparison_note SET profile=4294967298 WHERE result=2",
+                                 nullptr, nullptr, nullptr);
+    QCOMPARE(sqlite3_close(db), SQLITE_OK);
+    QCOMPARE(rc, SQLITE_OK);
+
+    // Neither a saved value profile nor an unknown version should try the default line matcher.
+    int calls = 0;
+    Comparison preview(nullptr, [&](const auto& a, const auto& b) {
+        ++calls;
+        return mapp::compare_lines(a, b);
+    });
+    QVERIFY(preview.preview(source.rows[0], source.rows[1], original));
+    QCOMPARE(preview.selection().value(), original);
+    QVERIFY(preview.findChild<QLabel*>("summary")->text().startsWith("Agree"));
+    original.profile = static_cast<mapp::SavedProfile>(4294967298LL);
+    QVERIFY(!preview.preview(source.rows[0], source.rows[1], original));
+    QVERIFY(!preview.selection());
+    QCOMPARE(calls, 0);
+
+    Preferences prefs(root.filePath("preferences.json"));
+    Workspace w(prefs);
+    QVERIFY(w.openProject(path));
+    focus(w);
+    QTest::keyClick(history(w), Qt::Key_B, Qt::ControlModifier | Qt::ShiftModifier);
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    auto* book = QApplication::activeModalWidget();
+    auto* result = book->findChild<Comparison*>("savedComparison");
+    auto* title = book->findChild<QLabel*>("snapshotReference");
+    auto* list = book->findChild<QListWidget*>("snapshots");
+    QVERIFY(title->text().contains("Unsupported profile version"));
+    QVERIFY(title->text().contains("4294967298"));
+    QVERIFY(book->findChild<QPlainTextEdit*>("savedNote")
+                ->toPlainText()
+                .contains("Keep this annotation"));
+    QVERIFY(!result->isVisible());
+    list->setCurrentRow(1);
+    QVERIFY(result->isVisible());
+    QVERIFY(result->findChild<QLabel*>("summary")->text().startsWith("Agree"));
+    list->setCurrentRow(0);
+    QVERIFY(!result->isVisible());
+    QVERIFY(!result->selection());
+    book->close();
 }
 
 void ProjectTest::staleLargeImportDoesNotCrossProjects_data() {

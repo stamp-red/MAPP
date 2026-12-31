@@ -358,7 +358,7 @@ Record the reference version, test data, platforms, expected result and observed
 - [x] [MAP-113] **M3** · Provide an [HTTP field comparison table](docs/desktop.md#compare-saved-fields) with the effective matching rules and a link from each result to the corresponding inspector row.
 - [x] [MAP-114] **M3** · Define the supported numeric range and object and array equality rules, then expose the first divergent value path or precision limitation. [JSON values v1](docs/desktop.md#json-values-v1)
 - [x] [MAP-115] **M3** · Add a phase breakdown for each saved exchange with a shared time scale and a tabular alternative. [Shared time axis](docs/desktop.md#shared-time-axis)
-- [ ] [MAP-116] **M3** · Pin profile versions and normalized options per input representation, and explain incompatible profile choices before comparison.
+- [x] [MAP-116] **M3** · Pin profile versions and normalized options per input representation, and explain incompatible profile choices before comparison. [Pinned comparison profiles](docs/project.md#pinned-comparison-profiles)
 - [ ] [MAP-117] **M3** · Show all expected case IDs side by side, including gaps and conflicts, and let readers inspect them without altering either snapshot.
 - [ ] [MAP-118] **M4** · Compute a versioned result for the whole named selection and expose each case, required observation, omission and aggregate conclusion in the desktop workspace.
 - [ ] [MAP-168] **M3** · Group approved event transcripts by conversation and direction. Keep their contents inert and provide a keyboard-accessible chronological view.

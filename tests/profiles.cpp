@@ -1,4 +1,4 @@
-#include "mapp/profiles.hpp"
+#include "mapp/pinned.hpp"
 
 #include <iostream>
 #include <string>
@@ -39,6 +39,44 @@ bool rejects(ValueProfile profile, std::string_view bad, ProfileError reason) {
 } // namespace
 
 int main() {
+    const auto bytes = profile_pin(SavedProfile::preserved_bytes_v1);
+    const auto fields = profile_pin(SavedProfile::http_fields_v1);
+    const auto lines = profile_pin(SavedProfile::lines_v1);
+    const auto json_pin = profile_pin(SavedProfile::json_v1);
+    const PreservedInput octets{"abc"};
+    const har::Field selected{1, "X-Option", har::FieldState::present, "saved"};
+    const FieldSelection headers{{&selected, 1}, {}};
+    auto blocked = [](ProfilePin pin, ProfileInput a, ProfileInput b, InvalidRequest reason) {
+        auto result = compare_pinned(pin, a, b);
+        auto* problem = std::get_if<ProfileProblem>(&result);
+        return problem && problem->reason == reason && !problem->explanation.empty();
+    };
+    auto newer = json_pin, changed = json_pin;
+    ++newer.version;
+    changed.options = "arrays=unordered";
+    if (!blocked(newer, "{}", "{}", InvalidRequest::unsupported_profile) ||
+        !blocked(changed, "{}", "{}", InvalidRequest::unsupported_profile) ||
+        !blocked(bytes, octets, "abc", InvalidRequest::conflicting_assumptions) ||
+        !blocked(fields, "abc", headers, InvalidRequest::conflicting_assumptions) ||
+        !blocked(lines, headers, headers, InvalidRequest::conflicting_assumptions) ||
+        !blocked(json_pin, octets, octets, InvalidRequest::conflicting_assumptions)) {
+        std::cerr
+            << "A profile must reject unknown rules or incompatible inputs before comparison\n";
+        return 1;
+    }
+    const auto same = Outcome{Decision::agree};
+    const auto missing = compare_pinned(bytes, octets, PreservedInput{});
+    const auto ordered = compare_pinned(lines, "a\n", "a");
+    const auto arrays = compare_pinned(json_pin, "[1,2]", "[2,1]");
+    if (std::get<ByteComparison>(compare_pinned(bytes, octets, octets)).outcome != same ||
+        std::get<ByteComparison>(missing).outcome != Outcome{Incomplete::missing_input} ||
+        std::get<FieldComparison>(compare_pinned(fields, headers, headers)).summary.overall !=
+            same ||
+        std::get<ExactAlignment>(std::get<AlignmentResult>(ordered)).choices.size() != 1 ||
+        std::get<ValueView>(std::get<ValueResult>(arrays)).agree) {
+        std::cerr << "The pinned version must select its representation's matching rules\n";
+        return 1;
+    }
     constexpr auto a = "standard\nstandard\nexpress\n"sv;
     constexpr auto b = "standard\nexpress\n"sv;
     const auto result = compare_values(distinct, a, b);

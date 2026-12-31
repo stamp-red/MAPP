@@ -27,6 +27,25 @@ Use ordinary filenames. The special name `:memory:` and SQLite `file:` URIs are 
 
 Run `ctest --preset core-debug -R '^project$' -V` to exercise rollback after a conflicting ordinal, cancellation, policy changes, embedded NULs, index reconstruction and project separation.
 
+## Pinned comparison profiles
+
+The [profile registry](../libs/model/include/mapp/profile.hpp) gives each comparison rule an immutable numeric ID. It resolves to a name, version, input representation and canonical options in key order. All equality options are fixed for these versions. Changing an option requires a new ID. Alignment choice, display direction, selected occurrences and the input revision are stored alongside the ID.
+
+| ID | Versioned profile | Input on each side | Equality rules |
+|---|---|---|---|
+| 0 | Lines v1 | Saved UTF-8 text | Preserve order and repeats. LF and CRLF delimit lines. |
+| 1 | Preserved text v1 | Saved UTF-8 text | Compare the exact UTF-8 bytes, including line endings. |
+| 2 | Distinct values v1 | Saved UTF-8 text | Ignore order and repeats of Lines v1 values. |
+| 3 | JSON values v1 | Saved UTF-8 text | Decode strings, reject duplicate keys, keep array order and compare integers as signed 64-bit values. Object key order has no effect. |
+| 4 | Preserved bytes v1 | Approved original bytes | Compare bytes by zero-based offset. |
+| 5 | HTTP fields v1 | Selected saved fields | Fold ASCII names, match repeats in order within each section and require every selected value. |
+
+Schema 9 already stores IDs 0–3 for text snapshots. No migration or current default is needed to read them. The notebook keeps an unknown nonnegative ID and its annotation visible, reports the unsupported profile and withholds the preview. It only creates snapshots for supported text profiles. Byte and field comparisons use their own representations in the core.
+
+For a headless comparison, obtain the stored `selection.pin()` or call `profile_pin(id)`. Call `check_profile(pin, leftKind, rightKind)` to explain an incompatible choice before running it. [`compare_pinned`](../libs/compare/include/mapp/pinned.hpp) checks the same contract against both actual input types. An unknown ID, version or option set returns `InvalidRequest::unsupported_profile`. A mismatched representation returns `InvalidRequest::conflicting_assumptions` with the required input kind. A missing original byte sequence supplied as `PreservedInput{}` still yields incomplete evidence.
+
+Run `ctest --preset core-debug -R '^(profiles|project)$' --output-on-failure` for the headless checks. In the saved example, `a, a, b` and `b, a` agree under Distinct values v1. A later default of Preserved text gives a different answer on those inputs. Reopening the stored result still gives agreement, even after a new observation revision. On a display, run `build/ui/apps/desktop/test_projects pinnedProfiles notebook` to check supported and future results in the same project.
+
 ## Importing a corrected file
 
 Call `import_revision(project, source, review)` on a binary stream. Give each new input a separate local review. With no review, every otherwise valid row is excluded. Use `describe_import(report)` to display the result without filenames or source values.

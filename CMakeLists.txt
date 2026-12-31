@@ -26,7 +26,8 @@ target_compile_features(mapp_model PUBLIC cxx_std_20)
 
 add_library(mapp_compare STATIC
     libs/compare/src/lines.cpp libs/compare/src/alignment.cpp libs/compare/src/input.cpp
-    libs/compare/src/profiles.cpp libs/compare/src/bytes.cpp libs/compare/src/http_fields.cpp)
+    libs/compare/src/profiles.cpp libs/compare/src/bytes.cpp libs/compare/src/http_fields.cpp
+    libs/compare/src/pinned.cpp)
 target_link_libraries(mapp_compare PUBLIC mapp_model)
 target_include_directories(mapp_compare PUBLIC libs/compare/include)
 target_compile_features(mapp_compare PUBLIC cxx_std_20)
@@ -246,7 +247,7 @@ if(BUILD_TESTING)
     add_test(NAME saved_view COMMAND test_saved_view)
 
     add_executable(test_project tests/project.cpp)
-    target_link_libraries(test_project PRIVATE mapp_project)
+    target_link_libraries(test_project PRIVATE mapp_project mapp_compare)
     if(MSVC)
         target_link_libraries(test_project PRIVATE winsqlite3)
     else()

@@ -267,8 +267,14 @@ constexpr auto note_select =
 
 void validate_note(sqlite3* db, const ComparisonNote& note) {
     const auto& s = note.selection;
-    tag(static_cast<int>(s.profile), SavedProfile::json_v1);
-    require(s.profile == SavedProfile::lines_v1 || (!s.second && !s.line_a && !s.line_b));
+    require(static_cast<std::int64_t>(s.profile) >= 0);
+    // Unknown versions are opaque on read. Keep their notes accessible without
+    // interpreting the selection or permitting the writer to create such a result.
+    const auto problem = check_profile(s.pin(), Representation::text, Representation::text);
+    if (problem)
+        require(note.result > 0);
+    else
+        require(s.profile == SavedProfile::lines_v1 || (!s.second && !s.line_a && !s.line_b));
     require(std::in_range<std::int64_t>(s.line_a) && std::in_range<std::int64_t>(s.line_b));
     auto bounded = [](const std::string& value, std::size_t limit) {
         return value.size() <= limit && value.find('\0') == value.npos;
@@ -774,7 +780,7 @@ std::int64_t Project::save_note(const ComparisonNote& note) {
     entry.number(1, note.source.number);
     entry.number(2, static_cast<std::int64_t>(note.a));
     entry.number(3, static_cast<std::int64_t>(note.b));
-    entry.number(4, static_cast<int>(note.selection.profile));
+    entry.number(4, static_cast<std::int64_t>(note.selection.profile));
     entry.number(5, note.selection.second);
     entry.number(6, note.selection.transposed);
     entry.number(7, static_cast<std::int64_t>(note.selection.line_a));
@@ -810,7 +816,7 @@ std::vector<ComparisonNote> Project::notes() const {
             {id(), rows.integer(1)},
             ordinal(2),
             ordinal(3),
-            {tag(rows.integer(4), SavedProfile::json_v1), flag(5), flag(6), ordinal(7), ordinal(8)},
+            {static_cast<SavedProfile>(rows.integer(4)), flag(5), flag(6), ordinal(7), ordinal(8)},
             rows.string(9),
             rows.string(10),
             rows.string(11),

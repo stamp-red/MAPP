@@ -1,6 +1,6 @@
 #include "comparison.hpp"
 #include "focus_delegate.hpp"
-#include "mapp/profiles.hpp"
+#include "mapp/pinned.hpp"
 #include <QAccessible>
 #include <QComboBox>
 #include <QFontDatabase>
@@ -425,7 +425,8 @@ void Comparison::selectProfile(int index) {
     if (!profiles->isEnabledTo(this))
         return;
     discardResult();
-    const bool lines = index == 0;
+    const auto pin = profile_pin(savedProfiles.at(size_t(index)));
+    const bool lines = pin.id == SavedProfile::lines_v1;
     table->setVisible(lines);
     values->setVisible(!lines);
     values->setMaximumHeight(lines ? 100 : QWIDGETSIZE_MAX);
@@ -434,11 +435,15 @@ void Comparison::selectProfile(int index) {
         return;
     }
 
-    const auto profile = index == 1   ? ValueProfile::preserved
-                         : index == 2 ? ValueProfile::distinct
-                                      : ValueProfile::json;
-    const auto result = evidence->swapped ? compare_values(profile, rawB, rawA)
-                                          : compare_values(profile, rawA, rawB);
+    const auto comparison =
+        evidence->swapped ? compare_pinned(pin, rawB, rawA) : compare_pinned(pin, rawA, rawB);
+    if (const auto* problem = std::get_if<ProfileProblem>(&comparison)) {
+        summary->setText("Unsupported comparison");
+        certainty->setText(QString::fromUtf8(problem->explanation.data()));
+        offerProfileChange();
+        return;
+    }
+    const auto& result = std::get<ValueResult>(comparison);
     if (const auto* error = std::get_if<ProfileFailure>(&result)) {
         offerProfileChange();
         const QString side = error->side == Side::left ? "A" : "B";
@@ -471,14 +476,14 @@ void Comparison::selectProfile(int index) {
     after->setPlainText(QString::fromStdString(view.after));
     QString verdict = view.agree ? "Agree" : "Different";
     const QString counts = QString("A %1  /  B %2").arg(view.before_count).arg(view.after_count);
-    switch (profile) {
-    case ValueProfile::preserved:
+    switch (pin.id) {
+    case SavedProfile::preserved_v1:
         summary->setText(verdict + "  ·  " + counts + " bytes");
         certainty->setText(
             "Preserved text v1  ·  Compare the assigned UTF-8 texts byte for byte, including "
             "line endings. Escapes show control characters.");
         break;
-    case ValueProfile::distinct:
+    case SavedProfile::distinct_v1:
         if (view.agree)
             summary->setText(verdict + QString("  ·  %1 distinct value%2")
                                            .arg(view.before_count)
@@ -488,7 +493,7 @@ void Comparison::selectProfile(int index) {
         certainty->setText("Distinct values v1  ·  Ignores order and multiplicity. Counts after × "
                            "show original occurrences. Each Lines v1 value counts once.");
         break;
-    case ValueProfile::json:
+    case SavedProfile::json_v1:
         summary->setText(verdict + "  ·  " + counts + " JSON values");
         certainty->setText(
             "JSON values v1  ·  Decode escapes, sort object keys and remove formatting. "
@@ -502,10 +507,19 @@ void Comparison::selectProfile(int index) {
             difference->show();
         }
         break;
+    default:
+        clear("This profile has no supported text view.");
+        summary->setText("Unsupported comparison");
+        break;
     }
 }
 
 void Comparison::compare(const Record& a, const Record& b) {
+    if (loadTexts(a, b))
+        selectProfile(0);
+}
+
+bool Comparison::loadTexts(const Record& a, const Record& b) {
     clear();
     if (a.body != har::BodyState::present || b.body != har::BodyState::present) {
         clear("Incomplete  ·  A " + availability(a) + "  /  B " + availability(b) +
@@ -515,12 +529,12 @@ void Comparison::compare(const Record& a, const Record& b) {
         recover->setText(a.body != har::BodyState::present ? "Show A in History"
                                                            : "Show B in History");
         recover->show();
-        return;
+        return false;
     }
     rawA = a.text;
     rawB = b.text;
     profiles->setEnabled(true);
-    selectProfile(0);
+    return true;
 }
 void Comparison::ordered() {
     const auto request = generation;
@@ -572,15 +586,28 @@ std::optional<ResultSelection> Comparison::selection() const {
 }
 
 bool Comparison::preview(const Record& a, const Record& b, const ResultSelection& saved) {
+    if (const auto problem =
+            check_profile(saved.pin(), Representation::text, Representation::text)) {
+        clear(QString::fromUtf8(problem->explanation.data()));
+        summary->setText("Unsupported comparison");
+        return false;
+    }
     // Swapping transposes a chosen optimum. Running the tie breaker in reverse can move it.
     const auto tab = std::find(savedProfiles.begin(), savedProfiles.end(), saved.profile);
-    if (tab == savedProfiles.end())
+    if (tab == savedProfiles.end() ||
+        !loadTexts(saved.transposed ? b : a, saved.transposed ? a : b))
         return false;
-    compare(saved.transposed ? b : a, saved.transposed ? a : b);
-    if (!profiles->isEnabledTo(this) || (saved.second && !flip()) ||
-        (saved.transposed && !swapSides()))
+    // Replay the pinned profile directly. Do not run today's default first.
+    {
+        const QSignalBlocker block(profiles);
+        profiles->setCurrentIndex(int(tab - savedProfiles.begin()));
+    }
+    if (saved.profile != SavedProfile::lines_v1)
+        evidence->swapped = saved.transposed;
+    selectProfile(profiles->currentIndex());
+    if (!complete || (saved.second && !flip()) ||
+        (saved.profile == SavedProfile::lines_v1 && saved.transposed && !swapSides()))
         return false;
-    profiles->setCurrentIndex(int(tab - savedProfiles.begin()));
     if (saved.profile == SavedProfile::lines_v1 && evidence->rowCount()) {
         auto ordinal = [&](int row, bool left) {
             const auto* line = evidence->line(row, left);

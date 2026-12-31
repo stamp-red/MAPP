@@ -34,6 +34,7 @@ class Comparison final : public QWidget {
     void reviewTextRequested();
 
   private:
+    bool loadTexts(const Record& a, const Record& b);
     void updateLinePanes();
     void discardResult();
     void ordered();
