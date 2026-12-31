@@ -276,6 +276,13 @@ class ByteDialog final : public QDialog {
         auto button = [&](QString name, auto fn) {
             auto* control = new QPushButton(name);
             control->setAutoDefault(false);
+            auto colors = control->palette();
+            if (colors.color(QPalette::Disabled, QPalette::ButtonText) ==
+                colors.color(QPalette::Active, QPalette::ButtonText)) {
+                colors.setColor(QPalette::Disabled, QPalette::ButtonText,
+                                colors.color(QPalette::PlaceholderText));
+                control->setPalette(colors);
+            }
             connect(control, &QPushButton::clicked, this, fn);
             toolbar->addWidget(control);
             return control;

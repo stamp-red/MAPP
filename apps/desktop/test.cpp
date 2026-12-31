@@ -613,9 +613,12 @@ void DesktopTest::fieldRepresentations() {
     int index = 0;
     for (auto body : {"Preserved bytes (10)", "Exported text", "Removed"}) {
         QTRY_VERIFY(history->hasFocus());
+        QCOMPARE(history->currentIndex().row(), index ? index - 1 : 0);
         if (index)
             key(Qt::Key_Down);
+        QCOMPARE(history->currentIndex().row(), index);
         key(Qt::Key_B, Qt::AltModifier);
+        QCOMPARE(history->currentIndex().row(), index);
         key(Qt::Key_I, Qt::ControlModifier);
         QTRY_VERIFY(QApplication::activeModalWidget());
         QPointer<QWidget> dialog = QApplication::activeModalWidget();
@@ -624,6 +627,8 @@ void DesktopTest::fieldRepresentations() {
         // A modal widget can exist before the window system moves focus to it.
         QTRY_VERIFY(table->hasFocus());
         QVERIFY(label(*dialog, "fieldRecord").contains("Slot B"));
+        QCOMPARE(label(*dialog, "fieldRecord"),
+                 QString("Record #%1   ·   r8   ·   Slot B").arg(index + 1));
         QVERIFY(label(*dialog, "fieldBody").contains(body));
         QVERIFY(!label(*dialog, "fieldBody").contains("OMIT_BYTES"));
         auto* value = dialog->findChild<QPlainTextEdit*>("fieldValue");
@@ -636,9 +641,42 @@ void DesktopTest::fieldRepresentations() {
         }
         key(Qt::Key_Escape);
         QTRY_VERIFY(!dialog);
+        // Compare the same B occurrence as the inspector, keeping the first record in A.
+        QGuiApplication::sync();
+        QTRY_VERIFY(w.isActiveWindow() && history->hasFocus());
+        QCOMPARE(history->currentIndex().row(), index);
+        if (!index)
+            key(Qt::Key_A, Qt::AltModifier);
+        key(Qt::Key_B, Qt::ControlModifier);
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        dialog = QApplication::activeModalWidget();
+        QTRY_VERIFY(dialog->isActiveWindow());
+        const QString source = index == 0   ? "10 preserved bytes"
+                               : index == 1 ? "text only"
+                                            : "Removed";
+        QCOMPARE(label(*dialog, "byteSources"),
+                 QString("r8    ·    A #1   10 preserved bytes    /    B #%1   %2")
+                     .arg(index + 1)
+                     .arg(source));
+        if (!index) {
+            QVERIFY(label(*dialog, "byteSummary").startsWith("Agree"));
+            auto* pane = dialog->findChild<QTableWidget*>("byteB");
+            QVERIFY(pane);
+            QCOMPARE(pane->item(0, 1)->text(), "4F");
+        } else {
+            QVERIFY(label(*dialog, "byteSummary").startsWith("Incomplete"));
+            QVERIFY(!dialog->findChild<QTableWidget*>());
+            QVERIFY(label(*dialog, "byteReason").contains("approved original bytes"));
+        }
+        key(Qt::Key_Escape);
+        QTRY_VERIFY(!dialog);
+        QGuiApplication::sync();
+        QTRY_VERIFY(w.isActiveWindow() && history->hasFocus());
+        QCOMPARE(history->currentIndex().row(), index);
         ++index;
     }
     key(Qt::Key_F, Qt::ControlModifier);
+    QTRY_VERIFY(w.findChild<QLineEdit*>("filter")->hasFocus());
     type("hidden");
     key(Qt::Key_I, Qt::ControlModifier);
     QVERIFY(!QApplication::activeModalWidget());

@@ -54,7 +54,7 @@ In a trusted saved project, assign two History occurrences with Alt+A and Alt+B.
 
 Both [body representations](har-v1.md#body-representation) must include approved original bytes. The dialog explains when either side supplies only exported text, a derived display or no usable body. The longer side can contain at most 1,048,576 bytes. Incomplete comparisons have no selectable byte rows or difference jumps.
 
-Run `build/ui/apps/desktop/test_desktop hexNavigation hexBoundaries` on a display. The reopened synthetic project has identical saved text with changed ranges beginning at offsets 7 and 1,048,573. Starting at zero, press F7 twice to reach the second range and Shift+F7 to return.
+Run `build/ui/apps/desktop/test_desktop hexNavigation hexBoundaries fieldRepresentations` on a display. The tests drive the keyboard automatically and remove their temporary project. In the reopened example, two F7 presses reach offsets 7 and 1,048,573 despite matching saved text. Shift+F7 returns to the first change. The last test checks that the inspector and byte view identify the same B occurrence.
 
 ## Comparison profiles
 
