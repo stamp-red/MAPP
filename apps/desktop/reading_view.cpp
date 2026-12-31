@@ -135,6 +135,7 @@ void Workspace::readingView() {
     layout->addWidget(table, 1);
     auto* model = new ReadingRows(*source, table);
     table->setModel(model);
+    trackAccessibleRows(table);
     auto* detail = new QPlainTextEdit;
     detail->setObjectName("readingDetail");
     detail->setAccessibleName("A then B, selected text");
@@ -148,16 +149,6 @@ void Workspace::readingView() {
             if (table->currentIndex().isValid())
                 anchor = model->anchor(table->currentIndex().row(), anchor);
             const auto row = model->rebuild(folded, anchor);
-            // With an inactive platform bridge Qt skips cache invalidation for interfaces
-            // that were already queried. Discard cells tied to the old model indexes.
-            if (!QAccessible::isActive()) {
-                if (auto* api = QAccessible::queryAccessibleInterface(table);
-                    api && api->tableInterface()) {
-                    QAccessibleTableModelChangeEvent reset(
-                        table, QAccessibleTableModelChangeEvent::ModelReset);
-                    api->tableInterface()->modelChange(&reset);
-                }
-            }
             table->setCurrentIndex(model->index(row, 0));
         };
         connect(table->selectionModel(), &QItemSelectionModel::currentRowChanged, dialog,

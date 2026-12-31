@@ -22,6 +22,14 @@ Use a display or prefix the test command with `xvfb-run -a env` on Linux. Withou
 
 For an independent check, run `build/core-debug/mapp compare fixtures/lines-v1/before.txt fixtures/lines-v1/after.txt --explain`. Expect Different, exit 1, two retained lines and the required and optional pairs above.
 
+## Match labels
+
+On Ordered lines, **○ Optional** marks a pair that appears in some optimal alignments and **● Required** marks a pair in every optimum. **− Omitted** and **+ Added** refer to gaps in the displayed alignment. A gap can become a match when you switch pairings.
+
+The examples above the table show the first place the two offered alignments disagree and one required match if present. In the delivery example, either A1 or A2 can match B1. A3 must match B2. Larger comparisons can have more alternatives. The accessible name of each Match cell includes the state and the source line numbers for that row.
+
+Run `MAPP_SHOTS="$PWD" build/ui/apps/desktop/test_desktop linkStates` from the repository root on a display to save a grayscale `delivery-links.png` and check the Qt accessibility tree before and after switching pairings and swapping sides.
+
 ## Follow a line to its source
 
 Alt+A and Alt+B pin the selected History occurrence in each slot until you replace it or change source. Ctrl+Enter compares the pins and moves to the first result row when available. In Ordered lines, choose a row with the arrow keys.

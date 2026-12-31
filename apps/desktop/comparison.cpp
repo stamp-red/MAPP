@@ -1,5 +1,6 @@
 #include "comparison.hpp"
 #include "mapp/profiles.hpp"
+#include <QAccessible>
 #include <QComboBox>
 #include <QFontDatabase>
 #include <QHeaderView>
@@ -42,6 +43,21 @@ class RegionLabel final : public QLabel {
     }
 };
 }
+void trackAccessibleRows(QTableView* table) {
+    // An inactive platform bridge skips cache invalidation for interfaces already
+    // queried. Discard cells tied to old model indexes after a pairing or fold changes.
+    QObject::connect(table->model(), &QAbstractItemModel::modelReset, table, [table] {
+        if (QAccessible::isActive())
+            return;
+        if (auto* api = QAccessible::queryAccessibleInterface(table);
+            api && api->tableInterface()) {
+            QAccessibleTableModelChangeEvent reset(table,
+                                                   QAccessibleTableModelChangeEvent::ModelReset);
+            api->tableInterface()->modelChange(&reset);
+        }
+    });
+}
+
 class Evidence final : public QAbstractTableModel {
     struct Row {
         size_t a, b;
@@ -97,8 +113,17 @@ class Evidence final : public QAbstractTableModel {
         }
         if (role != Qt::DisplayRole && role != Qt::AccessibleTextRole)
             return {};
-        if (i.column() == 2)
-            return !a ? "+ Added" : !b ? "− Omitted" : row.link;
+        if (i.column() == 2) {
+            const QString state = !a ? "+ Added" : !b ? "− Omitted" : row.link;
+            if (role == Qt::DisplayRole)
+                return state;
+            QStringList description{state};
+            if (a)
+                description << QString("A line %1").arg(a->id.ordinal);
+            if (b)
+                description << QString("B line %1").arg(b->id.ordinal);
+            return description.join(". ");
+        }
         const auto* occurrence = i.column() < 2 ? a : b;
         if (!occurrence)
             return i.column() % 3 == 0 ? "" : "—";
@@ -197,11 +222,15 @@ Comparison::Comparison(QWidget* parent, Matcher matcher)
     pairing = new QComboBox;
     pairing->setAccessibleName("Optimal alignment");
     pairing->setObjectName("pairing");
+    linksLabel = new QLabel;
+    linksLabel->setObjectName("linkExamples");
+    linksLabel->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     table = new QTableView;
     table->setObjectName("comparison");
     table->setAccessibleName("Lines v1 comparison");
     evidence = new Evidence(table);
     table->setModel(evidence);
+    trackAccessibleRows(table);
     table->setTabKeyNavigation(false);
     table->setShowGrid(false);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -216,13 +245,14 @@ Comparison::Comparison(QWidget* parent, Matcher matcher)
     certainty = new RegionLabel;
     certainty->setAccessibleDescription("Comparison explanation");
     certainty->setObjectName("certainty");
-    for (auto* l : {summary, certainty}) {
+    for (auto* l : {summary, certainty, linksLabel}) {
         l->setTextFormat(Qt::PlainText);
         l->setWordWrap(true);
     }
     layout->addWidget(profiles);
     layout->addWidget(summary);
     layout->addWidget(pairing);
+    layout->addWidget(linksLabel);
     layout->addWidget(difference);
     layout->addWidget(table, 1);
     layout->addWidget(values, 1);
@@ -323,6 +353,8 @@ void Comparison::discardResult() {
     difference->hide();
     pairing->clear();
     pairing->hide();
+    linksLabel->clear();
+    linksLabel->hide();
     before->clear();
     after->clear();
     beforeHeading->setText("A  ·  Before");
@@ -566,13 +598,29 @@ void Comparison::describeLines() {
         // Preserve a tie preference for this assignment, never cached pairs.
         const QSignalBlocker block(pairing);
         pairing->clear();
+        QStringList links;
         for (auto p : {chosen[at], (*other)[at]}) {
             if (evidence->swapped)
                 std::swap(p.left, p.right);
             pairing->addItem(QString("Match A line %1 with B line %2").arg(p.left).arg(p.right));
+            links << QString("○ Optional A%1→B%2").arg(p.left).arg(p.right);
         }
         pairing->setCurrentIndex(preferred == Tie::last ? 1 : 0);
         pairing->show();
+        // Show both alternatives together, even though only one can occupy the row.
+        // Keep the summary bounded when many repeated lines can pair with each other.
+        const auto& choices = evidence->result.choices;
+        const auto required = std::find_if(choices.begin(), choices.end(),
+                                           [](const auto& group) { return group.size() == 1; });
+        QString examples = links.join("  or  ");
+        if (required != choices.end()) {
+            auto p = required->front();
+            if (evidence->swapped)
+                std::swap(p.left, p.right);
+            examples += QString("   ·   ● Required A%1→B%2").arg(p.left).arg(p.right);
+        }
+        linksLabel->setText("Examples    " + examples);
+        linksLabel->show();
         // Keep the explanation independent of direction so swapping does
         // not resize the viewport and clamp the final scroll position.
         if (deleted + added == 1)
