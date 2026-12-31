@@ -65,6 +65,14 @@ void LiveHistory::request_transmitted(std::uint64_t id, LiveRequest request) {
     row = project_.update_live(proposed);
 }
 
+void LiveHistory::request_observed(std::uint64_t id, LiveBody body) {
+    std::lock_guard guard{mutex_};
+    auto& row = find_open(id);
+    auto proposed = row;
+    proposed.start.original_request.body = std::move(body);
+    row = project_.update_live(proposed);
+}
+
 void LiveHistory::response_received(std::uint64_t id, LiveResponse response) {
     std::lock_guard guard{mutex_};
     auto& row = find_open(id);

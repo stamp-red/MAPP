@@ -391,6 +391,9 @@ struct RejectingCapture final : mapp::LiveCapture {
         admissions.fetch_add(1, std::memory_order_relaxed);
         throw std::runtime_error("synthetic durable capture admission failure");
     }
+    void request_observed(std::uint64_t, mapp::LiveBody) override {
+        later_callbacks.fetch_add(1, std::memory_order_relaxed);
+    }
     void request_transmitted(std::uint64_t, mapp::LiveRequest) override {
         later_callbacks.fetch_add(1, std::memory_order_relaxed);
     }

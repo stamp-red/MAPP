@@ -75,7 +75,11 @@ inline void sanitize_headers(std::vector<LiveHeader>& headers) {
         const bool value_printable = header.value.size() <= 256 &&
             std::all_of(header.value.begin(), header.value.end(),
                         [](unsigned char c) { return c >= 0x20 && c <= 0x7e; });
-        const bool benign = equal_ascii_ci(header.name, "Content-Type") ||
+        const bool coding = equal_ascii_ci(header.name, "Content-Encoding") &&
+                            (header.value == "gzip" || header.value == "br" ||
+                             header.value == "deflate" || header.value == "zstd" ||
+                             header.value == "identity");
+        const bool benign = coding || equal_ascii_ci(header.name, "Content-Type") ||
                             equal_ascii_ci(header.name, "Content-Length") ||
                             equal_ascii_ci(header.name, "Accept") ||
                             equal_ascii_ci(header.name, "User-Agent") ||
