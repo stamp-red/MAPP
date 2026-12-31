@@ -21,6 +21,7 @@ struct Entry {
     std::optional<std::string> text;
     bool encoded = false;
     std::vector<Field> request_fields, response_fields;
+    std::optional<Timing> timing;
 
     void headers(Json& reader, const FieldChoices& choices, std::vector<Field>& fields) {
         if (fields.empty())
@@ -91,6 +92,35 @@ struct Entry {
         }
     }
 
+    void read_timing(Json& reader, std::string_view key) {
+        if (!timing)
+            timing.emplace();
+        if (key == "startedDateTime") {
+            if (reader.next() != '"')
+                return reject_value(reader);
+            timing->start = parse_start_time(reader.string());
+            if (!timing->start)
+                valid = false;
+            return;
+        }
+        if (reader.next() != '{')
+            return reject_value(reader);
+        reader.object([&](std::string_view name) {
+            const auto it = std::ranges::find(phase_names, name);
+            if (it == phase_names.end())
+                return reader.skip();
+            double ms = -1;
+            numeric(reader, ms);
+            if (ms == -1)
+                return;
+            if (!std::isfinite(ms) || ms < 0) {
+                valid = false;
+                return;
+            }
+            timing->phases_ms[static_cast<std::size_t>(it - phase_names.begin())] = ms;
+        });
+    }
+
     void content(Json& reader, std::string_view key) {
         if (key != "text" && key != "mimeType" && key != "encoding") {
             return reader.skip();
@@ -117,6 +147,8 @@ struct Entry {
         reader.object([&](std::string_view key) {
             if (key == "time") {
                 numeric(reader, duration);
+            } else if (approval.timing && (key == "startedDateTime" || key == "timings")) {
+                read_timing(reader, key);
             } else if (key == "request" && reader.next() == '{') {
                 reader.object([&](std::string_view field) {
                     if (field == "method" && reader.next() == '"') {
@@ -215,6 +247,7 @@ void admit(Snapshot& snapshot, Entry& entry, std::size_t ordinal, const Review& 
     }
     row.request_fields = std::move(entry.request_fields);
     row.response_fields = std::move(entry.response_fields);
+    row.timing = std::move(entry.timing);
     snapshot.route_ordinals[row.route].push_back(ordinal);
     snapshot.rows.push_back(std::move(row));
 }

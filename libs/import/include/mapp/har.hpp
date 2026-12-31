@@ -1,5 +1,7 @@
 #pragma once
 
+#include "mapp/timing.hpp"
+
 #include <cstddef>
 #include <functional>
 #include <iosfwd>
@@ -47,6 +49,7 @@ using FieldChoices = std::map<std::size_t, FieldChoice>;
 struct DetailApproval {
     FieldChoices request{}, response{};
     BodyEvidence evidence{};
+    bool timing = false;
 };
 using DetailReview = std::map<std::size_t, DetailApproval>;
 
@@ -72,6 +75,7 @@ struct Record {
     std::string text; // Populated only for present text.
     std::vector<Field> request_fields{}, response_fields{};
     BodyEvidence evidence{};
+    std::optional<Timing> timing{};
     [[nodiscard]] BodyRepresentation representation() const noexcept;
     [[nodiscard]] std::optional<std::string_view> original_bytes() const noexcept;
     bool operator==(const Record&) const = default;

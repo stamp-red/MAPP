@@ -5,6 +5,19 @@
 #include <utility>
 
 namespace mapp {
+namespace {
+template <class Stamp>
+void sort_by_time(SavedRows& result, const std::map<std::size_t, Stamp>& stamps) {
+    // Stable sorting breaks ties by source position and leaves missing times last.
+    std::stable_sort(result.ordinals.begin(), result.ordinals.end(), [&](auto a, auto b) {
+        auto left = stamps.find(a);
+        auto right = stamps.find(b);
+        if (left == stamps.end())
+            return false;
+        return right == stamps.end() || left->second < right->second;
+    });
+}
+} // namespace
 SavedView::SavedView(const Project& project, Revision revision)
     : key(std::move(revision)), snapshot(std::make_shared<const har::Snapshot>(project.load(key))) {
 }
@@ -23,17 +36,18 @@ SavedRows SavedView::select(const History::Filter& filter, const ViewTimes* time
         if (!filter || filter(row))
             result.ordinals.push_back(row.ordinal);
     }
-    if (times) {
-        const auto& stamps = times->by_ordinal;
-        // The source is in ordinal order, so stable sorting breaks ties by source position.
-        std::stable_sort(result.ordinals.begin(), result.ordinals.end(), [&](auto a, auto b) {
-            auto left = stamps.find(a);
-            auto right = stamps.find(b);
-            if (left == stamps.end())
-                return false;
-            return right == stamps.end() || left->second < right->second;
-        });
-    }
+    if (times)
+        sort_by_time(result, times->by_ordinal);
+    return result;
+}
+
+SavedRows SavedView::timeline(const History::Filter& filter) const {
+    auto result = select(filter);
+    std::map<std::size_t, har::Instant> stamps;
+    for (const auto& row : snapshot->rows)
+        if (row.timing && row.timing->start)
+            stamps.emplace(row.ordinal, row.timing->start->utc);
+    sort_by_time(result, stamps);
     return result;
 }
 } // namespace mapp
