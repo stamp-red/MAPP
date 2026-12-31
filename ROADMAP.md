@@ -469,7 +469,7 @@ For the first exact profile, a match pairs equal tokens in increasing order on b
 
 - [x] [MAP-006] For short sequences enumerate all maximum alignments. Use their intersection and union to check the engine's classifications. [Standalone reference](fixtures/lines-v1/README.md#run-the-reference)
 - [x] [MAP-008] Explain a forced pair by showing that excluding it lowers the best attainable length. Explain an optional one with an equally good alternative.
-- [ ] [MAP-035] Recompute classifications when tokenization or equality changes. A looser comparison can invalidate previously forced pairs.
+- [x] [MAP-035] Recompute classifications when tokenization or equality changes. A looser comparison can invalidate previously forced pairs. [Changing comparison profiles](docs/lines-v1.md#changing-comparison-profiles)
 - [x] [MAP-002] Keep shortest edit paths, distinct common sequences and distinct positional alignments separate in documentation and statistics.
 - [x] [MAP-002] Reserve the word “forced” for exact results under the displayed model. Never infer historical authorship or origin from alignment alone.
 

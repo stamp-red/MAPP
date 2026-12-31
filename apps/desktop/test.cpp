@@ -1,10 +1,13 @@
+#include "mapp/detail/classify.hpp"
 #include "workspace.hpp"
 #include <QtTest>
+#include <utility>
 class DesktopTest : public QObject {
     Q_OBJECT
   private slots:
     void keyboard();
     void profiles();
+    void recompute();
     void paging();
     void large();
     void otherInputs();
@@ -174,6 +177,8 @@ void DesktopTest::profiles() {
     key(Qt::Key_J, Qt::ControlModifier);
     QCOMPARE(cell(1, 2), "○ Optional");
     QCOMPARE(cell(2, 2), "● Required");
+    table->selectRow(1);
+    QVERIFY(table->selectionModel()->hasSelection());
     tabs->setFocus();
     key(Qt::Key_Right);
     key(Qt::Key_Right);
@@ -185,9 +190,14 @@ void DesktopTest::profiles() {
     QVERIFY(right->toPlainText().contains("standard × 1"));
     capture(w, "distinct");
     key(Qt::Key_J, Qt::ControlModifier);
-    QCOMPARE(pairing->currentIndex(), 1);
+    QCOMPARE(table->model()->rowCount(), 0);
+    QVERIFY(!table->selectionModel()->hasSelection());
+    QCOMPARE(pairing->count(), 0);
+    QVERIFY(!label(w, "certainty").contains("Optional"));
     QTest::mouseClick(tabs, Qt::LeftButton, Qt::NoModifier, tabs->tabRect(0).center());
     QCOMPARE(label(w, "summary"), "Different  ·  1 deletion");
+    QCOMPARE(pairing->currentIndex(), 1);
+    QVERIFY(!table->selectionModel()->hasSelection());
     QCOMPARE(label(w, "title"), revision);
     QCOMPARE(label(w, "slots"), assigned);
     QCOMPARE(cell(1, 0), "2");
@@ -209,9 +219,16 @@ void DesktopTest::profiles() {
     QVERIFY(left->toPlainText().isEmpty() && right->toPlainText().isEmpty());
     compare();
     QCOMPARE(label(w, "summary"), "Agree  ·  0 changes");
+    QCOMPARE(cell(0, 2), "● Required");
+    key(Qt::Key_J, Qt::ControlModifier);
+    QVERIFY(w.statusBar()->currentMessage().contains("Ctrl+J"));
     select("Preserved text");
+    QVERIFY(!w.statusBar()->currentMessage().contains("No alternative pairing"));
+    QCOMPARE(table->model()->rowCount(), 0);
     QVERIFY(label(w, "summary").startsWith("Different"));
     QCOMPARE(left->toPlainText(), "a\\r\\n\n");
+    select("Ordered lines");
+    QCOMPARE(cell(0, 2), "● Required");
     const std::string object = R"({"x":"ice","y":2})";
     w.showSource(texts(object, R"({ "y": 2, "x":"ice" })"), {"json", 3}, "JSON");
     compare();
@@ -240,6 +257,86 @@ void DesktopTest::profiles() {
     compare();
     QVERIFY(!tabs->isEnabled());
     QVERIFY(label(w, "certainty").contains("Missing"));
+}
+void DesktopTest::recompute() {
+    bool folded = false;
+    int calls = 0;
+    std::function<void()> beforeReturn;
+    Comparison view(nullptr, [&](const mapp::Source& a, const mapp::Source& b) {
+        ++calls;
+        mapp::detail::Equality* sameLetter = [](std::string_view x, std::string_view y) {
+            return x == y || (x == "a" && y == "A") || (x == "A" && y == "a");
+        };
+        auto result =
+            folded ? mapp::detail::classify(a, b, *sameLetter) : mapp::compare_lines(a, b);
+        if (auto finishLater = std::exchange(beforeReturn, {}))
+            finishLater();
+        return result;
+    });
+    const auto pair = texts("a", "a\nA");
+    auto* tabs = view.findChild<QTabBar*>("profiles");
+    auto* pairing = view.findChild<QComboBox*>("pairing");
+    auto* note = view.findChild<QLabel*>("certainty");
+    auto* summary = view.findChild<QLabel*>("summary");
+    auto* model = view.table->model();
+    QVERIFY(tabs && pairing && note && summary && model);
+    auto cell = [&](int row, int column) { return model->index(row, column).data().toString(); };
+    auto exact = [&] {
+        return pairing->count() == 0 && model->rowCount() == 2 && cell(0, 2) == "● Required" &&
+               cell(0, 3) == "1" && !note->text().contains("Optional") &&
+               summary->text().contains("1 addition");
+    };
+    auto restart = [&] {
+        tabs->setCurrentIndex(1);
+        tabs->setCurrentIndex(0);
+    };
+    view.compare(pair.rows[0], pair.rows[1]);
+    QVERIFY(exact());
+    folded = true;
+    restart();
+    QCOMPARE(calls, 2);
+    QCOMPARE(cell(0, 2), "○ Optional");
+    QVERIFY(view.flip());
+    QCOMPARE(cell(1, 2), "○ Optional");
+    QCOMPARE(cell(1, 3), "2");
+    QCOMPARE(cell(1, 4), "A");
+    QVERIFY(note->text().contains("Optional"));
+    folded = false;
+    restart();
+    QVERIFY(exact());
+    QCOMPARE(calls, 3);
+
+    // Hold a folded result until a newer exact request on the same tab finishes.
+    folded = true;
+    beforeReturn = [&] {
+        folded = false;
+        restart();
+        QVERIFY(exact());
+    };
+    restart();
+    QCOMPARE(calls, 5);
+    QVERIFY(exact());
+
+    // An obsolete result cannot repopulate a cleared assignment either.
+    beforeReturn = [&] { view.clear(); };
+    restart();
+    QCOMPARE(model->rowCount(), 0);
+    QVERIFY(!tabs->isEnabled() && !view.flip());
+
+    const std::string many(1024, '\n');
+    const auto large = texts(many, many);
+    view.compare(large.rows[0], large.rows[1]);
+    QVERIFY(note->text().contains("Incomplete"));
+    QVERIFY(tabs->isEnabled());
+    tabs->setCurrentIndex(2);
+    QVERIFY(summary->text().contains("Agree"));
+    tabs->setCurrentIndex(0);
+    QVERIFY(note->text().contains("Incomplete"));
+    QCOMPARE(model->rowCount(), 0);
+    // A late failure must not erase a newer successful comparison.
+    beforeReturn = [&] { view.compare(pair.rows[0], pair.rows[1]); };
+    restart();
+    QVERIFY(exact());
 }
 void DesktopTest::paging() {
     for (int count : {0, Rows::page, Rows::page + 1, Rows::page * 2 + 37}) {

@@ -242,7 +242,8 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
            "Compare   Ctrl+Enter");
     add(compareMenu, "Switch pairing", "Ctrl+J", [this] {
         if (diff->table->isVisible() && !diff->flip())
-            statusBar()->showMessage("No alternative pairing for this result.");
+            statusBar()->showMessage("Ctrl+J switches between available pairings in Ordered lines.",
+                                     3000);
     });
     auto* paletteAction = view->addAction("Command palette");
     paletteAction->setShortcut(QKeySequence("Ctrl+K"));

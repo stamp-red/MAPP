@@ -56,6 +56,12 @@ Display one optimum, choosing the lexicographically first list of (left, right) 
 
 The repeated line has **one** longest common value sequence and **two** positional alignments. The disjoint lines have **one** empty alignment and **two** shortest edit paths because the insertion or deletion can come first. Count these quantities separately.
 
+### Changing comparison profiles
+
+A required pair is specific to the two inputs, their tokenization and the equality rule. Consider A = [`a`] and B = [`a`, `A`]. Lines v1 requires A1→B1. If a test treats `a` and `A` as equal, A1→B1 and A1→B2 both become optional. The retained length is one throughout. Reapplying Lines v1 restores the original required pair. The alternate equality rule is only a test control.
+
+The desktop discards line links, row selection and explanations when switching views. Returning to Ordered lines reparses the assigned text and rebuilds all ranks. For the same assignment, the preferred pairing can be shown again if an alternative still exists. A superseded calculation cannot publish, even after a round trip to the same tab. Run the native `explain` test and the desktop `test_desktop recompute profiles` cases to check the transitions.
+
 ## Checking the exact engine
 
 The [engine](../libs/compare/src/alignment.cpp) computes longest common subsequence lengths for suffixes, then scans the prefixes one row at a time. For an equal pair, let `p` and `s` be the optimum lengths strictly before and after the pair. It can occur exactly when `p + 1 + s` equals the overall optimum. Every optimum using it must place it at position `p + 1`. A position with only one possible pair therefore identifies a forced pair.
