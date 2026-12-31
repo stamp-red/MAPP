@@ -6,6 +6,7 @@
 #include <QLockFile>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <filesystem>
 #include <stdexcept>
 
 namespace desktop {
@@ -17,6 +18,18 @@ constexpr auto stale = "Preferences changed on disk. Restart before editing.";
 constexpr qint64 limit = 1024 * 1024;
 bool projectId(const std::string& id) {
     return id.size() == 32 && id.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+// Resolve existing ancestors without prematurely collapsing symlink/..
+// components. A first-run preferences directory may not exist yet.
+std::optional<QString> resolvedPath(const QString& input) {
+    std::error_code error;
+    const auto absolute = std::filesystem::absolute(QFile(input).filesystemFileName(), error);
+    if (error)
+        return {};
+    const auto canonical = std::filesystem::weakly_canonical(absolute, error);
+    if (error)
+        return {};
+    return QFileInfo(canonical).absoluteFilePath();
 }
 std::optional<Value> decode(const QJsonValue& v) {
     if (v.isBool())
@@ -85,6 +98,20 @@ Preferences::Preferences(QString filename) : path(std::move(filename)) {
             values[id][key] = *value;
         }
     }
+}
+bool Preferences::isStoragePath(const QString& candidate) const {
+    const auto normalized = resolvedPath(candidate);
+    const auto store = resolvedPath(path);
+    const auto lock = resolvedPath(path + ".lock");
+    if (!normalized || !store || !lock)
+        return true;
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    constexpr auto sensitivity = Qt::CaseInsensitive;
+#else
+    constexpr auto sensitivity = Qt::CaseSensitive;
+#endif
+    return normalized->compare(*store, sensitivity) == 0 ||
+           normalized->compare(*lock, sensitivity) == 0;
 }
 std::optional<Value> Preferences::storedIn(const Store& store, const std::string& key, Scope scope,
                                            const std::string& project) {
@@ -181,7 +208,7 @@ QString Preferences::apply(Draft draft) {
     if (draft.owner != this || draft.revision != revision)
         return "Preferences changed while editing. Cancel and reopen Preferences.";
     if (draft.next == values)
-        return {};
+        return verifyOriginal();
     auto error = save(draft.next);
     if (error.isEmpty()) {
         values = std::move(draft.next);
@@ -196,6 +223,20 @@ QString Preferences::edit(const std::string& key, Scope scope, const std::string
     if (auto error = stage(draft, key, scope, std::move(value)); !error.isEmpty())
         return error;
     return apply(std::move(draft));
+}
+QString Preferences::verifyOriginal() const {
+    // A second process may have replaced the file since startup. Even a
+    // no-op import must not report a stale preview as confirmed.
+    QFile current(path);
+    if (current.exists()) {
+        if (!current.open(QIODevice::ReadOnly))
+            return failure;
+        if (original.isNull() || current.read(limit + 1) != original ||
+            current.error() != QFile::NoError)
+            return stale;
+    } else if (!original.isNull())
+        return stale;
+    return {};
 }
 QString Preferences::save(const Store& next) {
     QJsonObject layers;
@@ -212,17 +253,8 @@ QString Preferences::save(const Store& next) {
     QLockFile lock(path + ".lock");
     if (!lock.tryLock())
         return failure;
-    // A second process may have replaced the file since startup.
-    QFile current(path);
-    if (current.exists()) {
-        if (!current.open(QIODevice::ReadOnly))
-            return failure;
-        if (original.isNull() || current.read(limit + 1) != original ||
-            current.error() != QFile::NoError)
-            return stale;
-        current.close();
-    } else if (!original.isNull())
-        return stale;
+    if (auto error = verifyOriginal(); !error.isEmpty())
+        return error;
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
         return failure;
