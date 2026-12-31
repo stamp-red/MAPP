@@ -222,7 +222,8 @@ void Comparison::selectProfile(int index) {
             certainty->setText("Duplicate JSON key after decoding. No value was selected.");
             break;
         case ProfileError::unsupported_number:
-            certainty->setText("Unsupported numeric precision. Use integers of up to 15 digits.");
+            certainty->setText(
+                "Unsupported JSON number. Only integers up to 15 digits are supported.");
             break;
         }
         return;
@@ -236,8 +237,8 @@ void Comparison::selectProfile(int index) {
     case ValueProfile::preserved:
         summary->setText(verdict + "  ·  " + counts + " bytes");
         certainty->setText(
-            "Preserved text v1  ·  Compare every saved UTF-8 byte, including line "
-            "endings. Escapes show control characters. This view compares saved text only.");
+            "Preserved text v1  ·  Compare the assigned UTF-8 texts byte for byte, including "
+            "line endings. Escapes show control characters.");
         break;
     case ValueProfile::distinct:
         if (view.agree)

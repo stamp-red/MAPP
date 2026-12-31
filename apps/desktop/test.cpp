@@ -203,6 +203,7 @@ void DesktopTest::profiles() {
     select("Preserved text");
     QCOMPARE(left->toPlainText(), "standard\\n\nstandard\\n\nexpress\\n\n");
     QCOMPARE(right->toPlainText(), "standard\\n\nexpress\\n\n");
+    QVERIFY(label(w, "certainty").contains("assigned"));
     capture(w, "preserved");
     w.showSource(texts("a\r\n", "a\n"), {"endings", 2}, "Terminators");
     QVERIFY(left->toPlainText().isEmpty() && right->toPlainText().isEmpty());

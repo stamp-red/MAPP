@@ -94,8 +94,9 @@ int main() {
             return 1;
         }
     }
-    for (auto bad : {"", "01", "+1", "[1,]", "true false", R"({"x":})", R"("\uD800")",
-                     R"("\uDD00")", R"("\q")", "[", "{"}) {
+    for (auto bad :
+         {"", "01", "+1", "1.", "1e", "1e+", "1.e3", "1.0x", "1.2.3", "[1,]", "true false",
+          R"({"x":})", R"("\uD800")", R"("\uDD00")", R"("\q")", "[", "{"}) {
         if (!rejects(json, bad, invalid_json)) {
             std::cerr << "Malformed JSON must never give a content verdict\n";
             return 1;
@@ -109,6 +110,8 @@ int main() {
     if (!agrees(json, nested, nested, true) || !rejects(json, many, limit) ||
         !rejects(json, "null\0x"sv, invalid_json) || !rejects(json, "1.0", unsupported_number) ||
         !rejects(json, "1e5", unsupported_number) ||
+        !rejects(json, "-1.00e+2", unsupported_number) ||
+        !rejects(json, "9007199254740992", unsupported_number) ||
         !rejects(json, "9007199254740993", unsupported_number) ||
         !rejects(json, std::string(33, '[') + "0" + std::string(33, ']'), limit) ||
         !rejects(distinct, std::string(100001, '\n'), limit)) {

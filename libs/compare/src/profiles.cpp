@@ -182,15 +182,33 @@ class JsonValues {
         return out;
     }
 
-    std::string integer() {
-        bool negative = take('-');
-        auto end = std::min(rest.size(), rest.find_first_not_of("0123456789"));
-        auto digits = rest.substr(0, end);
-        if (digits.empty() || (digits.size() > 1 && digits.starts_with('0')))
+    std::string_view takeDigits() {
+        const auto end = std::min(rest.size(), rest.find_first_not_of("0123456789"));
+        if (!end)
             invalid();
+        const auto digits = rest.substr(0, end);
         rest.remove_prefix(end);
-        if (digits.size() > 15 || rest.starts_with('.') || rest.starts_with('e') ||
-            rest.starts_with('E'))
+        return digits;
+    }
+
+    std::string integer() {
+        const bool negative = take('-');
+        const auto digits = takeDigits();
+        if (digits.size() > 1 && digits.starts_with('0'))
+            invalid();
+        // Recognize the entire token before reporting an unsupported number.
+        const bool fraction = take('.');
+        if (fraction)
+            takeDigits();
+        const bool exponent = take('e') || take('E');
+        if (exponent) {
+            if (!take('+'))
+                take('-');
+            takeDigits();
+        }
+        if (!rest.empty() && rest.find_first_of(" \n\r\t,]}") != 0)
+            invalid();
+        if (digits.size() > 15 || fraction || exponent)
             throw ProfileError::unsupported_number;
         return (negative && digits != "0" ? "-" : "") + std::string(digits);
     }

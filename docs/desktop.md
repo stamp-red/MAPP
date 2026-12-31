@@ -32,7 +32,7 @@ Compare two available texts with Ctrl+Enter, then use the tabs above the result.
 | Distinct values v1 | The delivery texts agree on `express` and `standard`. Sorting removes order. Each value counts once for equality, while the numbers after × show how often it occurred. `standard` occurs twice in A and once in B. Click Ordered lines once to recover the selected alignment and original line numbers. |
 | JSON values v1 | Compare `{"x":"ice","y":2}` with `{ "y":2, "x":"\u0069ce" }`. Decoding escapes, sorting object keys and removing formatting give the same result. Array positions still matter. Each container or scalar counts as one value. |
 
-JSON comparisons reject duplicate decoded keys anywhere in an object, including `{"obj":{"a":1,"\u0061":2}}`. This initial view accepts integers with up to 15 digits excluding the sign. Zero and negative zero agree. Fractions, exponents and wider numbers report unsupported precision without rounding. Invalid JSON, invalid UTF-8 and duplicate keys produce no equality verdict.
+JSON comparisons reject duplicate decoded keys anywhere in an object, including `{"obj":{"a":1,"\u0061":2}}`. This initial view accepts integers with up to 15 digits excluding the sign. Zero and negative zero agree. Fractions, exponents and wider numbers are unsupported and never rounded. Invalid JSON, invalid UTF-8 and duplicate keys produce no equality verdict.
 
 The three additional views accept up to 1 MiB per side. Distinct values uses the [Lines v1](lines-v1.md) token and line-count rules. The JSON root has depth zero. Each input allows depth up to 32 and at most 65,536 values. A limit leaves that view incomplete. Missing input disables profile switching. Empty text is present and has zero lines.
 
