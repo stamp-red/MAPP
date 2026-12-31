@@ -12,6 +12,7 @@ class DesktopTest : public QObject {
   private slots:
     void keyboard();
     void regions();
+    void linkStates();
     void readingView();
     void navigation();
     void savedFields();
@@ -404,6 +405,54 @@ void DesktopTest::regions() {
     cycle(summary);
     QVERIFY(!right->accessibleName().contains("Line"));
     QVERIFY(!left->accessibleName().contains("Gap"));
+}
+
+void DesktopTest::linkStates() {
+    applyTheme();
+    QTemporaryDir root;
+    Preferences prefs(root.filePath("links.json"));
+    Workspace w(prefs);
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    key(Qt::Key_D, Qt::ControlModifier);
+    key(Qt::Key_A, Qt::AltModifier);
+    key(Qt::Key_Down);
+    key(Qt::Key_B, Qt::AltModifier);
+    key(Qt::Key_Return, Qt::ControlModifier);
+    auto* table = w.findChild<QTableView*>("comparison");
+    auto* note = w.findChild<QLabel*>("linkExamples");
+    auto checkLinks = [&](QString first, QString second, QString required) {
+        auto* api = QAccessible::queryAccessibleInterface(note);
+        QVERIFY(api && !api->state().invisible);
+        for (const auto& link : {first, second, required}) {
+            QVERIFY(note->text().contains(link));
+            QVERIFY(api->text(QAccessible::Name).contains(link));
+        }
+    };
+    auto match = [&](int row) {
+        auto* api = QAccessible::queryAccessibleInterface(table);
+        auto* cell = api && api->tableInterface() ? api->tableInterface()->cellAt(row, 2) : nullptr;
+        return cell ? cell->text(QAccessible::Name) : QString();
+    };
+    checkLinks("○ Optional A1→B1", "○ Optional A2→B1", "● Required A3→B2");
+    QCOMPARE(match(0), "○ Optional. A line 1. B line 1");
+    QCOMPARE(match(1), "− Omitted. A line 2");
+    QCOMPARE(match(2), "● Required. A line 3. B line 2");
+    const auto folder = qEnvironmentVariable("MAPP_SHOTS");
+    if (!folder.isEmpty()) {
+        QTest::qWait(60);
+        const auto gray = w.grab().toImage().convertToFormat(QImage::Format_Grayscale8);
+        QVERIFY(gray.save(folder + "/delivery-links.png"));
+    }
+    key(Qt::Key_J, Qt::ControlModifier);
+    checkLinks("○ Optional A1→B1", "○ Optional A2→B1", "● Required A3→B2");
+    QCOMPARE(match(1), "○ Optional. A line 2. B line 1");
+    key(Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
+    checkLinks("○ Optional A1→B1", "○ Optional A1→B2", "● Required A2→B3");
+    QCOMPARE(match(0), "+ Added. B line 1");
+    QCOMPARE(match(1), "○ Optional. A line 1. B line 2");
+    QCOMPARE(match(2), "● Required. A line 2. B line 3");
 }
 
 void DesktopTest::keyboard() {
@@ -1456,14 +1505,15 @@ void DesktopTest::recompute() {
     auto* tabs = view.findChild<QTabBar*>("profiles");
     auto* pairing = view.findChild<QComboBox*>("pairing");
     auto* note = view.findChild<QLabel*>("certainty");
+    auto* examples = view.findChild<QLabel*>("linkExamples");
     auto* summary = view.findChild<QLabel*>("summary");
     auto* model = view.table->model();
-    QVERIFY(tabs && pairing && note && summary && model);
+    QVERIFY(tabs && pairing && note && examples && summary && model);
     auto cell = [&](int row, int column) { return model->index(row, column).data().toString(); };
     auto exact = [&] {
-        return pairing->count() == 0 && model->rowCount() == 2 && cell(0, 2) == "● Required" &&
-               cell(0, 3) == "1" && !note->text().contains("Optional") &&
-               summary->text().contains("1 addition");
+        return examples->isHidden() && examples->text().isEmpty() && pairing->count() == 0 &&
+               model->rowCount() == 2 && cell(0, 2) == "● Required" && cell(0, 3) == "1" &&
+               !note->text().contains("Optional") && summary->text().contains("1 addition");
     };
     auto restart = [&] {
         tabs->setCurrentIndex(1);
@@ -1474,6 +1524,8 @@ void DesktopTest::recompute() {
     folded = true;
     restart();
     QCOMPARE(calls, 2);
+    QVERIFY(examples->text().contains("○ Optional A1→B2"));
+    QVERIFY(!examples->text().contains("Required"));
     QCOMPARE(cell(0, 2), "○ Optional");
     QVERIFY(view.flip());
     QCOMPARE(cell(1, 2), "○ Optional");

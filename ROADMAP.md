@@ -639,7 +639,7 @@ Previous change    Next change    Show another alignment    Rules
 
 - [x] [MAP-046] Give the change list, the before/after panes and the explanation pane distinct keyboard regions. Restore focus after a dialog closes. [Keyboard regions](docs/desktop.md#comparison-keyboard-regions)
 - [x] [MAP-045] Keep line numbers stable when folding unchanged text. Provide a linear reading mode for narrow windows and screen readers. [Reading view](docs/desktop.md#appearance-and-reading)
-- [ ] [MAP-047] Include a text label and shape for each state. Never require red/green discrimination or hovering to understand a change.
+- [x] [MAP-047] Include a text label and shape for each state. Never require red/green discrimination or hovering to understand a change. [Match labels](docs/desktop.md#match-labels)
 - [x] [MAP-048] Let users pin A and B, swap sides, jump to a source occurrence and return to the same difference. [Follow a line](docs/desktop.md#follow-a-line-to-its-source)
 - [x] [MAP-043] Preserve alternate alignments when saving a note. Mark the note as referring to an older result if the profile changes. [Reopen a saved result](docs/desktop.md#project-notebook)
 - [ ] [MAP-049] Explain empty views with specific recovery actions such as clearing a filter, selecting a different profile or reviewing import exclusions.

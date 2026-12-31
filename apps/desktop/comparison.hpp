@@ -11,6 +11,7 @@ class QComboBox;
 class QTabBar;
 class QPlainTextEdit;
 namespace desktop {
+void trackAccessibleRows(QTableView* table);
 class Evidence;
 class Comparison final : public QWidget {
   public:
@@ -45,7 +46,7 @@ class Comparison final : public QWidget {
     bool unavailable = false;
     bool complete = false;
     mapp::Tie preferred = mapp::Tie::first;
-    QLabel *summary, *certainty;
+    QLabel *summary, *certainty, *linksLabel;
     QComboBox* pairing;
     Evidence* evidence;
 };
