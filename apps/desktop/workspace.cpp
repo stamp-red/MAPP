@@ -240,6 +240,7 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     button(actions, add(compareMenu, "Assign B", "Alt+B", [this] { assign(false); }), "Set B");
     button(actions, add(compareMenu, "Compare texts", "Ctrl+Return", [this] { compare(); }),
            "Compare   Ctrl+Enter");
+    add(compareMenu, "Compare preserved bytes", "Ctrl+B", [this] { compareBytes(); });
     auto* navigation = new QHBoxLayout;
     panel->addLayout(navigation);
     button(navigation, add(compareMenu, "Swap A and B", "Ctrl+Shift+X", [this] { swapSides(); }),

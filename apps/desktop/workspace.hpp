@@ -77,6 +77,7 @@ class Workspace final : public QMainWindow {
     void recall();
     void delivery();
     void compare();
+    void compareBytes();
 };
 void applyTheme();
 } // namespace desktop

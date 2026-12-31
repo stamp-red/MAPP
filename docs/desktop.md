@@ -43,6 +43,19 @@ Use Up and Down to follow the review in source order. Tab moves from the table t
 
 Escape returns to History. Replacing the project dismisses the inspector. To try the synthetic reopen case, run `build/ui/apps/desktop/test_desktop savedFields` on a display. The second reviewed request occurrence is at position 3. The next two values are withheld.
 
+## Compare preserved bytes
+
+In a trusted saved project, assign two History occurrences with Alt+A and Alt+B. Choose Compare → Compare preserved bytes or press Ctrl+B. This uses the [Preserved bytes v1](preserved-bytes-v1.md) rule and the two pinned records. You can use it independently of Ctrl+Enter. A text comparison can agree even when the approved byte sequences differ.
+
+- The heading shows the saved revision, source ordinals and lengths. In either pane, select a row or press Up or Down to move one byte. Both panes follow the same zero-based offset. Offsets and values are hexadecimal. Text shows printable ASCII, with `Space` for a space and `·` for every other byte outside that range.
+- Press F7 or Shift+F7 to go to the next or previous changed range start. Adjacent differences share a range. An unmatched tail starts its own range. Navigation stops at the first and last ranges.
+- Page Down and Page Up move between 256-byte pages. Home selects offset zero. End selects the longer input's end. Each pane shows `END` at its exact length, including zero. Later rows on the shorter side show `Past end`. An end marker has no byte value.
+- Tab from A to B and then to the read-only text alternative. It gives the selected offset in decimal and hexadecimal, the comparison state and both values. Escape returns to the workspace.
+
+Both [body representations](har-v1.md#body-representation) must include approved original bytes. The dialog explains when either side supplies only exported text, a derived display or no usable body. The longer side can contain at most 1,048,576 bytes. Incomplete comparisons have no selectable byte rows or difference jumps.
+
+Run `build/ui/apps/desktop/test_desktop hexNavigation hexBoundaries` on a display. The reopened synthetic project has identical saved text with changed ranges beginning at offsets 7 and 1,048,573. Starting at zero, press F7 twice to reach the second range and Shift+F7 to return.
+
 ## Comparison profiles
 
 Compare two available texts with Ctrl+Enter, then use the tabs above the result. Arrow keys move between tabs when the tab bar has focus. Each view starts from the same two assigned texts. The explanation below the result names the active rule. Changing a slot, source or project clears all four views. The CLI still uses Lines v1.
