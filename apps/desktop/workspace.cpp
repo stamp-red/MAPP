@@ -625,10 +625,9 @@ void Workspace::showPreferences() {
     auto effective = preferences.resolve(visibleRows, projectId());
     int count = int(std::get<std::int64_t>(effective.value));
     visible->setWordWrap(!preferences.warning().isEmpty());
-    const QString state = preferences.warning().isEmpty()
-                              ? QString{}
-                              : preferences.usingLegacyFallback() ? " · Migration pending (read-only)"
-                                                                  : " · Check preferences";
+    const QString state = preferences.warning().isEmpty()     ? QString{}
+                          : preferences.usingLegacyFallback() ? " · Migration pending (read-only)"
+                                                              : " · Check preferences";
     visible->setText(QString("Visible rows  %1 · %2").arg(count).arg(sourceName(effective.source)) +
                      state);
     visible->setToolTip(preferences.warning().isEmpty()
