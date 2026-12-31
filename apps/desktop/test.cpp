@@ -245,6 +245,11 @@ void DesktopTest::readingView() {
     for (int i = 0; i < 4; ++i)
         key(Qt::Key_Equal, ctrl);
     QVERIFY(original->fontMetrics().height() >= 1.8 * start);
+    auto gap = original->model()->index(0, 1);
+    QCOMPARE(gap.data(Qt::BackgroundRole).value<QBrush>(), original->palette().alternateBase());
+    const auto omitted = gap.data(Qt::FontRole).value<QFont>();
+    QVERIFY(omitted.strikeOut());
+    QCOMPARE(omitted.pointSizeF(), original->font().pointSizeF());
     key(Qt::Key_L, ctrl | Qt::ShiftModifier);
     auto* dialog = QApplication::activeModalWidget();
     QVERIFY(dialog && dialog->objectName() == "readingView");

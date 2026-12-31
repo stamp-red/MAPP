@@ -2,7 +2,6 @@
 #include "mapp/profiles.hpp"
 #include <QComboBox>
 #include <QFontDatabase>
-#include <QGuiApplication>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
@@ -29,9 +28,10 @@ class Evidence final : public QAbstractTableModel {
         QString link;
     };
     std::vector<Row> rows;
+    QTableView& owner;
 
   public:
-    using QAbstractTableModel::QAbstractTableModel;
+    explicit Evidence(QTableView* view) : QAbstractTableModel(view), owner(*view) {}
     Source left, right;
     ExactAlignment result;
     // Keep the original optimum and gap order. Re-running the tie breaker
@@ -69,9 +69,9 @@ class Evidence final : public QAbstractTableModel {
         if (role == Qt::TextAlignmentRole && (i.column() == 2 || i.column() % 3 == 0))
             return int(Qt::AlignCenter);
         if (role == Qt::BackgroundRole && (!a || !b))
-            return QGuiApplication::palette().alternateBase();
+            return owner.palette().alternateBase();
         if (role == Qt::FontRole && !b && i.column() == 1) {
-            auto font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+            auto font = owner.font();
             font.setStrikeOut(true);
             return font;
         }
