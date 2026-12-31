@@ -7,6 +7,7 @@
 #include <iosfwd>
 #include <map>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -96,10 +97,11 @@ struct Snapshot {
     std::size_t evicted = 0; // Earlier admissions removed before freezing a bounded history.
 };
 
-enum class ArchiveError { malformed, unsupported_version, limit, read_failure };
+enum class ArchiveError { malformed, unsupported_version, limit, read_failure, cancelled };
 using Result = std::variant<ArchiveError, Snapshot>;
 
 // Read a binary stream. No records are published on an archive-level failure.
 [[nodiscard]] Result import_archive(std::istream& source, const Review& review = {},
-                                    Limits limits = {}, const DetailReview& details = {});
+                                    Limits limits = {}, const DetailReview& details = {},
+                                    std::stop_token stop = {});
 } // namespace mapp::har

@@ -111,7 +111,10 @@ void applyTheme() {
         QTableView:focus, QLineEdit:focus, QComboBox:focus, QToolButton:focus, QPlainTextEdit:focus, QListWidget:focus {border: 1px solid #9cd2ff}
     )");
 }
-Workspace::Workspace(Preferences& settings) : preferences(settings) {
+Workspace::Workspace(Preferences& settings, LargeLoader loader)
+    : preferences(settings), largeLoader(std::move(loader)) {
+    if (!largeLoader)
+        largeLoader = loadLarge;
     setWindowTitle("MAPP   /   Comparison workspace");
     resize(1080, 660);
     auto* center = new QWidget;
@@ -268,6 +271,9 @@ Workspace::Workspace(Preferences& settings) : preferences(settings) {
     showPreferences();
     history->setFocus();
 }
+Workspace::~Workspace() {
+    cancelLarge();
+}
 void Workspace::resizeEvent(QResizeEvent* event) {
     QMainWindow::resizeEvent(event);
     split->setOrientation(width() < 800 ? Qt::Vertical : Qt::Horizontal);
@@ -278,6 +284,7 @@ void Workspace::delivery() {
     draft = true;
 }
 void Workspace::openPair(const QString& a, const QString& b) {
+    cancelLarge();
     try {
         showSource(texts(readText(a), readText(b)), session(), "Local texts");
         draft = true;
@@ -285,14 +292,32 @@ void Workspace::openPair(const QString& a, const QString& b) {
         statusBar()->showMessage("Use two texts up to 16 MiB each.");
     }
 }
+void Workspace::cancelLarge() {
+    largeStop.request_stop();
+    largeInFlight = false;
+    ++generation;
+}
 void Workspace::openLarge(QString path) {
-    const auto ticket = ++generation;
+    cancelLarge();
+    largeStop = std::stop_source{};
+    const auto token = largeStop.get_token();
+    const auto ticket = generation;
+    const auto owner = projectId();
+    const auto revision = rows.revision();
     statusBar()->showMessage("Checking and reading Large v1…");
+    largeInFlight = true;
     auto* watcher = new QFutureWatcher<std::optional<Snapshot>>(this);
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, ticket] {
+    connect(watcher, &QFutureWatcherBase::finished, this,
+            [this, watcher, ticket, owner, revision, token] {
         watcher->deleteLater();
-        if (ticket != generation)
+        if (token.stop_requested() || ticket != generation || owner != projectId() ||
+            revision != rows.revision())
             return;
+        largeInFlight = false;
+        if (watcher->future().resultCount() == 0) {
+            statusBar()->showMessage("Could not complete Large import.");
+            return;
+        }
         auto result = watcher->future().takeResult();
         if (result)
             showSource(std::move(*result), session(), "Large v1");
@@ -301,14 +326,37 @@ void Workspace::openLarge(QString path) {
     });
     auto job = std::make_shared<QPromise<std::optional<Snapshot>>>();
     watcher->setFuture(job->future());
-    QThreadPool::globalInstance()->start([job, path] {
-        job->start();
-        job->addResult(loadLarge(path));
-        job->finish();
-    });
+    const auto loader = largeLoader;
+    try {
+        QThreadPool::globalInstance()->start([job, path = std::move(path), loader, token] {
+            job->start();
+            try {
+                std::optional<Snapshot> result;
+                if (!token.stop_requested())
+                    result = loader(path, token);
+                if (token.stop_requested())
+                    result.reset();
+                job->addResult(std::move(result));
+            } catch (...) {
+                // A worker failure is reported as an unsuccessful import only in
+                // its still-active project; no exception crosses the Qt thread.
+                try {
+                    job->addResult(std::optional<Snapshot>{});
+                } catch (...) {
+                    // Even a failed result allocation must finish this watcher.
+                }
+            }
+            job->finish();
+        });
+    } catch (...) {
+        largeStop.request_stop();
+        largeInFlight = false;
+        watcher->deleteLater();
+        statusBar()->showMessage("Could not start Large import.");
+    }
 }
 void Workspace::showSource(Snapshot data, mapp::Revision revision, QString name) {
-    ++generation;
+    cancelLarge();
     draft = false;
     views.clear();
     chosen.reset();
