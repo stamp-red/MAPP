@@ -1,4 +1,5 @@
 #include "project_tabs.hpp"
+#include "proxy_page.hpp"
 #include "workspace.hpp"
 #include <QApplication>
 #include <QCloseEvent>
@@ -62,6 +63,8 @@ bool Workspace::createProject(const QString& path) {
     cancelLarge();
     if (path.isEmpty())
         return false;
+    if (proxyPage && !proxyPage->shutdownForProjectChange())
+        return false;
     // Initialize privately next to the destination. rename refuses an existing target.
     QTemporaryFile temp(QFileInfo(path).absolutePath() + "/.mapp-XXXXXX");
     if (temp.open()) {
@@ -87,6 +90,8 @@ bool Workspace::openProject(const QString& path) {
         statusBar()->showMessage("Project file missing. Check the path or use Create project.");
         return false;
     }
+    if (proxyPage && !proxyPage->shutdownForProjectChange())
+        return false;
     try {
         const auto candidate = localPath(path);
         auto open = [&](Project::Open mode) {
@@ -204,6 +209,8 @@ void Workspace::recoverProject() {
 
 void Workspace::closeProject() {
     cancelLarge();
+    if (proxyPage && !proxyPage->shutdownForProjectChange())
+        return;
     if (!project) {
         statusBar()->showMessage("No project is open in this window.");
         return;
@@ -219,6 +226,10 @@ void Workspace::closeProject() {
 
 void Workspace::closeEvent(QCloseEvent* event) {
     cancelLarge();
+    if (proxyPage && !proxyPage->shutdownForProjectChange()) {
+        event->ignore();
+        return;
+    }
     if (project)
         closeProject();
     QMainWindow::closeEvent(event);

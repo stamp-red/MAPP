@@ -99,7 +99,7 @@ QString CommandRegistry::validate(const Bindings& bindings) const {
     // All window actions can overlap, including currently unavailable commands.
     // Dialog-local shortcuts are in a different context.
     QMap<QKeySequence, QString> used;
-    for (const auto& key : {"Alt+F", "Alt+P", "Alt+H", "Alt+C"})
+    for (const auto& key : {"Alt+F", "Alt+P", "Alt+H", "Alt+C", "Alt+X"})
         used.insert(QKeySequence(key), "the menu bar");
     for (const auto& command : entries) {
         const auto key = bindings.constFind(command.id);

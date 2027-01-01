@@ -6,6 +6,7 @@
 #include "mapp/import_revision.hpp"
 #include "preference_transfer_dialog.hpp"
 #include "project_tabs.hpp"
+#include "proxy_page.hpp"
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
@@ -37,6 +38,7 @@
 #include <QStringList>
 #include <QStyleHints>
 #include <QTableView>
+#include <QTabWidget>
 #include <QThreadPool>
 #include <QToolButton>
 #include <QUuid>
@@ -90,7 +92,10 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     viewport->setFocusPolicy(Qt::NoFocus);
     viewport->setWidget(center);
     pages = new QStackedWidget;
-    pages->addWidget(viewport);
+    mainTabs = new QTabWidget;
+    mainTabs->setObjectName("mainWorkspaceTabs");
+    mainTabs->addTab(viewport, "Compare");
+    pages->addWidget(mainTabs);
     setCentralWidget(pages);
     auto* stack = new QVBoxLayout(center);
     stack->setContentsMargins(0, 0, 0, 0);
@@ -176,6 +181,21 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     diff = new Comparison;
     connect(diff, &Comparison::reviewTextRequested, this, &Workspace::reviewUnavailableText);
     panel->addWidget(diff, 1);
+    // Build the proxy page when selected. Its separate comparison widgets must
+    // not enter the existing comparison workspace's keyboard/focus traversal.
+    auto* proxyPlaceholder = new QWidget;
+    mainTabs->addTab(proxyPlaceholder, "Proxy");
+    connect(mainTabs, &QTabWidget::currentChanged, this,
+            [this, proxyPlaceholder](int index) {
+                if (index != 1 || proxyPage)
+                    return;
+                proxyPage = new ProxyPage(*this);
+                QSignalBlocker blocked(mainTabs);
+                mainTabs->removeTab(1);
+                delete proxyPlaceholder;
+                mainTabs->insertTab(1, proxyPage, "Proxy");
+                mainTabs->setCurrentIndex(1);
+            });
     split->addWidget(pane);
     split->addWidget(right);
     split->setSizes({390, 740});
@@ -184,6 +204,7 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     auto* projects = menuBar()->addMenu("&Project");
     auto* view = menuBar()->addMenu("&History");
     auto* compareMenu = menuBar()->addMenu("&Compare");
+    auto* proxyMenu = menuBar()->addMenu("Pro&xy");
     auto add = [this](QMenu* menu, QString id, QString name, QString key, auto fn,
                       QString alias = {}) {
         auto* action = commands.add(menu, id, name, key, alias);
@@ -253,6 +274,13 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     add(projects, "project.storage", "Storage and retention…", "", [this] { showStorage(); });
     add(projects, "write.delete", "Delete local project…", "", [this] { deleteProject(); });
     add(projects, "project.close", "Close project", "Ctrl+W", [this] { closeProject(); });
+    add(proxyMenu, "proxy.open", "Open Proxy workspace", "Ctrl+Alt+P",
+        [this] {
+            pages->setCurrentWidget(mainTabs);
+            mainTabs->setCurrentIndex(1);
+            if (proxyPage)
+                proxyPage->showProxy();
+        });
     add(projects, "write.snapshot", "Save comparison snapshot…", "Ctrl+Alt+N",
         [this] { saveNote(); });
     add(projects, "project.notebook", "Open notebook", "Ctrl+Shift+B", [this] { notebook(); });
@@ -497,6 +525,8 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
 }
 Workspace::~Workspace() {
     cancelLarge();
+    if (proxyPage)
+        (void)proxyPage->shutdownForProjectChange();
     if (project)
         projectTabs->save();
 }

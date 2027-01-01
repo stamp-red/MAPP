@@ -87,7 +87,7 @@ limits. A paused client's disconnect can be recognized by the bounded pause
 timeout rather than immediately; the item cannot survive that bound.
 
 The local HTTP/1.1 product path includes verified HTTPS inspection for a
-configured test client. Native desktop controls, HTTP/2, WebSocket
-interception, and the installed authenticated self-hosted Linux service remain
+configured test client. The native Proxy tab exposes these controls for that
+local project. HTTP/2, WebSocket interception, and the installed authenticated self-hosted Linux service remain
 separate roadmap tasks. The cross-platform test results are recorded in the
 corresponding PR and review package.

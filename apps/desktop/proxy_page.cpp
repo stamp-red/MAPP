@@ -1,0 +1,1147 @@
+#include "proxy_page.hpp"
+#include "comparison.hpp"
+#include "project_tabs.hpp"
+#include "workspace.hpp"
+
+#include <QApplication>
+#include <QCoreApplication>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonParseError>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QSignalBlocker>
+#include <QStatusBar>
+#include <QTableWidget>
+#include <QTabWidget>
+#include <QTimer>
+#include <QVBoxLayout>
+#include <algorithm>
+#include <filesystem>
+
+namespace desktop {
+namespace {
+constexpr qsizetype maxLine = 4 * 1024 * 1024;
+constexpr qsizetype maxBody = 1024 * 1024;
+
+QLabel* plainLabel(const QString& text, const char* name) {
+    auto* label = new QLabel(text);
+    label->setTextFormat(Qt::PlainText);
+    label->setObjectName(name);
+    label->setWordWrap(true);
+    return label;
+}
+
+QLineEdit* input(const char* name, const QString& hint) {
+    auto* field = new QLineEdit;
+    field->setObjectName(name);
+    field->setPlaceholderText(hint);
+    field->setAccessibleName(hint);
+    return field;
+}
+
+QPushButton* button(const char* name, const QString& title, QLayout* layout) {
+    auto* result = new QPushButton(title);
+    result->setObjectName(name);
+    result->setFocusPolicy(Qt::StrongFocus);
+    result->setAccessibleName(title);
+    layout->addWidget(result);
+    return result;
+}
+
+QTableWidget* table(const char* name, const QStringList& columns) {
+    auto* view = new QTableWidget;
+    view->setObjectName(name);
+    view->setColumnCount(columns.size());
+    view->setHorizontalHeaderLabels(columns);
+    view->setSelectionBehavior(QAbstractItemView::SelectRows);
+    view->setSelectionMode(QAbstractItemView::SingleSelection);
+    view->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    view->horizontalHeader()->setStretchLastSection(true);
+    view->verticalHeader()->hide();
+    view->setAlternatingRowColors(true);
+    return view;
+}
+
+QString pathText(const std::filesystem::path& path) {
+#ifdef _WIN32
+    return QString::fromStdWString(path.wstring());
+#else
+    return QString::fromStdString(path.string());
+#endif
+}
+
+bool positivePort(const QString& text) {
+    bool valid = false;
+    const auto value = text.toUShort(&valid);
+    return valid && value != 0;
+}
+
+QString printableBody(const QJsonObject& message) {
+    const auto body = message.value("body").toObject();
+    if (body.isEmpty())
+        return "Body unavailable";
+    return QString("Body: %1, observed %2 bytes, retained %3 bytes")
+        .arg(body.value("availability").toString("unknown"))
+        .arg(body.value("observed_bytes").toInteger())
+        .arg(body.value("retained_bytes").toInteger());
+}
+
+QStringList messageLines(const QJsonObject& message, bool response) {
+    if (message.isEmpty())
+        return {"No message recorded"};
+    QStringList lines;
+    if (response)
+        lines << QString("HTTP response %1").arg(message.value("status").toInteger());
+    else
+        lines << message.value("method").toString() + " " + message.value("target").toString();
+    for (const auto& field : message.value("headers").toArray()) {
+        const auto item = field.toObject();
+        lines << item.value("name").toString() + ": " + item.value("value").toString();
+    }
+    lines << printableBody(message);
+    return lines;
+}
+
+QString encoded(const QByteArray& value) {
+    return value.isEmpty() ? QString("~") : QString::fromLatin1(value.toBase64());
+}
+
+bool headerToken(const QString& value) {
+    if (value.isEmpty() || value.size() > 128)
+        return false;
+    for (const auto character : value) {
+        const auto code = character.unicode();
+        if (code > 127)
+            return false;
+        if ((code >= 'A' && code <= 'Z') || (code >= 'a' && code <= 'z') ||
+            (code >= '0' && code <= '9'))
+            continue;
+        if (!QByteArray("!#$%&'*+-.^_`|~").contains(char(code)))
+            return false;
+    }
+    return true;
+}
+
+std::optional<QByteArray> decoded(const QJsonValue& value) {
+    if (!value.isString())
+        return {};
+    auto result = QByteArray::fromBase64Encoding(value.toString().toLatin1(),
+                                                 QByteArray::AbortOnBase64DecodingErrors);
+    if (!result || result.decoded.size() > maxBody)
+        return {};
+    return result.decoded;
+}
+} // namespace
+
+ProxyPage::ProxyPage(Workspace& owner) : QWidget(&owner), workspace(owner) {
+    setObjectName("proxyWorkspace");
+    auto* outer = new QVBoxLayout(this);
+    outer->setContentsMargins(16, 10, 16, 8);
+    outer->setSpacing(10);
+    auto* top = new QHBoxLayout;
+    outer->addLayout(top);
+    auto* heading = plainLabel("MAPP   /   Proxy", "proxyHeading");
+    auto headingFont = heading->font();
+    headingFont.setBold(true);
+    headingFont.setPointSizeF(headingFont.pointSizeF() * 1.25);
+    heading->setFont(headingFont);
+    top->addWidget(heading, 1);
+    state = plainLabel("Stopped", "proxyState");
+    top->addWidget(state);
+    queueCount = plainLabel("0 queued", "proxyQueueCount");
+    top->addWidget(queueCount);
+    startButton = button("proxyStart", "Start listener", top);
+    stopButton = button("proxyStop", "Stop listener", top);
+    stopButton->setEnabled(false);
+    connect(startButton, &QPushButton::clicked, this, &ProxyPage::start);
+    connect(stopButton, &QPushButton::clicked, this, &ProxyPage::stop);
+
+    message = plainLabel("Open a project, then configure an owned loopback origin and a private client token file.",
+                         "proxyMessage");
+    outer->addWidget(message);
+    views = new QTabWidget;
+    views->setObjectName("proxyViews");
+    outer->addWidget(views, 1);
+
+    auto* intercept = new QScrollArea;
+    intercept->setWidgetResizable(true);
+    intercept->setFrameShape(QFrame::NoFrame);
+    auto* interceptContent = new QWidget;
+    auto* interceptLayout = new QVBoxLayout(interceptContent);
+    interceptLayout->setContentsMargins(0, 8, 0, 0);
+    auto* interceptActions = new QHBoxLayout;
+    interceptLayout->addLayout(interceptActions);
+    auto* on = button("proxyInterceptOn", "Intercept on", interceptActions);
+    auto* off = button("proxyInterceptOff", "Intercept off", interceptActions);
+    auto* inspect = button("proxyInspect", "Inspect selected", interceptActions);
+    auto* prepare = button("proxyPrepare", "Prepare body", interceptActions);
+    interceptActions->addStretch();
+    connect(on, &QPushButton::clicked, this, [this] { toggleInterception(true); });
+    connect(off, &QPushButton::clicked, this, [this] { toggleInterception(false); });
+    connect(inspect, &QPushButton::clicked, this, &ProxyPage::inspectSelected);
+    connect(prepare, &QPushButton::clicked, this, &ProxyPage::prepareBody);
+    queued = table("proxyQueued", {"ID", "Phase", "Method / status", "Target", "Destination"});
+    queued->setMinimumHeight(120);
+    interceptLayout->addWidget(queued);
+    connect(queued, &QTableWidget::itemSelectionChanged, this, [this] {
+        const auto row = queued->currentRow();
+        clearRaw();
+        selectedId = selectedRevision = selectedConnection = 0;
+        selectedTarget.clear();
+        if (row < 0)
+            return;
+        selectedId = queued->item(row, 0)->data(Qt::UserRole).toLongLong();
+        selectedRevision = queued->item(row, 0)->data(Qt::UserRole + 1).toLongLong();
+        selectedConnection = queued->item(row, 0)->data(Qt::UserRole + 2).toLongLong();
+        selectedTarget = queued->item(row, 3)->text();
+        inspectSelected();
+    });
+
+    editState = plainLabel("Select a paused request or response. Source bytes stay transient.",
+                           "proxyEditState");
+    interceptLayout->addWidget(editState);
+    sourceKind = plainLabel("Raw headers are parsed and normalized; original wire octets are unavailable.",
+                            "proxySourceKind");
+    interceptLayout->addWidget(sourceKind);
+    auto* editors = new QHBoxLayout;
+    interceptLayout->addLayout(editors);
+    auto* sourceColumn = new QVBoxLayout;
+    auto* stagedColumn = new QVBoxLayout;
+    editors->addLayout(sourceColumn, 1);
+    editors->addLayout(stagedColumn, 1);
+    sourceColumn->addWidget(plainLabel("Source header", "proxySourceHeaderLabel"));
+    stagedColumn->addWidget(plainLabel("Staged header (raw editor)", "proxyStagedHeaderLabel"));
+    sourceHeader = new QPlainTextEdit;
+    sourceHeader->setObjectName("proxySourceHeader");
+    sourceHeader->setReadOnly(true);
+    sourceHeader->setUndoRedoEnabled(false);
+    stagedHeader = new QPlainTextEdit;
+    stagedHeader->setObjectName("proxyStagedHeader");
+    stagedHeader->setUndoRedoEnabled(false);
+    sourceHeader->setMinimumHeight(100);
+    stagedHeader->setMinimumHeight(100);
+    sourceColumn->addWidget(sourceHeader);
+    stagedColumn->addWidget(stagedHeader);
+    sourceColumn->addWidget(plainLabel("Source body bytes (hex)", "proxySourceBodyLabel"));
+    stagedColumn->addWidget(plainLabel("Staged body bytes (hex editor)", "proxyStagedBodyLabel"));
+    sourceBody = new QPlainTextEdit;
+    sourceBody->setObjectName("proxySourceBody");
+    sourceBody->setReadOnly(true);
+    sourceBody->setUndoRedoEnabled(false);
+    stagedBody = new QPlainTextEdit;
+    stagedBody->setObjectName("proxyStagedBody");
+    stagedBody->setUndoRedoEnabled(false);
+    sourceBody->setMinimumHeight(70);
+    stagedBody->setMinimumHeight(70);
+    sourceColumn->addWidget(sourceBody);
+    stagedColumn->addWidget(stagedBody);
+    auto* fields = new QHBoxLayout;
+    interceptLayout->addLayout(fields);
+    fieldName = input("proxyFieldName", "Header name");
+    fieldValue = input("proxyFieldValue", "Header value");
+    responseStatus = input("proxyResponseStatus", "Response status (100–599)");
+    fields->addWidget(fieldName);
+    fields->addWidget(fieldValue);
+    fields->addWidget(responseStatus);
+    auto* editActions = new QHBoxLayout;
+    interceptLayout->addLayout(editActions);
+    auto* header = button("proxyApplyHeader", "Set header", editActions);
+    auto* status = button("proxyApplyStatus", "Set status", editActions);
+    auto* body = button("proxyApplyBody", "Replace body bytes", editActions);
+    auto* raw = button("proxyApplyRaw", "Apply raw header", editActions);
+    auto* revertButton = button("proxyRevert", "Revert", editActions);
+    connect(header, &QPushButton::clicked, this, &ProxyPage::editHeader);
+    connect(status, &QPushButton::clicked, this, &ProxyPage::editStatus);
+    connect(body, &QPushButton::clicked, this, &ProxyPage::editBody);
+    connect(raw, &QPushButton::clicked, this, &ProxyPage::editRaw);
+    connect(revertButton, &QPushButton::clicked, this, &ProxyPage::revert);
+    auto* queueActions = new QHBoxLayout;
+    interceptLayout->addLayout(queueActions);
+    auto* forward = button("proxyForward", "Forward selected", queueActions);
+    auto* drop = button("proxyDrop", "Drop selected", queueActions);
+    auto* jump = button("proxyJump", "Go to paired history", queueActions);
+    queueActions->addStretch();
+    connect(forward, &QPushButton::clicked, this, [this] { decide(true); });
+    connect(drop, &QPushButton::clicked, this, [this] { decide(false); });
+    connect(jump, &QPushButton::clicked, this, &ProxyPage::jumpToHistory);
+    intercept->setWidget(interceptContent);
+    views->addTab(intercept, "Intercept");
+
+    auto* http = new QWidget;
+    auto* httpLayout = new QVBoxLayout(http);
+    auto* httpActions = new QHBoxLayout;
+    httpLayout->addLayout(httpActions);
+    auto* refreshHistory = button("proxyRefreshHistory", "Refresh paired history", httpActions);
+    httpActions->addStretch();
+    connect(refreshHistory, &QPushButton::clicked, this, [this] {
+        send("HISTORY DESKTOP", "history", [this](const QJsonObject& value) { applyHistory(value); });
+    });
+    historyLimit = plainLabel("Showing recent paired exchanges from this project.", "proxyHistoryLimit");
+    httpLayout->addWidget(historyLimit);
+    httpLayout->addWidget(plainLabel(
+        "Original and transmitted messages remain separate. Capture policy redacts header values, so an edited value may appear the same on both sides; inspect the owned endpoint to verify delivered bytes.",
+        "proxyHistoryPrivacy"));
+    history = table("proxyHttpHistory", {"ID", "Method", "Destination", "Target", "Status",
+                                         "Outcome", "Protocol", "Time (ms)"});
+    httpLayout->addWidget(history, 1);
+    historyDetails = plainLabel("Select an HTTP row to inspect its full bounded destination and target.",
+                                "proxyHistoryDetails");
+    historyDetails->setTextInteractionFlags(Qt::TextSelectableByKeyboard |
+                                            Qt::TextSelectableByMouse);
+    historyDetails->setFocusPolicy(Qt::StrongFocus);
+    historyDetails->setAccessibleName("Selected HTTP destination, target and timing");
+    httpLayout->addWidget(historyDetails);
+    comparison = new Comparison;
+    comparison->setObjectName("proxyComparison");
+    httpLayout->addWidget(comparison, 2);
+    connect(history, &QTableWidget::itemSelectionChanged, this,
+            [this] { showHistoryComparison(history->currentRow()); });
+    views->addTab(http, "HTTP history");
+
+    auto* websocket = new QWidget;
+    auto* wsLayout = new QVBoxLayout(websocket);
+    wsLayout->addWidget(plainLabel("WebSocket history is unavailable until MAP-190 adds a real ws/wss relay and conversation capture.",
+                                    "proxyWebSocketUnavailable"));
+    wsLayout->addStretch();
+    views->addTab(websocket, "WebSocket history");
+
+    auto* settings = new QScrollArea;
+    settings->setWidgetResizable(true);
+    settings->setFrameShape(QFrame::NoFrame);
+    auto* settingsContent = new QWidget;
+    auto* settingsForm = new QFormLayout(settingsContent);
+    settingsForm->addRow(plainLabel("Explicit local client configuration. No listener starts automatically; the test origin must be owned or authorized.",
+                                     "proxyScopeNotice"));
+    bearerFile = input("proxyBearerFile", "Private bearer token file");
+    httpPort = input("proxyHttpOriginPort", "Owned HTTP origin port");
+    scopeFile = input("proxyScopeFile", "Optional private project scope file");
+    httpsPort = input("proxyHttpsOriginPort", "Optional owned HTTPS origin port");
+    originCa = input("proxyOriginCa", "Optional trusted origin CA file");
+    caStore = input("proxyCaStore", "Optional private inspection CA directory");
+    publicCa = input("proxyPublicCa", "Optional public inspection CA export file");
+    upstreamFile = input("proxyUpstreamFile", "Optional private upstream policy file");
+    settingsForm->addRow("Client token file", bearerFile);
+    settingsForm->addRow("HTTP origin port", httpPort);
+    settingsForm->addRow("Scope rules", scopeFile);
+    settingsForm->addRow("HTTPS origin port", httpsPort);
+    settingsForm->addRow("Verified origin CA", originCa);
+    settingsForm->addRow("Inspection CA store", caStore);
+    settingsForm->addRow("Public CA export", publicCa);
+    settingsForm->addRow("Upstream policy", upstreamFile);
+    settingsForm->addRow(plainLabel("Settings are kept only in this window. The CLI checks private paths, explicit scope, destination pins and TLS trust before forwarding.",
+                                     "proxySettingsLimit"));
+    settings->setWidget(settingsContent);
+    views->addTab(settings, "Settings");
+    connect(views, &QTabWidget::currentChanged, this, [this](int index) {
+        if (index != 0)
+            clearRaw();
+    });
+
+    child.setProcessChannelMode(QProcess::SeparateChannels);
+    connect(&child, &QProcess::readyReadStandardOutput, this, &ProxyPage::processOutput);
+    connect(&child, &QProcess::readyReadStandardError, this, [this] {
+        // Do not publish CLI stderr or client material in the desktop UI.
+        (void)child.readAllStandardError();
+    });
+    connect(&child, &QProcess::finished, this, &ProxyPage::processExit);
+    connect(&child, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart && starting) {
+            starting = false;
+            clearLive("The packaged proxy executable could not start.");
+            restoreWriter();
+        }
+    });
+    poll = new QTimer(this);
+    poll->setInterval(350);
+    connect(poll, &QTimer::timeout, this, &ProxyPage::periodic);
+    watchdog = new QTimer(this);
+    watchdog->setSingleShot(true);
+    connect(watchdog, &QTimer::timeout, this, [this] {
+        if (!starting && !awaiting)
+            return;
+        setMessage("Proxy control timed out; the session is closing.");
+        child.kill();
+    });
+    rawExpiry = new QTimer(this);
+    rawExpiry->setSingleShot(true);
+    connect(rawExpiry, &QTimer::timeout, this, &ProxyPage::clearRaw);
+}
+
+ProxyPage::~ProxyPage() {
+    // Workspace members are destroyed before QMainWindow's child widgets.
+    // Workspace explicitly releases the writer in its own destructor; this
+    // fallback touches only our child process and never its destroyed owner.
+    child.disconnect(this);
+    if (child.state() != QProcess::NotRunning) {
+        child.kill();
+        (void)child.waitForFinished(2500);
+    }
+}
+
+bool ProxyPage::ownsProjectWriter() const {
+    return !heldProjectId.isEmpty();
+}
+
+void ProxyPage::showProxy() {
+    workspace.mainTabs->setCurrentWidget(this);
+    views->setCurrentIndex(0);
+    startButton->setFocus();
+}
+
+QString ProxyPage::siblingCli() const {
+#ifdef _WIN32
+    return QCoreApplication::applicationDirPath() + "/mapp.exe";
+#else
+    return QCoreApplication::applicationDirPath() + "/mapp";
+#endif
+}
+
+QStringList ProxyPage::options() const {
+    if (!positivePort(httpPort->text()) || bearerFile->text().isEmpty() ||
+        !QFileInfo(bearerFile->text()).isAbsolute())
+        return {};
+    QStringList args{"--bearer-file", bearerFile->text(), "--http-origin", httpPort->text()};
+    auto optionalFile = [&](const QString& flag, const QLineEdit* field) -> bool {
+        if (field->text().isEmpty())
+            return true;
+        if (!QFileInfo(field->text()).isAbsolute())
+            return false;
+        args << flag << field->text();
+        return true;
+    };
+    if (!optionalFile("--scope-file", scopeFile) ||
+        !optionalFile("--upstream-file", upstreamFile))
+        return {};
+    const bool anyTls = !httpsPort->text().isEmpty() || !originCa->text().isEmpty() ||
+                        !caStore->text().isEmpty() || !publicCa->text().isEmpty();
+    if (anyTls) {
+        if (!positivePort(httpsPort->text()) || originCa->text().isEmpty() ||
+            caStore->text().isEmpty() || publicCa->text().isEmpty() ||
+            !QFileInfo(originCa->text()).isAbsolute() ||
+            !QFileInfo(caStore->text()).isAbsolute() ||
+            !QFileInfo(publicCa->text()).isAbsolute())
+            return {};
+        args << "--https-origin" << httpsPort->text() << "--origin-ca" << originCa->text()
+             << "--ca-store" << caStore->text() << "--public-ca" << publicCa->text();
+    }
+    return args;
+}
+
+void ProxyPage::start() {
+    if (starting || child.state() != QProcess::NotRunning || ownsProjectWriter()) {
+        setMessage("Stop the current proxy session before starting another.");
+        return;
+    }
+    if (!workspace.project || workspace.project->read_only()) {
+        setMessage("Open a writable project before starting the proxy.");
+        return;
+    }
+    const auto args = options();
+    if (args.isEmpty()) {
+        setMessage("Set an owned HTTP origin port, an absolute private token file, and complete optional TLS paths.");
+        views->setCurrentIndex(3);
+        return;
+    }
+    const auto executable = siblingCli();
+    const QFileInfo file(executable);
+    if (!file.isFile() || !file.isExecutable()) {
+        setMessage("The packaged sibling mapp proxy executable is unavailable.");
+        return;
+    }
+    if (!workspace.projectTabs->save()) {
+        setMessage("Save the current project workspace before handing off its writer.");
+        return;
+    }
+    workspace.cancelLarge();
+    heldProjectId = QString::fromStdString(workspace.project->id());
+    heldProjectPath = pathText(workspace.projectPath);
+    workspace.project.reset();
+    workspace.commands.setProjectState(false, false);
+    workspace.edits.setOwner({});
+    ++epoch;
+    commands.clear();
+    awaiting.reset();
+    output.clear();
+    starting = true;
+    intentionalExit = false;
+    state->setText("Starting");
+    queueCount->setText("0 queued");
+    startButton->setEnabled(false);
+    stopButton->setEnabled(true);
+    clearRaw();
+    setMessage("Starting the explicitly configured local proxy.");
+    QStringList command{"proxy", "serve", "--project", heldProjectPath,
+                        "--expected-project-id", heldProjectId};
+    command << args;
+    child.setProgram(executable);
+    child.setArguments(command);
+    child.start();
+    watchdog->start(15000);
+}
+
+void ProxyPage::stop() {
+    clearRaw();
+    // Stop must not wait behind a bounded but still nonempty edit/forward UI
+    // queue. Cancel queued actions and close the CLI's listener and writer now.
+    if (shutdownForProjectChange(true) && state->text() == "Stopped" &&
+        workspace.project && !workspace.project->read_only())
+        setMessage("Listener stopped; the project writer has returned.");
+}
+
+bool ProxyPage::shutdownForProjectChange(bool preserveHistory) {
+    if (busyClosing)
+        return child.state() == QProcess::NotRunning;
+    busyClosing = true;
+    ++epoch;
+    poll->stop();
+    watchdog->stop();
+    clearRaw();
+    commands.clear();
+    awaiting.reset();
+    intentionalExit = true;
+    bool forced = false;
+    if (child.state() != QProcess::NotRunning) {
+        if (child.state() == QProcess::Running) {
+            child.write("QUIT\n");
+            (void)child.waitForBytesWritten(250);
+        }
+        if (!child.waitForFinished(2500)) {
+            forced = true;
+            child.kill();
+            (void)child.waitForFinished(2500);
+        }
+    }
+    const bool stopped = child.state() == QProcess::NotRunning;
+    busyClosing = false;
+    if (!stopped) {
+        setMessage("Proxy process has not exited; project switch is blocked.");
+        return false;
+    }
+    starting = false;
+    const bool abnormal = child.exitStatus() != QProcess::NormalExit || child.exitCode() != 0;
+    clearLive(forced || abnormal
+                  ? QString("Proxy required a forced or abnormal stop; queued traffic was cancelled.")
+                  : QString{}, preserveHistory);
+    restoreWriter();
+    return true;
+}
+
+void ProxyPage::restoreWriter() {
+    if (heldProjectId.isEmpty())
+        return;
+    const auto id = heldProjectId;
+    const auto path = heldProjectPath;
+    heldProjectId.clear();
+    heldProjectPath.clear();
+    if (pathText(workspace.projectPath) != path)
+        return;
+    try {
+        if (QString::fromStdString(mapp::Project::read_existing_id(workspace.projectPath)) != id)
+            throw mapp::ProjectInUse{};
+        auto previous = std::move(workspace.project);
+        try {
+            auto writer = std::make_unique<mapp::Project>(workspace.projectPath,
+                                                           mapp::Project::Open::existing);
+            if (QString::fromStdString(writer->id()) != id)
+                throw mapp::ProjectInUse{};
+            workspace.project = std::move(writer);
+        } catch (...) {
+            workspace.project = std::move(previous);
+            throw;
+        }
+        workspace.commands.setProjectState(true, true);
+        workspace.edits.setOwner(id);
+        workspace.setWindowTitle("MAPP   /   " + id);
+    } catch (const mapp::ProjectError&) {
+        setMessage("Proxy exited, but the original project writer could not be restored. Reopen the project explicitly.");
+        workspace.commands.setProjectState(bool(workspace.project), false);
+        workspace.edits.setOwner({});
+    }
+}
+
+void ProxyPage::setMessage(QString text) {
+    message->setText(text);
+    workspace.statusBar()->showMessage(text);
+}
+
+void ProxyPage::clearRaw() {
+    rawExpiry->stop();
+    sourceHeader->clear();
+    stagedHeader->clear();
+    sourceBody->clear();
+    stagedBody->clear();
+    fieldName->setText({});
+    fieldValue->setText({});
+    responseStatus->setText({});
+    editState->setText("Select a paused request or response. Source bytes stay transient.");
+}
+
+void ProxyPage::clearLive(QString reason, bool preserveHistory) {
+    poll->stop();
+    watchdog->stop();
+    commands.clear();
+    awaiting.reset();
+    output.clear();
+    clearRaw();
+    selectedId = selectedRevision = selectedConnection = jumpConnection = 0;
+    selectedTarget.clear();
+    queued->setRowCount(0);
+    if (!preserveHistory) {
+        history->setRowCount(0);
+        historyLimit->setText("Showing recent paired exchanges from this project.");
+        historyDetails->setText("Select an HTTP row to inspect its full bounded destination and target.");
+        comparison->clear("Select a paired HTTP exchange to compare redacted message fields.");
+    }
+    queueCount->setText("0 queued");
+    state->setText(reason.isEmpty() ? "Stopped" : "Failed");
+    startButton->setEnabled(true);
+    stopButton->setEnabled(false);
+    if (!reason.isEmpty())
+        setMessage(reason);
+}
+
+void ProxyPage::processExit(int code, QProcess::ExitStatus status) {
+    if (busyClosing)
+        return;
+    const bool normal = intentionalExit && status == QProcess::NormalExit && code == 0;
+    starting = false;
+    clearLive(normal ? QString{} : QString("Proxy process exited; listener and queue are no longer active."),
+              normal);
+    restoreWriter();
+    intentionalExit = false;
+}
+
+void ProxyPage::processOutput() {
+    if (busyClosing) {
+        (void)child.readAllStandardOutput();
+        return;
+    }
+    output += child.readAllStandardOutput();
+    if (output.size() > maxLine + 1) {
+        setMessage("Proxy control output exceeded the desktop limit; closing the session.");
+        child.kill();
+        return;
+    }
+    qsizetype newline = 0;
+    while ((newline = output.indexOf('\n')) >= 0) {
+        auto line = output.left(newline);
+        output.remove(0, newline + 1);
+        if (line.endsWith('\r'))
+            line.chop(1);
+        QJsonParseError parse;
+        const auto document = QJsonDocument::fromJson(line, &parse);
+        if (parse.error != QJsonParseError::NoError || !document.isObject()) {
+            setMessage("Proxy control returned an invalid message; closing the session.");
+            child.kill();
+            return;
+        }
+        const auto value = document.object();
+        const auto event = value.value("event").toString();
+        if (starting) {
+            if (event != "ready" || value.value("state").toString() != "running" ||
+                value.value("project_id").toString() != heldProjectId ||
+                value.value("bind").toString() != "127.0.0.1" ||
+                value.value("port").toInteger() <= 0 ||
+                value.value("capture_enabled") != true) {
+                setMessage("Proxy startup did not confirm the expected project and loopback listener.");
+                child.kill();
+                return;
+            }
+            try {
+                auto reader = std::make_unique<mapp::Project>(workspace.projectPath,
+                                                               mapp::Project::Open::read_only);
+                if (QString::fromStdString(reader->id()) != heldProjectId)
+                    throw mapp::ProjectInUse{};
+                workspace.project = std::move(reader);
+                workspace.commands.setProjectState(true, false);
+                workspace.edits.setOwner({});
+                workspace.setWindowTitle("MAPP   /   " + heldProjectId + "   /   Proxy reader");
+            } catch (const mapp::ProjectError&) {
+                setMessage("The proxy writer started, but its matching read-only project could not open.");
+                child.kill();
+                return;
+            }
+            starting = false;
+            watchdog->stop();
+            applyStatus(value);
+            poll->start();
+            setMessage("Authorized local proxy running. Configure the client for the displayed loopback port.");
+            continue;
+        }
+        if (!awaiting || awaiting->epoch != epoch) {
+            setMessage("Unexpected proxy control response; closing the session.");
+            child.kill();
+            return;
+        }
+        auto completed = std::move(*awaiting);
+        awaiting.reset();
+        watchdog->stop();
+        if (event == "error") {
+            const auto reason = value.value("reason").toString("unknown");
+            setMessage("Proxy rejected the action: " + reason + ".");
+            if (completed.event == "intercept-view")
+                clearRaw();
+        } else if (event != completed.event) {
+            setMessage("Unexpected proxy control response; closing the session.");
+            child.kill();
+            return;
+        } else {
+            completed.accept(value);
+        }
+        pump();
+    }
+}
+
+void ProxyPage::send(QString line, QString event,
+                     std::function<void(const QJsonObject&)> accept) {
+    if (starting || child.state() != QProcess::Running || heldProjectId.isEmpty())
+        return;
+    if (line.isEmpty() || line.size() > 1398300 || line.contains('\n') || line.contains('\r')) {
+        setMessage("Invalid desktop proxy command was refused.");
+        return;
+    }
+    if (commands.size() >= 4) {
+        setMessage("Proxy control is busy; retry after the current actions finish.");
+        return;
+    }
+    commands.append({std::move(line), std::move(event), std::move(accept), epoch});
+    pump();
+}
+
+void ProxyPage::pump() {
+    if (awaiting || starting || child.state() != QProcess::Running)
+        return;
+    while (!commands.isEmpty() && commands.front().epoch != epoch)
+        commands.removeFirst();
+    if (commands.isEmpty())
+        return;
+    awaiting = std::move(commands.front());
+    commands.removeFirst();
+    const auto bytes = awaiting->line.toUtf8() + '\n';
+    if (child.write(bytes) != bytes.size()) {
+        setMessage("Proxy control write failed; closing the session.");
+        child.kill();
+        return;
+    }
+    watchdog->start(10000);
+}
+
+void ProxyPage::periodic() {
+    if (starting || child.state() != QProcess::Running || awaiting || !commands.isEmpty())
+        return;
+    switch (pollPhase++ % 3) {
+    case 0:
+        send("STATUS", "status", [this](const QJsonObject& value) { applyStatus(value); });
+        break;
+    case 1:
+        send("INTERCEPT LIST", "intercept",
+             [this](const QJsonObject& value) { applyQueue(value); });
+        break;
+    default:
+        send("HISTORY DESKTOP", "history", [this](const QJsonObject& value) { applyHistory(value); });
+        break;
+    }
+}
+
+void ProxyPage::applyStatus(const QJsonObject& value) {
+    if (value.value("project_id").toString() != heldProjectId) {
+        setMessage("Proxy reported a different project; closing the session.");
+        child.kill();
+        return;
+    }
+    const auto current = value.value("state").toString();
+    if (current != "running" && current != "stopped" && current != "stopping") {
+        setMessage("Proxy returned an invalid listener state; closing the session.");
+        child.kill();
+        return;
+    }
+    state->setText(QString("%1  ·  127.0.0.1:%2  ·  %3 active")
+                       .arg(current, QString::number(value.value("port").toInteger()),
+                            QString::number(value.value("active").toInteger())));
+    queueCount->setText(QString("%1 queued").arg(value.value("pending_intercepts").toInteger()));
+    startButton->setEnabled(false);
+    stopButton->setEnabled(true);
+}
+
+void ProxyPage::applyQueue(const QJsonObject& value) {
+    const auto rows = value.value("queued").toArray();
+    const auto selected = selectedId;
+    qint64 selectedRow = -1;
+    {
+        QSignalBlocker blocker(queued);
+        queued->setRowCount(rows.size());
+        for (qsizetype row = 0; row < rows.size(); ++row) {
+            const auto item = rows.at(row).toObject();
+            const auto id = item.value("id").toInteger();
+            const auto revision = item.value("revision").toInteger();
+            const auto connection = item.value("connection_id").toInteger();
+            if (id == selected)
+                selectedRow = row;
+            const QStringList columns{QString::number(id), item.value("phase").toString(),
+                                      item.value("method").toString() +
+                                          (item.value("status").isNull() ? QString{} :
+                                           " / " + QString::number(item.value("status").toInteger())),
+                                      item.value("target").toString(),
+                                      item.value("destination").toString()};
+            for (int column = 0; column < columns.size(); ++column)
+                queued->setItem(row, column, new QTableWidgetItem(columns.at(column)));
+            queued->item(row, 0)->setData(Qt::UserRole, id);
+            queued->item(row, 0)->setData(Qt::UserRole + 1, revision);
+            queued->item(row, 0)->setData(Qt::UserRole + 2, connection);
+        }
+        if (selectedRow < 0 && !rows.isEmpty())
+            selectedRow = 0;
+        if (selectedRow >= 0)
+            queued->setCurrentCell(selectedRow, 0);
+    }
+    queueCount->setText(QString("%1 queued").arg(rows.size()));
+    if (selectedRow >= 0) {
+        auto* item = queued->item(selectedRow, 0);
+        const auto id = item->data(Qt::UserRole).toLongLong();
+        const auto revision = item->data(Qt::UserRole + 1).toLongLong();
+        if (selectedId != id || selectedRevision != revision) {
+            clearRaw();
+            selectedId = id;
+            selectedRevision = revision;
+            selectedConnection = item->data(Qt::UserRole + 2).toLongLong();
+            selectedTarget = queued->item(selectedRow, 3)->text();
+            inspectSelected();
+        }
+    } else if (selected) {
+        selectedId = selectedRevision = selectedConnection = 0;
+        selectedTarget.clear();
+        clearRaw();
+    }
+}
+
+void ProxyPage::applyHistory(const QJsonObject& value) {
+    const auto rows = value.value("rows").toArray();
+    historyLimit->setText(value.value("display_limited").toBool()
+                              ? QString("Showing %1 recent of %2 retained exchanges; earlier rows or fields are limited in this view. Full project history is unchanged.")
+                                    .arg(value.value("visible").toInteger())
+                                    .arg(value.value("retained").toInteger())
+                              : QString("Showing %1 paired exchanges from the live project.")
+                                    .arg(value.value("visible").toInteger()));
+    const auto selected = history->currentRow() >= 0
+                              ? history->item(history->currentRow(), 0)->data(Qt::UserRole)
+                                    .toJsonObject().value("id").toInteger()
+                              : 0;
+    qint64 focus = -1;
+    {
+        QSignalBlocker blocker(history);
+        history->setRowCount(rows.size());
+        for (qsizetype row = 0; row < rows.size(); ++row) {
+            const auto exchange = rows.at(row).toObject();
+            const auto id = exchange.value("id").toInteger();
+            const auto original = exchange.value("original_request").toObject();
+            const auto response = exchange.value("delivered_response").toObject();
+            const auto target = original.value("target").toString();
+            if (jumpConnection && exchange.value("connection_id").toInteger() == jumpConnection)
+                focus = row;
+            else if (!jumpConnection && selected == id)
+                focus = row;
+            const QStringList columns{QString::number(id), original.value("method").toString(),
+                                      exchange.value("destination").toString(), target,
+                                      response.isEmpty() ? QString("—")
+                                                                : QString::number(response.value("status").toInteger()),
+                                      exchange.value("outcome").toString(),
+                                      exchange.value("protocol").toString(),
+                                      exchange.value("duration_ms").isNull()
+                                          ? QString("—")
+                                          : QString::number(exchange.value("duration_ms").toInteger())};
+            for (int column = 0; column < columns.size(); ++column) {
+                auto* cell = new QTableWidgetItem(columns.at(column));
+                cell->setToolTip(columns.at(column));
+                history->setItem(row, column, cell);
+            }
+            history->item(row, 0)->setData(Qt::UserRole, exchange);
+        }
+    }
+    if (focus >= 0) {
+        history->setCurrentCell(focus, 0);
+        showHistoryComparison(focus);
+        if (jumpConnection) {
+            views->setCurrentIndex(1);
+            history->setFocus();
+            jumpConnection = 0;
+        }
+    }
+}
+
+void ProxyPage::showHistoryComparison(int row) {
+    if (row < 0 || row >= history->rowCount() || !history->item(row, 0)) {
+        historyDetails->setText("Select an HTTP row to inspect its full bounded destination and target.");
+        comparison->clear("Select a paired HTTP exchange to compare redacted message fields.");
+        return;
+    }
+    const auto value = history->item(row, 0)->data(Qt::UserRole).toJsonObject();
+    const auto original = value.value("original_request").toObject();
+    const auto deliveredResponse = value.value("delivered_response").toObject();
+    historyDetails->setText(QString("%1 %2  ·  %3  ·  %4\n"
+                                    "Status %5  ·  %6  ·  started %7  ·  duration %8 ms")
+                                .arg(original.value("method").toString(),
+                                     original.value("target").toString(),
+                                     value.value("scheme").toString(),
+                                     value.value("destination").toString(),
+                                     deliveredResponse.isEmpty()
+                                         ? QString("—")
+                                         : QString::number(deliveredResponse.value("status").toInteger()),
+                                     value.value("outcome").toString(),
+                                     QString::number(value.value("started_ms").toInteger()),
+                                     value.value("duration_ms").isNull()
+                                         ? QString("—")
+                                         : QString::number(value.value("duration_ms").toInteger())));
+    const QString metadata = QString("%1  %2  ·  %3  ·  connection %4")
+                                 .arg(value.value("scheme").toString(),
+                                      value.value("protocol").toString(),
+                                      value.value("destination").toString())
+                                 .arg(value.value("connection_id").toInteger());
+    const auto source = QStringList{metadata} +
+                        messageLines(value.value("original_request").toObject(), false) +
+                        QStringList{""} +
+                        messageLines(value.value("received_response").toObject(), true);
+    const auto delivered = QStringList{metadata} +
+                           messageLines(value.value("transmitted_request").toObject(), false) +
+                           QStringList{""} +
+                           messageLines(value.value("delivered_response").toObject(), true);
+    comparison->showBundleLines(source.join('\n').toUtf8().toStdString(),
+                                delivered.join('\n').toUtf8().toStdString());
+}
+
+void ProxyPage::toggleInterception(bool enabled) {
+    send(enabled ? "INTERCEPT ON" : "INTERCEPT OFF", "intercept-action",
+         [this, enabled](const QJsonObject&) {
+             setMessage(enabled ? "Interception enabled for this authorized project."
+                                : "Interception disabled; queued actions follow the proxy policy.");
+             send("STATUS", "status", [this](const QJsonObject& value) { applyStatus(value); });
+             send("INTERCEPT LIST", "intercept",
+                  [this](const QJsonObject& value) { applyQueue(value); });
+         });
+}
+
+void ProxyPage::inspectSelected() {
+    if (selectedId <= 0 || selectedRevision <= 0) {
+        setMessage("Select a currently paused message first.");
+        return;
+    }
+    const auto id = selectedId, revision = selectedRevision;
+    send(QString("INTERCEPT VIEW %1 %2").arg(id).arg(revision), "intercept-view",
+         [this, id](const QJsonObject& value) {
+             if (selectedId == id)
+                 applyView(value);
+         });
+}
+
+void ProxyPage::prepareBody() {
+    if (selectedId <= 0 || selectedRevision <= 0) {
+        setMessage("Select a currently paused message first.");
+        return;
+    }
+    const auto id = selectedId, revision = selectedRevision;
+    send(QString("INTERCEPT PREPARE %1 %2").arg(id).arg(revision), "intercept-edit",
+         [this, id](const QJsonObject& value) {
+             if (selectedId != id)
+                 return;
+             applyEdit(value);
+             if (!value.value("body_ready").toBool())
+                 setMessage("Body preparation is in progress or unavailable; the unchanged stream remains bounded.");
+         });
+}
+
+void ProxyPage::applyView(const QJsonObject& value) {
+    const auto source = decoded(value.value("source_header_b64"));
+    const auto staged = decoded(value.value("staged_header_b64"));
+    if (!source || !staged) {
+        clearRaw();
+        setMessage("Paused header view exceeded the desktop limit or was invalid.");
+        return;
+    }
+    const auto revision = value.value("revision").toInteger();
+    if (revision <= 0) {
+        clearRaw();
+        return;
+    }
+    selectedRevision = revision;
+    sourceHeader->setPlainText(QString::fromLatin1(*source));
+    stagedHeader->setPlainText(QString::fromLatin1(*staged));
+    sourceKind->setText("Source is parsed and normalized; original wire header octets are unavailable.");
+    editState->setText(QString("Revision %1  ·  Header %2 at byte %3  ·  Body %4")
+                           .arg(revision)
+                           .arg(value.value("header_changed").toBool() ? "changed" : "unchanged")
+                           .arg(value.value("first_header_difference").toInteger())
+                           .arg(value.value("body_ready").toBool()
+                                    ? (value.value("body_changed").toBool() ? "changed" : "unchanged")
+                                    : (value.value("body_preparing").toBool() ? "preparing" : "unavailable")));
+    if (value.value("body_ready").toBool()) {
+        const auto before = decoded(value.value("source_body_b64"));
+        const auto after = decoded(value.value("staged_body_b64"));
+        if (!before || !after) {
+            clearRaw();
+            setMessage("Paused body view exceeded the desktop limit or was invalid.");
+            return;
+        }
+        sourceBody->setPlainText(QString::fromLatin1(before->toHex(' ')));
+        stagedBody->setPlainText(QString::fromLatin1(after->toHex(' ')));
+        stagedBody->setReadOnly(false);
+    } else {
+        sourceBody->setPlainText("Body bytes are unavailable until explicit bounded preparation succeeds.");
+        stagedBody->clear();
+        stagedBody->setReadOnly(true);
+    }
+    const auto ttl = value.value("ttl_ms").toInteger(30000);
+    rawExpiry->start(int(std::clamp<qint64>(ttl, 1000, 30000)));
+}
+
+void ProxyPage::applyEdit(const QJsonObject& value) {
+    const auto revision = value.value("revision").toInteger();
+    if (revision <= 0) {
+        setMessage("Proxy did not return a valid edit revision.");
+        child.kill();
+        return;
+    }
+    selectedRevision = revision;
+    const auto row = queued->currentRow();
+    if (row >= 0 && queued->item(row, 0) &&
+        queued->item(row, 0)->data(Qt::UserRole).toLongLong() == selectedId)
+        queued->item(row, 0)->setData(Qt::UserRole + 1, revision);
+    setMessage("Paused message revision updated. Review the staged view before forwarding.");
+    inspectSelected();
+}
+
+void ProxyPage::editHeader() {
+    if (selectedId <= 0 || selectedRevision <= 0 || !headerToken(fieldName->text())) {
+        setMessage("Select a paused message and enter one valid header name.");
+        return;
+    }
+    const auto id = selectedId, revision = selectedRevision;
+    const auto line = QString("INTERCEPT EDIT %1 %2 HEADER %3 %4")
+                          .arg(id).arg(revision).arg(fieldName->text(), encoded(fieldValue->text().toUtf8()));
+    send(line, "intercept-edit", [this, id](const QJsonObject& value) {
+        if (selectedId == id)
+            applyEdit(value);
+    });
+}
+
+void ProxyPage::editStatus() {
+    bool valid = false;
+    const auto code = responseStatus->text().toUShort(&valid);
+    if (selectedId <= 0 || selectedRevision <= 0 || !valid || code < 100 || code > 599) {
+        setMessage("Select a paused response and enter a status from 100 to 599.");
+        return;
+    }
+    const auto id = selectedId, revision = selectedRevision;
+    send(QString("INTERCEPT EDIT %1 %2 STATUS %3").arg(id).arg(revision).arg(code),
+         "intercept-edit", [this, id](const QJsonObject& value) {
+             if (selectedId == id)
+                 applyEdit(value);
+         });
+}
+
+void ProxyPage::editBody() {
+    if (selectedId <= 0 || selectedRevision <= 0 || stagedBody->isReadOnly()) {
+        setMessage("Prepare a bounded body for the selected paused message first.");
+        return;
+    }
+    const auto text = stagedBody->toPlainText().toLatin1();
+    QByteArray compact;
+    compact.reserve(text.size());
+    for (const char character : text) {
+        if (character == ' ' || character == '\t' || character == '\n' || character == '\r')
+            continue;
+        if (!((character >= '0' && character <= '9') ||
+              (character >= 'a' && character <= 'f') ||
+              (character >= 'A' && character <= 'F'))) {
+            setMessage("Body editor accepts only hexadecimal byte pairs and spaces.");
+            return;
+        }
+        compact.append(character);
+    }
+    if (compact.size() % 2 || compact.size() / 2 > maxBody) {
+        setMessage("Body editor requires complete byte pairs up to 1 MiB.");
+        return;
+    }
+    const auto id = selectedId, revision = selectedRevision;
+    send(QString("INTERCEPT EDIT %1 %2 BODY %3").arg(id).arg(revision).arg(encoded(QByteArray::fromHex(compact))),
+         "intercept-edit", [this, id](const QJsonObject& value) {
+             if (selectedId == id)
+                 applyEdit(value);
+         });
+}
+
+void ProxyPage::editRaw() {
+    if (selectedId <= 0 || selectedRevision <= 0) {
+        setMessage("Select a paused message first.");
+        return;
+    }
+    const auto text = stagedHeader->toPlainText();
+    auto bytes = text.toLatin1();
+    if (QString::fromLatin1(bytes) != text || bytes.size() > 64 * 1024) {
+        setMessage("Raw header editor accepts Latin-1 bytes up to 64 KiB.");
+        return;
+    }
+    bytes.replace("\n", "\r\n");
+    const auto id = selectedId, revision = selectedRevision;
+    send(QString("INTERCEPT EDIT %1 %2 RAW %3").arg(id).arg(revision).arg(encoded(bytes)),
+         "intercept-edit", [this, id](const QJsonObject& value) {
+             if (selectedId == id)
+                 applyEdit(value);
+         });
+}
+
+void ProxyPage::revert() {
+    if (selectedId <= 0 || selectedRevision <= 0) {
+        setMessage("Select a paused message first.");
+        return;
+    }
+    const auto id = selectedId, revision = selectedRevision;
+    send(QString("INTERCEPT EDIT %1 %2 REVERT").arg(id).arg(revision),
+         "intercept-edit", [this, id](const QJsonObject& value) {
+             if (selectedId == id)
+                 applyEdit(value);
+         });
+}
+
+void ProxyPage::decide(bool forward) {
+    if (selectedId <= 0) {
+        setMessage("Select a currently paused message first.");
+        return;
+    }
+    const auto id = selectedId;
+    jumpConnection = selectedConnection;
+    send(QString("INTERCEPT %1 %2").arg(forward ? "FORWARD" : "DROP").arg(id),
+         "intercept-action", [this, id, forward](const QJsonObject& value) {
+             if (value.value("affected").toInteger() != 1) {
+                 setMessage("The selected message was no longer queued.");
+                 return;
+             }
+             if (selectedId == id) {
+                 selectedId = selectedRevision = selectedConnection = 0;
+                 clearRaw();
+             }
+             setMessage(forward ? "Selected message forwarded." : "Selected message dropped.");
+             send("INTERCEPT LIST", "intercept",
+                  [this](const QJsonObject& row) { applyQueue(row); });
+             send("HISTORY DESKTOP", "history", [this](const QJsonObject& row) { applyHistory(row); });
+         });
+}
+
+void ProxyPage::jumpToHistory() {
+    if (selectedConnection > 0)
+        jumpConnection = selectedConnection;
+    if (jumpConnection <= 0) {
+        setMessage("Select an exchange or forward a selected message first.");
+        return;
+    }
+    send("HISTORY DESKTOP", "history", [this](const QJsonObject& value) { applyHistory(value); });
+}
+
+} // namespace desktop

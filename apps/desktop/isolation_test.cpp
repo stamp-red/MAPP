@@ -186,7 +186,7 @@ void exercise(const QTemporaryDir& root, bool alternate, Trace& trace) {
     QObject::connect(preview, &QPlainTextEdit::textChanged, &connections,
                      [&] { observer.record({"preview", preview->toPlainText()}); });
     QObject::connect(&rows, &QAbstractItemModel::modelReset, &connections,
-                     [&] { observer.record({"reset", rows.total(), cells(rows)}); });
+                     [&] { observer.record({"reset", qint64(rows.total()), cells(rows)}); });
     QObject::connect(history->selectionModel(), &QItemSelectionModel::currentRowChanged,
                      &connections,
                      [&](const QModelIndex& index) { observer.record({"row", index.row()}); });
