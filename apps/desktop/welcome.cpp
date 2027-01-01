@@ -182,7 +182,7 @@ void Workspace::showWelcome() {
 }
 
 void Workspace::showWorkbench() {
-    if (pages->currentWidget() != welcome && mainTabs->currentIndex() == 0)
+    if (pages->currentWidget() != welcome)
         return;
     pages->setCurrentIndex(0);
     mainTabs->setCurrentIndex(0);

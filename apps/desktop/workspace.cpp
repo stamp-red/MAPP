@@ -276,7 +276,7 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     add(projects, "project.close", "Close project", "Ctrl+W", [this] { closeProject(); });
     add(proxyMenu, "proxy.open", "Open Proxy workspace", "Ctrl+Alt+P",
         [this] {
-            pages->setCurrentWidget(mainTabs);
+            showWorkbench();
             mainTabs->setCurrentIndex(1);
             if (proxyPage)
                 proxyPage->showProxy();
@@ -353,6 +353,7 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     });
     add(view, "history.focus", "Focus history", "Ctrl+H", [this] {
         showWorkbench();
+        mainTabs->setCurrentIndex(0);
         history->setFocus();
     });
     add(view, "history.fields", "Inspect saved fields", "Ctrl+I", [this] { inspectFields(); });
@@ -367,6 +368,7 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     historyPane->reviewCopyKeys(copyRow);
     add(view, "history.filter", "Filter history", "Ctrl+F", [this] {
         showWorkbench();
+        mainTabs->setCurrentIndex(0);
         filter->setFocus();
         filter->selectAll();
     });
@@ -402,10 +404,12 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
         [this] { readingView(); });
     add(compareMenu, "compare.next_region", "Next comparison region", "F6", [this] {
         showWorkbench();
+        mainTabs->setCurrentIndex(0);
         diff->focusRegion(false);
     });
     add(compareMenu, "compare.previous_region", "Previous comparison region", "Shift+F6", [this] {
         showWorkbench();
+        mainTabs->setCurrentIndex(0);
         diff->focusRegion(true);
     });
     add(

@@ -114,10 +114,39 @@ namespace desktop {
 class DesktopProxyProductTest final : public QObject {
     Q_OBJECT
   private slots:
+    void welcomeProxyNavigation();
     void ownedClientKeyboardHistoryAndLifecycle();
     void shortPausedViewLifetime();
     void historyProjectionRolloverClearsEvictedSelection();
 };
+
+void DesktopProxyProductTest::welcomeProxyNavigation() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    Preferences prefs(root.filePath("settings.json"));
+    Workspace workspace(prefs);
+    workspace.showWelcome();
+    workspace.show();
+    workspace.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&workspace));
+    auto* tabs = workspace.findChild<QTabWidget*>("mainWorkspaceTabs");
+    auto* history = workspace.findChild<QTableView*>("history");
+    QVERIFY(tabs && history);
+    QVERIFY(!tabs->isVisible());
+    auto* focused = QApplication::focusWidget();
+    QVERIFY(focused);
+    QTest::keyClick(focused, Qt::Key_P, Qt::ControlModifier | Qt::AltModifier);
+    QTRY_COMPARE(tabs->currentIndex(), 1);
+    auto* proxy = workspace.findChild<ProxyPage*>("proxyWorkspace");
+    QVERIFY(proxy && proxy->isVisible());
+    QVERIFY(workspace.createProject(root.filePath("project.db")));
+    QCOMPARE(tabs->currentIndex(), 1);
+    QVERIFY(proxy->isVisible());
+    tabs->setFocus();
+    QTest::keyClick(tabs, Qt::Key_H, Qt::ControlModifier);
+    QTRY_COMPARE(tabs->currentIndex(), 0);
+    QTRY_VERIFY(history->hasFocus());
+}
 
 void DesktopProxyProductTest::shortPausedViewLifetime() {
     QTemporaryDir root;
