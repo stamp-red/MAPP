@@ -46,7 +46,8 @@ enum class SerializeError {
     byte_limit,
     line_limit,
     incomplete_comparison,
-    digest_failure
+    digest_failure,
+    unsupported_mode
 };
 
 using Serialization = std::variant<SerializedBundle, SerializeError>;

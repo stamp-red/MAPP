@@ -298,6 +298,12 @@ if(BUILD_TESTING)
     target_link_libraries(test_bundle_projection PRIVATE mapp_evidence mapp_import)
     add_test(NAME bundle_projection COMMAND test_bundle_projection)
 
+    add_executable(test_bundle_export tests/bundle_export.cpp)
+    target_link_libraries(test_bundle_export PRIVATE mapp_evidence)
+    add_test(NAME bundle_export COMMAND test_bundle_export)
+    set_tests_properties(bundle_export PROPERTIES WORKING_DIRECTORY
+        "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/bundle-v1/DIFF-01.mappbundle")
+
     add_executable(test_bundle_frame tests/bundle_frame.cpp)
     target_link_libraries(test_bundle_frame PRIVATE mapp_evidence)
     add_test(NAME bundle_frame COMMAND "${Python3_EXECUTABLE}" -B

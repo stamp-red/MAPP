@@ -57,6 +57,29 @@ The manifest names the members. An occurrence uses the side and a one-based ordi
 
 The [synthetic test](../tests/bundle_projection.cpp) scans the whole frame and member names for eight excluded markers, varies local metadata and resolves every line against the emitted bytes. Run `cmake --build --preset core-debug --target test_bundle_projection` and `ctest --preset core-debug -R '^bundle_projection$' --no-tests=error`.
 
+## Choose an export mode
+
+Pass the recipient's frozen selection and an explicit `ExportMode` to [`export_lines`](../libs/evidence/include/mapp/projection.hpp). Only `LineProjection` and `LineSummary` carry exportable content. Each owns its output.
+
+| Choice | Both complete sequences approved | Either sequence unavailable or omitted |
+| --- | --- | --- |
+| `reproducible` | `LineProjection` contains the canonical frame, including both sequences, versioned rules and the computed result. | `SummaryOnly` names the missing side or sides. Show this reason to the sender. No file is produced. |
+| `summary` | `LineSummary::text` contains the recomputed result and explains that independent recomputation requires the omitted sequences. | The text identifies the missing inputs, reports an incomplete comparison and leaves the conclusion unknown. |
+
+For example, omit the right sequence in the [delivery example](#reproduce-the-delivery-result). A bundle request stops. The sender can restore the sequence and approve it, or explicitly choose a summary. In the latter case the recipient gets this UTF-8 text when commentary is omitted.
+
+```text
+MAPP summary · Lines v1
+Only a summary is available. The approved right sequence is missing.
+Independent recomputation requires both complete sequences.
+completion incomplete
+conclusion unknown
+```
+
+Send a summary as plain text. It contains neither source sequence and cannot be opened as a reproducible bundle. No local verdict or counts carry over when evidence is missing. Both modes include explicitly reviewed commentary only. In a summary it follows the result under **Reviewed commentary**. A requested but unavailable note, invalid approved text, an exceeded input limit or unsupported rules return a `SerializeError` without exportable content.
+
+Run `cmake --build --preset core-debug --target test_bundle_export` and `ctest --preset core-debug -R '^bundle_export$' --no-tests=error` for the [delivery checks](../tests/bundle_export.cpp).
+
 ## Recompute the result
 
 1. Split each text at LF or CRLF, consuming the longest terminator. Emit the content of each terminated line, even when empty, then any nonempty suffix. Preserve lone CR, case, spacing, a leading BOM, Unicode composition and repeats. Compare line content by exact UTF-8 bytes.

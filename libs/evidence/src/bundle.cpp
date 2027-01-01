@@ -90,8 +90,6 @@ Serialization serialize(const ApprovedLines& selection) {
         return SerializeError::unsupported_version;
     if (selection.profile != profile_pin(SavedProfile::lines_v1))
         return SerializeError::unsupported_profile;
-    if (!selection.left || !selection.right)
-        return SerializeError::missing_input;
     if (selection.reviewed_commentary) {
         auto text = *selection.reviewed_commentary;
         if (text.empty())
@@ -108,8 +106,12 @@ Serialization serialize(const ApprovedLines& selection) {
 
     constexpr ComparisonLimits limits{max_member_bytes, max_sequence_lines,
                                       (max_sequence_lines + 1) * (max_sequence_lines + 1)};
-    const auto left = parse_lines(Side::left, *selection.left, limits);
-    const auto right = parse_lines(Side::right, *selection.right, limits);
+    // Validate all included text before offering a summary for a missing side.
+    // A present, empty sequence is distinct from an absent Source.
+    const auto left =
+        selection.left ? parse_lines(Side::left, *selection.left, limits) : ParsedInput{Source{}};
+    const auto right = selection.right ? parse_lines(Side::right, *selection.right, limits)
+                                       : ParsedInput{Source{}};
     for (const auto* input : {&left, &right}) {
         if (const auto* error = std::get_if<InputFailure>(input)) {
             switch (error->reason) {
@@ -126,6 +128,8 @@ Serialization serialize(const ApprovedLines& selection) {
     }
     const auto& a = std::get<Source>(left);
     const auto& b = std::get<Source>(right);
+    if (!a || !b)
+        return SerializeError::missing_input;
     const auto comparison = compare_lines(a, b, limits);
     const auto* exact = std::get_if<ExactAlignment>(&comparison);
     if (!exact)

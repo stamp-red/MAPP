@@ -1,6 +1,7 @@
 #include "mapp/projection.hpp"
 #include "mapp/har.hpp"
 
+#include <algorithm>
 #include <utility>
 
 namespace mapp::evidence {
@@ -39,5 +40,47 @@ std::variant<LineProjection, SerializeError> project_lines(const FrozenSelection
     return LineProjection{std::get<SerializedBundle>(std::move(serialized)),
                           *locate_lines(Side::left, approved.left),
                           *locate_lines(Side::right, approved.right)};
+}
+
+LineExport export_lines(const FrozenSelection& selection, ExportMode mode) {
+    if (mode != ExportMode::reproducible && mode != ExportMode::summary)
+        return SerializeError::unsupported_mode;
+    auto projection = project_lines(selection);
+    const auto commentary = selection.commentary.approved();
+    std::string text = "MAPP summary · Lines v1\n";
+    if (const auto* error = std::get_if<SerializeError>(&projection)) {
+        // A requested but unavailable note is an error in both modes.
+        if (*error != SerializeError::missing_input ||
+            (selection.commentary.decision == Disclosure::include && !commentary))
+            return *error;
+        const bool left = selection.left.approved().has_value();
+        const bool right = selection.right.approved().has_value();
+        const SummaryOnly limitation{
+            left    ? "Only a summary is available. The approved right sequence is missing."
+            : right ? "Only a summary is available. The approved left sequence is missing."
+                    : "Only a summary is available. Both approved sequences are missing."};
+        if (mode == ExportMode::reproducible)
+            return limitation;
+        text += limitation.reason;
+        text += "\nIndependent recomputation requires both complete sequences.\n"
+                "completion incomplete\nconclusion unknown\n";
+    } else {
+        auto& projected = std::get<LineProjection>(projection);
+        if (mode == ExportMode::reproducible)
+            return std::move(projected);
+        // Reuse the result calculated from approved inputs. No caller-supplied
+        // verdict, private counts or sequence bytes enter the summary.
+        const auto& bundle = projected.bundle;
+        const auto result = std::ranges::find(bundle.members, "result.txt", &BundleMember::name);
+        if (result == bundle.members.end())
+            return SerializeError::incomplete_comparison;
+        text += "Independent recomputation is unavailable. This summary excludes both sequences.\n";
+        text.append(bundle.bytes, result->offset, result->size);
+    }
+    if (commentary) {
+        text += "\nReviewed commentary\n";
+        text += *commentary;
+    }
+    return LineSummary{std::move(text)};
 }
 } // namespace mapp::evidence
