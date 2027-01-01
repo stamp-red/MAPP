@@ -149,7 +149,7 @@ Use a documented subset of [HTTP Archive (HAR)](https://webperfwg.org/specs/HAR/
 - [ ] [MAP-057] Build an export preview from the actual candidate output. Show exactly what a recipient gets, including filenames and metadata.
 - [x] [MAP-056] Recompute the comparison after redaction. If the conclusion changes, show both conclusions locally and require review of the exported one. [Review a redacted comparison](docs/bundle-v1.md#review-a-redacted-comparison)
 - [x] [MAP-055] Support two explicit modes. A reproducible bundle includes sufficient sanitized input. A summary includes a clear limitation when independent recomputation is impossible. [Choose an export mode](docs/bundle-v1.md#choose-an-export-mode)
-- [ ] [MAP-058] Add an offline verifier that reports missing inputs, unsupported profiles, integrity failures and disagreement with stored results separately.
+- [x] [MAP-058] Add an offline verifier that reports missing inputs, unsupported profiles, integrity failures and disagreement with stored results separately. [Verify a frame offline](docs/bundle-v1.md#verify-a-frame-offline)
 - [ ] [MAP-059] Record local export events and distinguish removing a project entry from removing an external copy.
 - [ ] [MAP-060] Provide a simple accessible HTML reading view with no scripts or remote resources.
 
@@ -865,7 +865,7 @@ A `.mappbundle` is a proposed self-contained package. The minimum reproducible b
 - [x] [MAP-051] Specify deterministic ordering, encoding, size limits and supported format versions. Include content digests for detecting accidental changes. [Canonical frame](docs/bundle-v1.md#canonical-frame)
 - [x] [MAP-052] Use local bundle-relative IDs. Exclude absolute paths, workstation names, unrelated project identifiers and unreviewed annotations. [Bundle-local references](docs/bundle-v1.md#bundle-local-references)
 - [x] [MAP-053] Validate file counts, expanded sizes, names and duplicates before opening content. Render text as inert data. [Validate before display](docs/bundle-v1.md#validate-before-display)
-- [ ] [MAP-058] Distinguish structural validity, content integrity, recomputation and author identity in the verifier. Matching a saved digest alone cannot establish authorship.
+- [x] [MAP-058] Distinguish structural validity, content integrity, recomputation and author identity in the verifier. Matching a saved digest alone cannot establish authorship. [Verification findings](docs/bundle-v1.md#verify-a-frame-offline)
 - [x] [MAP-054] Support read-only inspection when possible for newer versions. Never discard unknown fields and save over the original. [Inspect newer bundles](docs/bundle-v1.md#inspect-newer-bundles)
 
 ### Privacy and recovery
