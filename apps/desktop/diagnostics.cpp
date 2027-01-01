@@ -1,10 +1,9 @@
+#include "local_output.hpp"
 #include "mapp/accounting.hpp"
 #include "workspace.hpp"
 
 #include <QDialog>
 #include <QDialogButtonBox>
-#include <QDir>
-#include <QFileInfo>
 #include <QFontDatabase>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -13,47 +12,11 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QStatusBar>
-#include <QTemporaryFile>
 #include <QVBoxLayout>
 #include <QVersionNumber>
-#include <filesystem>
 
 namespace desktop {
 namespace {
-bool saveNew(const Preferences& preferences, const QString& path, const QByteArray& bytes) {
-    namespace fs = std::filesystem;
-    const auto name = QDir::fromNativeSeparators(path);
-    if (!QDir::isAbsolutePath(name) || name.startsWith("//") || name.contains(QChar::Null) ||
-        !name.endsWith(".txt", Qt::CaseInsensitive))
-        return false;
-#ifdef Q_OS_WIN
-    if (name.mid(2).contains(':'))
-        return false;
-#endif
-    const auto requested = QFile(name).filesystemFileName();
-    if (!requested.is_absolute())
-        return false;
-    std::error_code error;
-    const auto folder = fs::canonical(requested.parent_path(), error);
-    if (error)
-        return false;
-    const auto target = folder / requested.filename();
-    if (preferences.isStoragePath(QFileInfo(target).absoluteFilePath()))
-        return false;
-
-    // Publish the completed file under a *new* name in the same folder. A hard link
-    // fails atomically for an occupied name, including a dangling symlink.
-    QTemporaryFile output(QDir(QFileInfo(folder).absoluteFilePath()).filePath(".mapp-XXXXXX"));
-    if (!output.open() || output.write(bytes) != bytes.size() || !output.flush())
-        return false;
-    const auto temp = output.fileName();
-    output.close();
-    if (temp.isEmpty() || output.error() != QFileDevice::NoError)
-        return false;
-    fs::create_hard_link(QFile(temp).filesystemFileName(), target, error);
-    return !error;
-}
-
 QLabel* heading(const QString& text) {
     auto* label = new QLabel(text);
     auto font = label->font();
@@ -181,7 +144,7 @@ void Workspace::reviewDiagnostics() {
     connect(buttons, &QDialogButtonBox::accepted, dialog, [=, this] {
         if (!dialog->isVisible())
             return;
-        if (!saveNew(preferences, path->text(), bytes)) {
+        if (!saveNewOutput(preferences, path->text(), bytes, ".txt")) {
             problem->setText("Cannot save. Use a new .txt path outside MAPP settings in a writable "
                              "local folder that supports hard links.");
             problem->show();

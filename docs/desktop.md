@@ -24,6 +24,16 @@ For installed executable checks, use the [smoke matrix](verification/map155-inst
 
 For an independent check, run `build/core-debug/mapp compare fixtures/lines-v1/before.txt fixtures/lines-v1/after.txt --explain`. Expect Different, exit 1, two retained lines and the required and optional pairs above.
 
+## Review an export
+
+1. Open a project, assign A and B on one committed revision with Alt+A and Alt+B, then choose **Project → Review export** (Ctrl+E). The command uses [Lines v1](bundle-v1.md#choose-an-export-mode) regardless of the comparison tab. Both saved texts start withheld. Choose **Use A** and **Use B** to include the complete texts in a reproducible bundle. The **Summary only** mode uses checked texts to compute its result and omits the sequences. With either missing it reports an unknown conclusion.
+2. Leave commentary off, write a recipient note or select a Lines v1 note for this exact revision and ordered pair. Edit the copy here without changing the notebook. The text editor normalizes line endings to LF. Check for private details in every selected text. MAPP adds no project names, paths, note authors or tags.
+3. Enter the absolute path of a new local file ending in `.mappbundle` (one [framed file](bundle-v1.md#canonical-frame), distinct from the example directory) or `.txt` (summary). Keep it outside synced folders. Press **Preview**. Only you see the local comparison and the warning when the recipient conclusion differs.
+4. Under **Recipient file**, use Up and Down to inspect every part. The frame inventory lists the filenames, lengths and SHA-256 digests. The table shows zero-based byte offsets and sizes. Read the manifest for version and options. **Escaped bytes** shows a doubled backslash for a literal backslash, `\r`, `\n`, `\t` for line and tab controls and `\xNN` for spaces and other bytes outside visible ASCII. Each escaped LF starts a new display line. Uncheck for plain text.
+5. Approve the exact file and choose **Save new file**. Changing the mode, included texts, commentary or destination clears the preview and approval. Escape cancels. Publishing needs a writable folder with hard-link support and never replaces an existing name.
+
+Run `QT_QPA_PLATFORM=offscreen build/ui/apps/desktop/test_projects exportPreview` after the desktop build. The synthetic check compares the preview to the saved file, then starts a fresh process in a temporary directory containing only that file. It also checks changed commentary, omitted inputs, the summary and blocked destinations.
+
 ## Search text
 
 Press Ctrl+Alt+F or choose **History → Search text**. Enter a literal phrase, choose a scope and press Return in **Find**. **Match case** distinguishes `café` from `CAFÉ`. Punctuation is literal. Search counts non-overlapping occurrences within each field, so two copies of a phrase in one row count as two matches in one record.

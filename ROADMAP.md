@@ -146,7 +146,7 @@ Use a documented subset of [HTTP Archive (HAR)](https://webperfwg.org/specs/HAR/
 ### M4 · 0.4 · Share the smallest useful evidence
 
 - [x] [MAP-020] Define a portable bundle containing approved observations, a profile, a manifest, a result and optional reviewed commentary. [Bundle v1 and independent reader](docs/bundle-v1.md)
-- [ ] [MAP-057] Build an export preview from the actual candidate output. Show exactly what a recipient gets, including filenames and metadata.
+- [x] [MAP-057] Build an export preview from the actual candidate output. Show exactly what a recipient gets, including filenames and metadata. [Review an export](docs/desktop.md#review-an-export).
 - [x] [MAP-056] Recompute the comparison after redaction. If the conclusion changes, show both conclusions locally and require review of the exported one. [Review a redacted comparison](docs/bundle-v1.md#review-a-redacted-comparison)
 - [x] [MAP-055] Support two explicit modes. A reproducible bundle includes sufficient sanitized input. A summary includes a clear limitation when independent recomputation is impossible. [Choose an export mode](docs/bundle-v1.md#choose-an-export-mode)
 - [x] [MAP-058] Add an offline verifier that reports missing inputs, unsupported profiles, integrity failures and disagreement with stored results separately. [Verify a frame offline](docs/bundle-v1.md#verify-a-frame-offline)

@@ -213,6 +213,8 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     add(projects, "write.commit", "Commit text pair", "Ctrl+Alt+S", [this] { commitPair(); });
     add(projects, "project.recover", "Recover last commit", "Ctrl+Shift+R",
         [this] { recoverProject(); });
+    auto* exportAction =
+        add(projects, "project.export", "Review export…", "Ctrl+E", [this] { reviewExport(); });
     add(projects, "project.backup", "Back up revision…", "", [this] { backupDialog(false); });
     add(projects, "file.restore", "Validate or restore backup…", "",
         [this] { backupDialog(true); });
@@ -375,6 +377,7 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     connect(paletteAction, &QAction::triggered, this, &Workspace::paletteDialog,
             Qt::QueuedConnection);
     button(top, paletteAction, "Commands", true);
+    button(top, exportAction, "Review export");
     commands.setProjectState(false, false);
     auto loadKeys = [this] {
         const auto warning = commands.load(preferences);
