@@ -34,6 +34,33 @@ These expected locations are fixed independently of importer output. The test ch
 
 Run `ctest --preset core-debug -R '^privacy_markers$' --no-tests=error --output-on-failure` after building. The current headless import path produces SQLite project files and `describe_import` diagnostics; its import and project libraries emit no stdout or stderr log. It produces no preview, export or recovery bundle, so this test makes no claim about those formats. Approved text is stored in clear text, and an exact marker search does not prove erasure of earlier bytes or detect transformed values.
 
+### Desktop marker lifecycle
+
+The [desktop test](../../apps/desktop/projects_test.cpp) and the headless test use the [same fictional inputs and approval decisions](privacy-input.hpp). The desktop checks apply the following additional rules to the complete marker strings.
+
+| Stage | Expected observation |
+| --- | --- |
+| Interrupted write | A child process imports A and opens its workspace. It flushes an uncommitted replacement containing `contamination` and exits without closing SQLite. The parent verifies the replacement reached disk and the rollback journal contains only A’s approved marker. |
+| Recovery and diagnostics | Reopening A recovers the approved text. The diagnostic preview and saved file agree, account for the excluded and invalid rows and contain no markers. |
+| Desktop import and export | Commit the recovered text with a neutral second text under two marked input filenames. Only `approved-a` appears in the preview and recipient file. The preview bytes match the file and offline verification reproduces the result. |
+| Backup and restore | A private backup of the text pair and its restored project contain only `approved-a`. The restored project has a new identity. |
+| Project switch | An injected loader completes with withheld A text. Switch to B before its callback runs. Check for zero resets, preview changes or status messages during delivery. |
+| Search and copy | Search each project for the shared marker prefix. The recovered A, restored A and B each return just their own approved row. Check the result preview and, on Qt offscreen, the reviewed copy and isolated clipboard. |
+| Local deletion | Delete A. Its database and workspace disappear. Reopen B and repeat the search. Check all remaining project files for misplaced markers and verify the external inputs, diagnostics, bundle, backup and restored copy survive. |
+
+The negative control adds B’s marker as commentary to A’s bundle. The comparison still reproduces. The same privacy check that accepts the real file must reject this mixed bundle.
+
+After the [desktop build](../../docs/desktop.md), run
+
+```sh
+for scale in 1 2; do
+  QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=$scale \
+    build/ui/apps/desktop/test_projects privacyLifecycle || exit 1
+done
+```
+
+This checks one process interruption and one order of queued events. Transformed values, physical erasure, operating system clipboard history and other schedules remain untested. See also the [workspace isolation transcripts](../../docs/verification/map019-project-isolation.md).
+
 ## Everyday and Large
 
 The example review selects every row and permits available text. All statuses are 200.
