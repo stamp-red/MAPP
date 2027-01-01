@@ -38,6 +38,7 @@
 #include <QTabWidget>
 #include <QTableView>
 #include <QTableWidget>
+#include <QTextEdit>
 #include <QThreadPool>
 #include <QTreeWidget>
 #include <QtTest>
@@ -175,6 +176,7 @@ class ProjectTest : public QObject {
     void textSearch();
     void savedSearch();
     void storageRetention();
+    void storageGuide();
     void deleteProject();
     void deletionGuards();
     void exportPreview();
@@ -3396,6 +3398,119 @@ void ProjectTest::storageRetention() {
     w.closeProject();
     QVERIFY(!QApplication::activeModalWidget());
     QCOMPARE(contents(policy), QByteArray("[1,2]"));
+}
+
+void ProjectTest::storageGuide() {
+    applyTheme();
+    QTemporaryDir root, separate;
+    QVERIFY(root.isValid() && separate.isValid());
+    const auto db = root.filePath("Practice.mapp");
+    const auto a = root.filePath("before.txt");
+    const auto b = root.filePath("after.txt");
+    const auto backup = separate.filePath("practice.mapp-backup");
+    const auto diagnostics = separate.filePath("diagnostics.txt");
+    writeFile(a, "Express");
+    writeFile(b, "Pickup");
+    Preferences prefs(root.filePath("preferences.json"));
+    QVERIFY(prefs.edit("appearance.theme", Scope::user, "", std::string("dark")).isEmpty());
+    Workspace w(prefs);
+    QVERIFY(w.createProject(db));
+    w.openPair(a, b);
+    commit(w, QMessageBox::Save);
+    const auto owner = model(w).revision().project;
+    QCOMPARE(model(w).revision().number, 1);
+    auto open = [&](QString action, QString name) {
+        focus(w);
+        for (auto* item : w.findChildren<QAction*>())
+            if (item->text() == action)
+                item->trigger();
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        QCOMPARE(QApplication::activeModalWidget()->objectName(), name);
+    };
+    open("Storage and retention…", "storage");
+    auto* storage = QApplication::activeModalWidget();
+    auto* table = storage->findChild<QTableWidget*>("storageInventory");
+    auto* button = storage->findChild<QPushButton*>("openStorageGuide");
+    QVERIFY(button && table);
+    QCOMPARE(storage->findChild<QSpinBox*>("retentionRows")->value(), 0);
+    button->setFocus();
+    QTest::keyClick(button, Qt::Key_Space);
+    QPointer<QDialog> guide = storage->findChild<QDialog*>("storageGuide");
+    QVERIFY(guide);
+    auto* topics = guide->findChild<QListWidget*>();
+    auto* reader = guide->findChild<QTextEdit*>();
+    QVERIFY(topics && reader && reader->isReadOnly());
+    QTRY_VERIFY(topics->hasFocus());
+    QCOMPARE(topics->count(), 8);
+    if (const auto folder = qEnvironmentVariable("MAPP_SHOTS"); !folder.isEmpty())
+        QVERIFY(guide->grab().save(folder + "/storage-guide.png"));
+    QString content;
+    for (int i = 0; i < topics->count(); ++i) {
+        if (i)
+            QTest::keyClick(topics, Qt::Key_Down);
+        QCOMPARE(topics->currentRow(), i);
+        const auto text = reader->toPlainText();
+        QVERIFY(text.startsWith(topics->item(i)->text()));
+        QVERIFY(!text.contains(root.path()) && !text.contains("Express"));
+        content += text;
+    }
+    QVERIFY(content.contains("third-party sync"));
+    QVERIFY(content.contains("physical erasure"));
+    QVERIFY(content.contains("Keep all"));
+    for (int row = 0; row < table->rowCount(); ++row) {
+        const auto category = table->item(row, 0)->text();
+        QVERIFY2(content.contains(category), qPrintable(category));
+        const auto location = table->item(row, 2)->text();
+        if (location.startsWith(prefs.storagePath())) {
+            const auto localName = QDir(root.path()).relativeFilePath(location).section('/', 0, 0);
+            QVERIFY2(content.contains(localName), qPrintable(category));
+        }
+    }
+    QTest::keyClick(topics, Qt::Key_Tab);
+    QTRY_VERIFY(reader->hasFocus());
+    QTest::keyClick(reader, Qt::Key_Escape);
+    QTRY_VERIFY(!guide);
+    QTRY_VERIFY(button->hasFocus());
+    QTest::keyClick(storage, Qt::Key_Escape);
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    QVERIFY(!QFile::exists(prefs.retentionPath(owner)));
+
+    open("Back up revision…", "revisionBackup");
+    auto* save = QApplication::activeModalWidget();
+    save->findChild<QLineEdit*>("backupDestination")->setText(backup);
+    save->findChild<QCheckBox*>("privateBackup")->click();
+    save->findChild<QPushButton*>("confirmBackup")->click();
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    const auto copy = contents(backup);
+    QVERIFY(!copy.isEmpty());
+
+    open("Review diagnostics…", "diagnostics");
+    auto* report = QApplication::activeModalWidget();
+    report->findChild<QLineEdit*>("diagnosticPath")->setText(diagnostics);
+    report->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    const auto saved = contents(diagnostics);
+    QVERIFY(!saved.isEmpty());
+
+    open("Storage and retention…", "storage");
+    storage = QApplication::activeModalWidget();
+    table = storage->findChild<QTableWidget*>("storageInventory");
+    QVERIFY(table && table->findItems(separate.path(), Qt::MatchContains).isEmpty());
+    QTest::keyClick(storage, Qt::Key_Escape);
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    open("Delete local project…", "deleteProject");
+    auto* remove = QApplication::activeModalWidget();
+    const auto target = remove->findChild<QLabel*>("deleteTarget")->text();
+    QVERIFY(target.contains("Practice.mapp") && target.contains(QString::fromStdString(owner)));
+    remove->findChild<QCheckBox*>("confirmDeletion")->click();
+    remove->findChild<QPushButton*>("deleteNow")->click();
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    QVERIFY(!QFile::exists(db));
+    QCOMPARE(contents(a), "Express");
+    QCOMPARE(contents(b), "Pickup");
+    QCOMPARE(contents(backup), copy);
+    QCOMPARE(contents(diagnostics), saved);
+    QVERIFY(validateBackup(backup));
 }
 
 void ProjectTest::inaccessibleRetention() {

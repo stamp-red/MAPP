@@ -11,6 +11,10 @@ target_sources(desktop_ui PRIVATE saved_search.cpp)
 target_sources(desktop_ui PRIVATE project_store.cpp collections.cpp collections_dialog.cpp)
 target_sources(desktop_ui PRIVATE review_store.cpp review_queue.cpp)
 target_sources(desktop_ui PRIVATE storage.cpp)
+qt6_add_resources(desktop_ui storage_guide
+    PREFIX "/help"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/../../docs"
+    FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../docs/storage.md")
 target_sources(desktop_ui PRIVATE delete_project.cpp)
 target_sources(desktop_ui PRIVATE diagnostics.cpp local_output.cpp export_dialog.cpp)
 target_sources(desktop_ui PRIVATE export_receipts.cpp)
