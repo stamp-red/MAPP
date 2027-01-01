@@ -113,3 +113,14 @@ Each group lists IDs in case-sensitive ASCII order. Within a group the original 
 Skipped rows remain in the import report. A row without an ID cannot fill a gap by position. Pairing establishes correspondence only. A pair still needs separate checks for status, body availability and content.
 
 Run `ctest --preset core-debug -R '^case_pairing$' -V` for the [seven delivery cases](../fixtures/delivery-v1/README.md). For example, `delivery-07` pairs left position 7 with right position 2. In the duplicate variant, `delivery-04` reports left position 4 and right positions 1 and 8.
+
+## Delivery comparison
+
+`compare_delivery` takes two saved revisions and a nonempty list of distinct expected case IDs. The in-memory `DeliveryResult` pins the [delivery-v1 profile](../fixtures/delivery-v1/selection.json), both revisions, the pairing and the cases in selection order. Each side requires one occurrence with method `GET` and the approved route label `delivery-options`. A gap, conflict or other method or label leaves both observations unresolved for that case. Extra rows remain visible outside the totals.
+
+1. Compare response status as an integer, even if the body was removed.
+2. Read the top-level `/options` array from complete approved `application/json` response text. Compare decoded strings exactly, including case, whitespace, repetitions and order. The first changed position is one-based. An empty array is valid. Missing, transformed, malformed, unsupported or withheld input leaves the list unresolved. The reader validates the whole object, rejects duplicate keys and limits each response to 1 MiB and 4,096 options.
+
+The summary counts equal statuses and lists separately. For zero-based case index `i`, difference indices `2*i` and `2*i+1` refer to its status and list. Any unresolved required observation makes the run incomplete and preserves all independently known differences. Otherwise the result agrees exactly when both observations agree for every expected case. The [desktop view](desktop.md#compare-delivery-snapshots) keeps this result until its tab closes.
+
+The `case_pairing` test also checks the comparison against all saved delivery variants in a read-only project.
