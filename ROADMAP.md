@@ -363,7 +363,7 @@ Record the reference version, test data, platforms, expected result and observed
 - [x] [MAP-118] **M4** · Compute a versioned result for the whole named selection and expose each case, required observation, omission and aggregate conclusion in the desktop workspace. [Compare delivery snapshots](docs/desktop.md#compare-delivery-snapshots)
 - [x] [MAP-168] **M3** · Group approved event transcripts by conversation and direction. Keep their contents inert and provide a keyboard-accessible chronological view. [Event conversations](docs/desktop.md#event-conversations)
 - [x] [MAP-169] **M3** · Provide bounded, read-only formatting, folding and path navigation for local structured documents with precise reasons for fallback. [Inspect a document](docs/desktop.md#inspect-a-document)
-- [ ] [MAP-170] **M3** · Provide a local scratch view of approved excerpts with explicit character encoding and line-ending choices. Preserve original bytes and label derived views.
+- [x] [MAP-170] **M3** · Provide a local scratch view of approved excerpts with explicit character encoding and line-ending choices. Preserve original bytes and label derived views. [Inspect text representations](docs/desktop.md#inspect-text-representations)
 
 ### Settings and preferences
 
