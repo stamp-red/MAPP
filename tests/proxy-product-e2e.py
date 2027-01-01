@@ -234,6 +234,14 @@ def report_proxy_response_timeout(product, origin, scheme, method, path, started
           file=sys.stderr, flush=True)
 
 
+def observed_getresponse(connection, product, origin, scheme, method, path, started):
+    try:
+        return connection.getresponse()
+    except TimeoutError:
+        report_proxy_response_timeout(product, origin, scheme, method, path, started)
+        raise
+
+
 def strict_client_context(public_ca: Path) -> ssl.SSLContext:
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.load_verify_locations(cafile=str(public_ca))
@@ -912,12 +920,14 @@ class ProductProxyHistoryTests(unittest.TestCase):
                 connection = http.client.HTTPConnection(
                     fixture.HOST, product.port, timeout=fixture.SOCKET_TIMEOUT)
                 try:
+                    started = time.monotonic()
                     connection.request("GET", f"http://{authority}/events", headers={
                         "Host": authority,
                         "Proxy-Authorization": "Bearer " + TOKEN,
                         "Connection": "close",
                     })
-                    response = connection.getresponse()
+                    response = observed_getresponse(
+                        connection, product, origin, "http", "GET", "/events", started)
                     self.assertEqual(response.status, 200)
                     self.assertTrue(origin.first_event_sent.wait(fixture.SOCKET_TIMEOUT))
                     self.assertEqual(response.read(len(first_event)), first_event)
@@ -959,12 +969,14 @@ class ProductProxyHistoryTests(unittest.TestCase):
                 connection = http.client.HTTPConnection(
                     fixture.HOST, product.port, timeout=fixture.SOCKET_TIMEOUT)
                 try:
+                    started = time.monotonic()
                     connection.request("GET", f"http://{authority}/disconnect", headers={
                         "Host": authority,
                         "Proxy-Authorization": "Bearer " + TOKEN,
                         "Connection": "close",
                     })
-                    response = connection.getresponse()
+                    response = observed_getresponse(
+                        connection, product, origin, "http", "GET", "/disconnect", started)
                     self.assertEqual(response.status, 200)
                     with self.assertRaises(http.client.IncompleteRead) as interrupted:
                         response.read()
@@ -1008,12 +1020,14 @@ class ProductProxyHistoryTests(unittest.TestCase):
                                                         timeout=fixture.SOCKET_TIMEOUT)
                 target = f"http://{fixture.HOST}:{origin.port('http')}/disconnect"
                 try:
+                    started = time.monotonic()
                     connection.request("GET", target, headers={
                         "Host": f"{fixture.HOST}:{origin.port('http')}",
                         "Proxy-Authorization": "Bearer " + TOKEN,
                         "Connection": "close",
                     })
-                    response = connection.getresponse()
+                    response = observed_getresponse(
+                        connection, product, origin, "http", "GET", "/disconnect", started)
                     self.assertEqual(response.status, 200)
                     with self.assertRaises(http.client.IncompleteRead) as interrupted:
                         response.read()
