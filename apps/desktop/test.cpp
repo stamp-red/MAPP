@@ -5,6 +5,7 @@
 #include "mapp/import_revision.hpp"
 #include "mapp/report.hpp"
 #include "workspace.hpp"
+#include <QAbstractTextDocumentLayout>
 #include <QAccessible>
 #include <QScopeGuard>
 #include <QStyleHints>
@@ -31,6 +32,7 @@ class DesktopTest : public QObject {
     void bundleCompatibility();
     void readingView();
     void offlineReport();
+    void printReport();
     void navigation();
     void savedFields();
     void document();
@@ -74,6 +76,7 @@ QTEST_MAIN(DesktopTest)
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTableView>
+#include <QTextBlock>
 #include <QTextBrowser>
 #include <QTreeWidget>
 
@@ -2722,6 +2725,72 @@ void DesktopTest::otherInputs() {
     w.openPair(empty.fileName(), empty.fileName());
     compare();
     QCOMPARE(label(w, "summary"), "Agree  ·  0 changes");
+}
+
+void DesktopTest::printReport() {
+    using namespace mapp::evidence;
+    using enum Disclosure;
+    QStringList expected;
+    auto sequence = [&](std::string prefix, std::string_view ending) {
+        std::string text;
+        for (int i = 1; i <= 256; ++i) {
+            const auto row = prefix + std::to_string(i);
+            text += row;
+            text += ending;
+            expected << QString::fromStdString(row);
+        }
+        return text;
+    };
+    const auto left = sequence("Before-", "\r\n");
+    const auto right = sequence("After-", "\n");
+    FrozenSelection selected{{left, include}, {right, include}, {"PRIVATE_NOTE"}};
+    for (auto mode : {ExportMode::reproducible, ExportMode::summary}) {
+        if (mode == ExportMode::summary)
+            selected.right.decision = omit;
+        ExportReview review;
+        QVERIFY(review.approve(review.prepare(selected, mode)));
+        const auto report = render_report(review, selected, mode);
+        QVERIFY(report);
+        for (auto media : {QStringLiteral("screen"), QStringLiteral("print")}) {
+            QTextDocument doc;
+            doc.setMetaInformation(QTextDocument::CssMedia, media);
+            doc.setHtml(QString::fromStdString(*report));
+            if (media == "print")
+                doc.setPageSize({560, 700});
+            else
+                doc.setTextWidth(560);
+            const auto text = doc.toPlainText();
+            QVERIFY(!text.contains("PRIVATE_NOTE"));
+            QVERIFY(text.contains("No commentary is included."));
+            if (mode == ExportMode::summary) {
+                QVERIFY(text.contains("Unknown. The comparison is incomplete."));
+                QVERIFY(text.contains("The approved right sequence is missing."));
+                QVERIFY(text.contains("The approved Lines v1 summary is the only source."));
+                QVERIFY(!text.contains("Before-") && !text.contains("After-"));
+                continue;
+            }
+
+            QVERIFY(text.contains("No. The ordered line values differ."));
+            QVERIFY(text.contains("result.txt, left.txt and right.txt"));
+            // Compare physical reading order in the continuous and paginated layouts.
+            QStringList actual;
+            qreal previous = -1;
+            for (auto block = doc.begin(); block.isValid(); block = block.next()) {
+                const auto row = block.text();
+                if (row.startsWith("Before-") || row.startsWith("After-")) {
+                    const auto y = doc.documentLayout()->blockBoundingRect(block).top();
+                    QVERIFY(y > previous);
+                    previous = y;
+                    actual << row;
+                }
+            }
+            QCOMPARE(actual, expected);
+            if (media == "print") {
+                QVERIFY(doc.pageCount() > 2);
+                QVERIFY(previous > 2 * doc.pageSize().height());
+            }
+        }
+    }
 }
 
 void DesktopTest::offlineReport() {
