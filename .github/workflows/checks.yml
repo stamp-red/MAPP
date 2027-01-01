@@ -30,7 +30,7 @@ jobs:
   core_linux:
     name: Linux x64 GCC core
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 75
     env:
       CXX: g++
     steps:
@@ -47,11 +47,39 @@ jobs:
           test ! -e build/core-debug
           cmake --workflow --preset check-core
           python3 .github/ci-core-evidence.py core-debug Linux x86_64 GNU x86_64
+      - name: Install pinned Qt for Linux desktop verification
+        id: qt
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06
+        with:
+          version: '6.10.3'
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          archives: qtbase
+          aqtversion: '==3.3.0'
+          py7zrversion: '==1.1.0'
+          cache: 'false'
+      - name: Verify actual Linux Qt desktop and installed workspace
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_ROOT: ${{ steps.qt.outputs.qt-root-dir }}
+        run: |
+          set -euo pipefail
+          test -f "$QT_ROOT/lib/cmake/Qt6/Qt6Config.cmake"
+          test "$("$QT_ROOT/bin/qmake6" -query QT_VERSION)" = 6.10.3
+          cmake -S . -B build/core-debug -DMAPP_DESKTOP=ON -DMAPP_DESKTOP_SMOKE=ON -DCMAKE_PREFIX_PATH="$QT_ROOT"
+          cmake --build build/core-debug --parallel 2
+          ctest --test-dir build/core-debug -N | grep desktop_workspace
+          ctest --test-dir build/core-debug -L desktop --output-on-failure
+          cmake --install build/core-debug --component Desktop --prefix build/desktop-installed
+          test -x build/desktop-installed/bin/mapp_desktop
+          build/desktop-installed/bin/mapp_desktop --smoke
 
   core_windows:
     name: Windows x64 MSVC core
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - name: Check out the proposed merge
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -71,6 +99,48 @@ jobs:
           cmake --workflow --preset check-core
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python .github/ci-core-evidence.py core-debug Windows AMD64 MSVC x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install pinned Qt for Windows desktop verification
+        id: qt
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06
+        with:
+          version: '6.10.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          archives: qtbase
+          aqtversion: '==3.3.0'
+          py7zrversion: '==1.1.0'
+          cache: 'false'
+      - name: Verify actual Windows Qt desktop and installed workspace
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_ROOT: ${{ steps.qt.outputs.qt-root-dir }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $installation) { throw 'MSVC installation not found' }
+          & (Join-Path $installation 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) { throw 'x64 MSVC shell not initialized' }
+          if (-not (Test-Path (Join-Path $env:QT_ROOT 'lib\cmake\Qt6\Qt6Config.cmake'))) { throw 'Qt 6 CMake package missing' }
+          $qmake = Join-Path $env:QT_ROOT 'bin\qmake6.exe'
+          if (-not (Test-Path $qmake)) { $qmake = Join-Path $env:QT_ROOT 'bin\qmake.exe' }
+          if ((& $qmake -query QT_VERSION) -ne '6.10.3') { throw 'Unexpected Qt version' }
+          cmake -S . -B build/core-debug '-DMAPP_DESKTOP=ON' '-DMAPP_DESKTOP_SMOKE=ON' "-DCMAKE_PREFIX_PATH=$env:QT_ROOT"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/core-debug --parallel 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tests = & ctest --test-dir build/core-debug -N
+          if (-not ($tests -match 'desktop_workspace')) { throw 'Desktop test missing' }
+          ctest --test-dir build/core-debug -L desktop --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --install build/core-debug --component Desktop --prefix build/desktop-installed
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installed = Join-Path (Get-Location) 'build\desktop-installed\bin'
+          if (-not (Test-Path (Join-Path $installed 'mapp_desktop.exe'))) { throw 'Installed desktop missing' }
+          & (Join-Path $installed 'mapp_desktop.exe') --smoke
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   core_macos:
