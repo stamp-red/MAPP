@@ -3,6 +3,8 @@
 #include "workspace.hpp"
 
 #include <QApplication>
+#include <QCheckBox>
+#include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -118,6 +120,7 @@ class DesktopProxyProductTest final : public QObject {
     void ownedClientKeyboardHistoryAndLifecycle();
     void shortPausedViewLifetime();
     void historyProjectionRolloverClearsEvictedSelection();
+    void ownedWebSocketHistoryAndPrivacy();
 };
 
 void DesktopProxyProductTest::welcomeProxyNavigation() {
@@ -249,6 +252,152 @@ void DesktopProxyProductTest::historyProjectionRolloverClearsEvictedSelection() 
     QVERIFY(details->text().contains("/rollover-10"));
 }
 
+void DesktopProxyProductTest::ownedWebSocketHistoryAndPrivacy() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    QVERIFY(privatePath(root.path(), true));
+    const auto tokenPath = root.filePath("owned-ws-token.txt");
+    QFile tokenFile(tokenPath);
+    QVERIFY(tokenFile.open(QIODevice::WriteOnly));
+    QCOMPARE(tokenFile.write(token), qint64(64));
+    tokenFile.close();
+    QVERIFY(privatePath(tokenPath, false));
+
+    QTcpServer origin;
+    QVERIFY(origin.listen(QHostAddress::LocalHost, 0));
+    QHash<QTcpSocket*, QByteArray> incoming;
+    QSet<QTcpSocket*> upgraded;
+    QList<QByteArray> received;
+    QList<QByteArray> requests;
+    bool badFrame = false;
+    connect(&origin, &QTcpServer::newConnection, &origin, [&] {
+        while (auto* peer = origin.nextPendingConnection()) {
+            connect(peer, &QTcpSocket::readyRead, &origin, [&, peer] {
+                auto& wire = incoming[peer];
+                wire += peer->readAll();
+                if (!upgraded.contains(peer)) {
+                    const auto end = wire.indexOf("\r\n\r\n");
+                    if (end < 0) return;
+                    const auto header = wire.left(end + 4);
+                    requests << header;
+                    QByteArray key;
+                    for (const auto& line : header.split('\n')) {
+                        if (line.toLower().startsWith("sec-websocket-key:"))
+                            key = line.mid(line.indexOf(':') + 1).trimmed();
+                    }
+                    if (key.isEmpty() || header.contains("Proxy-Authorization")) {
+                        badFrame = true;
+                        peer->disconnectFromHost();
+                        return;
+                    }
+                    const auto accept = QCryptographicHash::hash(
+                        key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11",
+                        QCryptographicHash::Sha1).toBase64();
+                    peer->write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                                "Connection: Upgrade\r\nSec-WebSocket-Accept: " +
+                                accept + "\r\n\r\n");
+                    wire.remove(0, end + 4);
+                    upgraded.insert(peer);
+                }
+                while (wire.size() >= 6) {
+                    const auto first = static_cast<unsigned char>(wire[0]);
+                    const auto second = static_cast<unsigned char>(wire[1]);
+                    const auto count = second & 127;
+                    if (first != 0x81 || !(second & 0x80) || count > 125) {
+                        badFrame = true;
+                        peer->disconnectFromHost();
+                        return;
+                    }
+                    if (wire.size() < 6 + count) return;
+                    QByteArray payload;
+                    for (int index = 0; index < count; ++index)
+                        payload.append(char(wire[6 + index] ^ wire[2 + index % 4]));
+                    wire.remove(0, 6 + count);
+                    received << payload;
+                    QByteArray answer;
+                    answer.append(char(0x81));
+                    answer.append(char(count));
+                    answer += payload;
+                    peer->write(answer);
+                }
+            });
+            connect(peer, &QTcpSocket::disconnected, &origin, [&, peer] {
+                incoming.remove(peer);
+                upgraded.remove(peer);
+                peer->deleteLater();
+            });
+        }
+    });
+
+    Preferences prefs(root.filePath("settings.json"));
+    Workspace workspace(prefs);
+    QVERIFY(workspace.createProject(root.filePath("owned-ws-project.db")));
+    workspace.show();
+    workspace.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&workspace));
+    workspace.findChild<QTabWidget*>("mainWorkspaceTabs")->setCurrentIndex(1);
+    auto* page = workspace.findChild<ProxyPage*>("proxyWorkspace");
+    QVERIFY(page);
+    page->findChild<QLineEdit*>("proxyBearerFile")->setText(tokenPath);
+    page->findChild<QLineEdit*>("proxyHttpOriginPort")->setText(QString::number(origin.serverPort()));
+    auto* state = page->findChild<QLabel*>("proxyState");
+    auto* retain = page->findChild<QCheckBox*>("proxyWsRetainPayload");
+    auto* history = page->findChild<QTableWidget*>("proxyWsHistory");
+    auto* details = page->findChild<QPlainTextEdit*>("proxyWsDetails");
+    QVERIFY(state && retain && history && details);
+    const QByteArray payload("owned-ws");
+    for (int pass = 0; pass < 2; ++pass) {
+        retain->setChecked(pass == 1);
+        press(page->findChild<QPushButton*>("proxyStart"));
+        QTRY_VERIFY_WITH_TIMEOUT(state->text().startsWith("running"), 15000);
+        const QRegularExpression address(R"(127\.0\.0\.1:(\d+))");
+        const auto port = address.match(state->text()).captured(1).toUShort();
+        QVERIFY(port > 0);
+        QTcpSocket client;
+        client.connectToHost(QHostAddress::LocalHost, port);
+        QTRY_COMPARE(client.state(), QAbstractSocket::ConnectedState);
+        const auto authority = QByteArray("127.0.0.1:") + QByteArray::number(origin.serverPort());
+        const auto header = "GET ws://" + authority + "/echo HTTP/1.1\r\nHost: " + authority +
+            "\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+            "Sec-WebSocket-Key: MDEyMzQ1Njc4OWFiY2RlZg==\r\n"
+            "Sec-WebSocket-Version: 13\r\nProxy-Authorization: Bearer " +
+            QByteArray(token) + "\r\n\r\n";
+        QCOMPARE(client.write(header), qint64(header.size()));
+        QByteArray reply;
+        QTRY_VERIFY_WITH_TIMEOUT((reply += client.readAll()).contains("\r\n\r\n"), 10000);
+        QVERIFY(reply.startsWith("HTTP/1.1 101"));
+        QByteArray outbound;
+        outbound.append(char(0x81));
+        outbound.append(char(0x80 | payload.size()));
+        const QByteArray mask = QByteArray::fromHex("12345678");
+        outbound += mask;
+        for (int index = 0; index < payload.size(); ++index)
+            outbound.append(char(payload[index] ^ mask[index % 4]));
+        QCOMPARE(client.write(outbound), qint64(outbound.size()));
+        QTRY_COMPARE_WITH_TIMEOUT(received.size(), pass + 1, 10000);
+        QCOMPARE(received.last(), payload);
+        QByteArray echoed;
+        QTRY_VERIFY_WITH_TIMEOUT((echoed += client.readAll()).contains(payload), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(history->rowCount() >= (pass + 1) * 2, 10000);
+        QCOMPARE(history->item(history->rowCount() - 2, 3)->text(), "client-to-origin");
+        QCOMPARE(history->item(history->rowCount() - 1, 3)->text(), "origin-to-client");
+        history->setCurrentCell(history->rowCount() - 1, 0);
+        if (pass == 0) {
+            QVERIFY(details->toPlainText().contains("omitted-by-policy"));
+            QVERIFY(!details->toPlainText().contains("owned-ws"));
+        } else {
+            QVERIFY(details->toPlainText().contains("retained"));
+            QVERIFY(details->toPlainText().contains("UTF-8 text: owned-ws"));
+            QVERIFY(details->toPlainText().contains("Hex bytes: 6f 77 6e 65 64 2d 77 73"));
+        }
+        client.disconnectFromHost();
+        press(page->findChild<QPushButton*>("proxyStop"));
+        QTRY_COMPARE_WITH_TIMEOUT(state->text(), QString("Stopped"), 10000);
+    }
+    QCOMPARE(requests.size(), 2);
+    QVERIFY(!badFrame);
+}
+
 void DesktopProxyProductTest::ownedClientKeyboardHistoryAndLifecycle() {
     QTemporaryDir root;
     QVERIFY(root.isValid());
@@ -293,7 +442,8 @@ void DesktopProxyProductTest::ownedClientKeyboardHistoryAndLifecycle() {
     QCOMPARE(views->tabText(1), "HTTP history");
     QCOMPARE(views->tabText(2), "WebSocket history");
     QCOMPARE(views->tabText(3), "Settings");
-    QVERIFY(page->findChild<QLabel*>("proxyWebSocketUnavailable")->text().contains("MAP-190"));
+    QVERIFY(page->findChild<QTableWidget*>("proxyWsHistory"));
+    QVERIFY(!page->findChild<QCheckBox*>("proxyWsRetainPayload")->isChecked());
     page->findChild<QLineEdit*>("proxyBearerFile")->setText(secret);
     page->findChild<QLineEdit*>("proxyHttpOriginPort")->setText(QString::number(origin.port()));
     page->findChild<QLineEdit*>("proxyScopeFile")->setText(scope);

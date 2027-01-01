@@ -133,6 +133,23 @@ bool has_header_token(std::string_view value, std::string_view required) {
     return false;
 }
 
+bool has_exact_header_token(std::string_view value, std::string_view required) {
+    while (!value.empty()) {
+        const auto end = value.find(',');
+        auto token = value.substr(0, end);
+        while (!token.empty() && (token.front() == ' ' || token.front() == '\t'))
+            token.remove_prefix(1);
+        while (!token.empty() && (token.back() == ' ' || token.back() == '\t'))
+            token.remove_suffix(1);
+        if (token == required)
+            return true;
+        if (end == std::string_view::npos)
+            return false;
+        value.remove_prefix(end + 1);
+    }
+    return false;
+}
+
 template <class Body, class Fields>
 bool valid_websocket_upgrade(const http::message<true, Body, Fields>& request) {
     if (request.version() != 11 || request.method() != http::verb::get ||
@@ -3146,7 +3163,7 @@ bool Run::enqueue_intercept(const std::shared_ptr<Session>& session, InterceptIt
     item.generation = generation;
     item.connection_id = session->id;
     try {
-        pending_intercepts.emplace(id, PendingIntercept{std::move(item), session, {}});
+        pending_intercepts.emplace(id, PendingIntercept{std::move(item), session, {}, {}, 0});
         pending_intercept_count.store(pending_intercepts.size(), std::memory_order_release);
         session->begin_pause(id, pending_intercepts.at(id).item.phase, intercept_timeout);
         return true;
@@ -3170,7 +3187,7 @@ bool Run::enqueue_intercept(const std::shared_ptr<H2Stream>& stream, InterceptIt
     item.generation = generation;
     item.connection_id = session->id;
     try {
-        pending_intercepts.emplace(id, PendingIntercept{std::move(item), {}, stream});
+        pending_intercepts.emplace(id, PendingIntercept{std::move(item), {}, stream, {}, 0});
         pending_intercept_count.store(pending_intercepts.size(), std::memory_order_release);
         stream->begin_pause(id, pending_intercepts.at(id).item.phase, intercept_timeout);
         return true;
@@ -3346,9 +3363,11 @@ void WsBridge::on_origin(const ErrorCode& error,
     }
     const auto selected = origin_response.base()["Sec-WebSocket-Protocol"];
     const auto requested = owner->request->base()["Sec-WebSocket-Protocol"];
+    // Unlike HTTP Connection tokens, WebSocket subprotocol names are
+    // case-sensitive. An origin must select one exact offered token.
     if (!selected.empty() &&
-        !has_header_token({requested.data(), requested.size()},
-                          lower_ascii({selected.data(), selected.size()}))) {
+        !has_exact_header_token({requested.data(), requested.size()},
+                                {selected.data(), selected.size()})) {
         owner->send_error(http::status::bad_gateway);
         return;
     }
@@ -3712,7 +3731,10 @@ void WsBridge::finish(mapp::LiveOutcome outcome) {
                 continue;
             auto terminal = *row;
             terminal.outcome = outcome == mapp::LiveOutcome::cancelled
-                ? mapp::LiveWsOutcome::cancelled : mapp::LiveWsOutcome::incomplete;
+                ? mapp::LiveWsOutcome::cancelled
+                : outcome == mapp::LiveOutcome::dropped
+                    ? mapp::LiveWsOutcome::dropped
+                    : mapp::LiveWsOutcome::incomplete;
             try { owner->capture->ws_finish(terminal.id, std::move(terminal)); }
             catch (...) { owner->note_capture_failure(false); }
             row.reset();

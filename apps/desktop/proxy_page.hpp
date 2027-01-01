@@ -9,6 +9,7 @@
 #include <optional>
 
 class QLabel;
+class QCheckBox;
 class QLineEdit;
 class QPlainTextEdit;
 class QTableWidget;
@@ -67,14 +68,16 @@ class ProxyPage final : public QWidget {
     QLabel *state = nullptr, *queueCount = nullptr, *message = nullptr;
     QLabel *interceptState = nullptr;
     QLabel *editState = nullptr, *sourceKind = nullptr, *historyLimit = nullptr;
-    QLabel *historyDetails = nullptr;
-    QTableWidget *queued = nullptr, *history = nullptr;
+    QLabel *historyDetails = nullptr, *wsHistoryLimit = nullptr;
+    QTableWidget *queued = nullptr, *history = nullptr, *wsHistory = nullptr;
+    QPlainTextEdit* wsDetails = nullptr;
     QPlainTextEdit *sourceHeader = nullptr, *stagedHeader = nullptr;
     QPlainTextEdit *sourceBody = nullptr, *stagedBody = nullptr;
     QLineEdit *fieldName = nullptr, *fieldValue = nullptr, *responseStatus = nullptr;
     QLineEdit *bearerFile = nullptr, *httpPort = nullptr, *scopeFile = nullptr;
     QLineEdit *httpsPort = nullptr, *originCa = nullptr, *caStore = nullptr;
     QLineEdit *publicCa = nullptr, *upstreamFile = nullptr;
+    QCheckBox* wsRetainPayload = nullptr;
     Comparison* comparison = nullptr;
     QPushButton *startButton = nullptr, *stopButton = nullptr;
 
@@ -103,6 +106,8 @@ class ProxyPage final : public QWidget {
     void applyStatus(const QJsonObject& value);
     void applyQueue(const QJsonObject& value);
     void applyHistory(const QJsonObject& value);
+    void applyWsHistory(const QJsonObject& value);
+    void showWsMessage(int row);
     void showHistoryComparison(int row);
     void applyView(const QJsonObject& value);
     void applyEdit(const QJsonObject& value);

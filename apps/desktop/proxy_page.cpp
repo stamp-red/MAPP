@@ -4,6 +4,7 @@
 #include "workspace.hpp"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QCoreApplication>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -27,6 +28,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <tuple>
 
 namespace desktop {
 namespace {
@@ -323,9 +325,29 @@ ProxyPage::ProxyPage(Workspace& owner) : QWidget(&owner), workspace(owner) {
 
     auto* websocket = new QWidget;
     auto* wsLayout = new QVBoxLayout(websocket);
-    wsLayout->addWidget(plainLabel("WebSocket history is unavailable until MAP-190 adds a real ws/wss relay and conversation capture.",
-                                    "proxyWebSocketUnavailable"));
-    wsLayout->addStretch();
+    auto* wsRefresh = button("proxyWsRefresh", "Refresh conversations", wsLayout);
+    connect(wsRefresh, &QPushButton::clicked, this, [this] {
+        send("WS HISTORY DESKTOP", "ws-history",
+             [this](const QJsonObject& value) { applyWsHistory(value); });
+    });
+    wsHistoryLimit = plainLabel("Showing recent logical WebSocket messages from this project.",
+                                "proxyWsHistoryLimit");
+    wsLayout->addWidget(wsHistoryLimit);
+    wsLayout->addWidget(plainLabel(
+        "Ping, pong, close and wire fragments are normalized by the relay; this view shows completed text and binary messages. Payload retention requires explicit opt-in before start.",
+        "proxyWsHistoryPrivacy"));
+    wsHistory = table("proxyWsHistory", {"ID", "Connection", "Order", "Direction", "Kind",
+                                          "Received bytes", "Sent bytes", "Outcome", "Time (ms)"});
+    wsLayout->addWidget(wsHistory, 1);
+    wsDetails = new QPlainTextEdit;
+    wsDetails->setObjectName("proxyWsDetails");
+    wsDetails->setReadOnly(true);
+    wsDetails->setUndoRedoEnabled(false);
+    wsDetails->setPlainText("Select a WebSocket message to compare original and transmitted content availability.");
+    wsDetails->setAccessibleName("Selected WebSocket original and transmitted message details");
+    wsLayout->addWidget(wsDetails, 1);
+    connect(wsHistory, &QTableWidget::itemSelectionChanged, this,
+            [this] { showWsMessage(wsHistory->currentRow()); });
     views->addTab(websocket, "WebSocket history");
 
     auto* settings = new QScrollArea;
@@ -351,6 +373,10 @@ ProxyPage::ProxyPage(Workspace& owner) : QWidget(&owner), workspace(owner) {
     settingsForm->addRow("Inspection CA store", caStore);
     settingsForm->addRow("Public CA export", publicCa);
     settingsForm->addRow("Upstream policy", upstreamFile);
+    wsRetainPayload = new QCheckBox("Retain up to 64 KiB per original and sent WebSocket message in this private project");
+    wsRetainPayload->setObjectName("proxyWsRetainPayload");
+    wsRetainPayload->setChecked(false);
+    settingsForm->addRow("WebSocket capture", wsRetainPayload);
     settingsForm->addRow(plainLabel("Settings are kept only in this window. The CLI checks private paths, explicit scope, destination pins and TLS trust before forwarding.",
                                      "proxySettingsLimit"));
     settings->setWidget(settingsContent);
@@ -447,6 +473,8 @@ QStringList ProxyPage::options() const {
         args << "--https-origin" << httpsPort->text() << "--origin-ca" << originCa->text()
              << "--ca-store" << caStore->text() << "--public-ca" << publicCa->text();
     }
+    if (wsRetainPayload->isChecked())
+        args << "--ws-retain-payload" << "yes";
     return args;
 }
 
@@ -612,6 +640,9 @@ void ProxyPage::clearLive(QString reason, bool preserveHistory) {
     queued->setRowCount(0);
     if (!preserveHistory) {
         history->setRowCount(0);
+        wsHistory->setRowCount(0);
+        wsHistoryLimit->setText("Showing recent logical WebSocket messages from this project.");
+        wsDetails->setPlainText("Select a WebSocket message to compare original and transmitted content availability.");
         historyLimit->setText("Showing recent paired exchanges from this project.");
         historyDetails->setText("Select an HTTP row to inspect its full bounded destination and target.");
         comparison->clear("Select a paired HTTP exchange to compare redacted message fields.");
@@ -755,7 +786,7 @@ void ProxyPage::pump() {
 void ProxyPage::periodic() {
     if (starting || child.state() != QProcess::Running || awaiting || !commands.isEmpty())
         return;
-    switch (pollPhase++ % 3) {
+    switch (pollPhase++ % 4) {
     case 0:
         send("STATUS", "status", [this](const QJsonObject& value) { applyStatus(value); });
         break;
@@ -763,8 +794,12 @@ void ProxyPage::periodic() {
         send("INTERCEPT LIST", "intercept",
              [this](const QJsonObject& value) { applyQueue(value); });
         break;
-    default:
+    case 2:
         send("HISTORY DESKTOP", "history", [this](const QJsonObject& value) { applyHistory(value); });
+        break;
+    default:
+        send("WS HISTORY DESKTOP", "ws-history",
+             [this](const QJsonObject& value) { applyWsHistory(value); });
         break;
     }
 }
@@ -919,6 +954,90 @@ void ProxyPage::applyHistory(const QJsonObject& value) {
         history->setCurrentCell(-1, -1);
         showHistoryComparison(-1);
     }
+}
+
+void ProxyPage::applyWsHistory(const QJsonObject& value) {
+    const auto rows = value.value("rows").toArray();
+    if (rows.size() > 16) {
+        setMessage("WebSocket history exceeded the bounded desktop view; closing the session.");
+        child.kill();
+        return;
+    }
+    wsHistoryLimit->setText(value.value("retained").toInteger() > rows.size()
+        ? QString("Showing %1 recent of %2 retained logical messages. Earlier messages remain in project history.")
+              .arg(rows.size()).arg(value.value("retained").toInteger())
+        : QString("Showing %1 logical messages from this live project.").arg(rows.size()));
+    const auto current = wsHistory->currentRow();
+    const auto selected = current >= 0 && wsHistory->item(current, 0)
+        ? wsHistory->item(current, 0)->data(Qt::UserRole).toJsonObject().value("id").toInteger()
+        : 0;
+    qint64 focus = -1;
+    {
+        QSignalBlocker blocker(wsHistory);
+        wsHistory->setRowCount(rows.size());
+        for (qsizetype row = 0; row < rows.size(); ++row) {
+            const auto message = rows.at(row).toObject();
+            const auto id = message.value("id").toInteger();
+            if (id == selected)
+                focus = row;
+            const QStringList columns{
+                QString::number(id),
+                QString::number(message.value("connection_id").toInteger()),
+                QString::number(message.value("ordinal").toInteger()),
+                message.value("direction").toString(), message.value("kind").toString(),
+                QString::number(message.value("original_size").toInteger()),
+                QString::number(message.value("transmitted_size").toInteger()),
+                message.value("outcome").toString(),
+                durationText(message.value("duration_ms"))};
+            for (int column = 0; column < columns.size(); ++column)
+                wsHistory->setItem(row, column, new QTableWidgetItem(columns.at(column)));
+            wsHistory->item(row, 0)->setData(Qt::UserRole, message);
+        }
+    }
+    if (focus >= 0) {
+        wsHistory->setCurrentCell(focus, 0);
+        showWsMessage(focus);
+    } else {
+        const QSignalBlocker blocker(wsHistory);
+        wsHistory->clearSelection();
+        wsHistory->setCurrentCell(-1, -1);
+        showWsMessage(-1);
+    }
+}
+
+void ProxyPage::showWsMessage(int row) {
+    if (row < 0 || row >= wsHistory->rowCount() || !wsHistory->item(row, 0)) {
+        wsDetails->setPlainText("Select a WebSocket message to compare original and transmitted content availability.");
+        return;
+    }
+    const auto message = wsHistory->item(row, 0)->data(Qt::UserRole).toJsonObject();
+    QStringList lines{
+        QString("Message %1, connection %2, order %3, %4 %5")
+            .arg(message.value("id").toInteger())
+            .arg(message.value("connection_id").toInteger())
+            .arg(message.value("ordinal").toInteger())
+            .arg(message.value("direction").toString(), message.value("kind").toString()),
+        QString("Outcome %1, duration %2 ms")
+            .arg(message.value("outcome").toString(), durationText(message.value("duration_ms")))};
+    for (const auto& [title, availability, bytes, payload] : {
+             std::tuple{"Original", "original_availability", "original_size", "original_base64"},
+             std::tuple{"Transmitted", "transmitted_availability", "transmitted_size", "transmitted_base64"}}) {
+        const auto state = message.value(availability).toString("none");
+        lines << QString("%1: %2; %3 logical bytes")
+                     .arg(title, state).arg(message.value(bytes).toInteger());
+        if (const auto encodedPayload = message.value(payload); encodedPayload.isString()) {
+            const auto content = decoded(encodedPayload);
+            if (!content || content->size() > 65536) {
+                wsDetails->clear();
+                setMessage("WebSocket payload exceeded the desktop retention bound or was invalid.");
+                return;
+            }
+            if (message.value("kind").toString() == "text")
+                lines << "UTF-8 text: " + QString::fromUtf8(*content);
+            lines << "Hex bytes: " + QString::fromLatin1(content->toHex(' '));
+        }
+    }
+    wsDetails->setPlainText(lines.join('\n'));
 }
 
 void ProxyPage::showHistoryComparison(int row) {
@@ -1188,6 +1307,7 @@ void ProxyPage::decide(bool forward) {
              send("INTERCEPT LIST", "intercept",
                   [this](const QJsonObject& row) { applyQueue(row); });
              send("HISTORY DESKTOP", "history", [this](const QJsonObject& row) { applyHistory(row); });
+            send("WS HISTORY DESKTOP", "ws-history", [this](const QJsonObject& row) { applyWsHistory(row); });
          });
 }
 
