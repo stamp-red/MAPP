@@ -391,9 +391,14 @@ class ProductWebSocket(unittest.TestCase):
                         pass  # Explicit connection termination also fails closed.
                 self.assertTrue(echo.messages.empty())
                 self.assertEqual(product.command("WS HISTORY", "ws-history")["rows"], [])
-                parent = product.command("HISTORY", "history")["rows"]
-                self.assertEqual(len(parent), 1)
-                self.assertEqual(parent[0]["outcome"], "incomplete")
+                deadline = time.monotonic() + TIMEOUT
+                while time.monotonic() < deadline:
+                    parent = product.command("HISTORY", "history")["rows"]
+                    if len(parent) == 1 and parent[0]["outcome"] == "incomplete":
+                        break
+                    time.sleep(0.01)
+                else:
+                    self.fail("oversized WS transfer never reached incomplete history outcome")
 
                 healthy = socket.create_connection(("127.0.0.1", product.port), TIMEOUT)
                 healthy.settimeout(TIMEOUT)
@@ -1009,6 +1014,13 @@ class ProductWebSocket(unittest.TestCase):
             self.assertEqual(len(reopened["rows"]), 9)
             self.assertEqual(base64.b64decode(reopened["rows"][0]["original_base64"]),
                              original)
+            dropped_response = reopened["rows"][6]
+            self.assertEqual((dropped_response["direction"], dropped_response["outcome"],
+                              dropped_response["transmitted_availability"],
+                              dropped_response["transmitted_base64"]),
+                             ("origin-to-client", "dropped", "none", None))
+            self.assertEqual(base64.b64decode(dropped_response["original_base64"]),
+                             b"response-drop")
 
 
 if __name__ == "__main__":

@@ -50,7 +50,9 @@ single-writer rules apply on reopen.
 
 The listener bounds each logical message and its decompressed size to 1 MiB,
 with one in-flight read and write per direction. A slow consumer backs up its
-direction without an unbounded application output queue. The shared
+direction without an unbounded application output queue. The owned burst test
+observes origin TCP backpressure and bounded `STOP`; it does not measure a
+process RSS ceiling. The shared
 interception queue accepts 1–16 selected items, at most 1 MiB each; saturation
 drops the selected message and closes that connection. `INTERCEPT ON` pauses
 only messages included by an explicit project rule. `INTERCEPT VIEW ID REV`
