@@ -27,6 +27,14 @@ Use ordinary filenames. The special name `:memory:` and SQLite `file:` URIs are 
 
 Run `ctest --preset core-debug -R '^project$' -V` to exercise rollback after a conflicting ordinal, cancellation, policy changes, embedded NULs, index reconstruction and project separation.
 
+## Revision backup format
+
+`Project::backup(revision)` reads a detached observation snapshot and only the notebook results for that revision. `restore_backup` writes both in one transaction on a freshly initialized project. It preserves sparse ordinals, approved fields and bytes, timing, case IDs, skip reasons, the eviction count, note selections, bookmarks and opaque profile IDs. Existing projects refuse restoration. The new project supplies its own identity.
+
+The [desktop backup](desktop.md#revision-backups) starts with the ASCII line `MAPP revision backup v1` and a single LF. It holds a fresh schema 9 SQLite projection followed by a 32-byte SHA-256 digest of the database. Validation checks the header, payload size and digest, opens the staged database read-only, checks the pages and foreign keys, and reads the single saved revision and notes through the project model. Restoration rebuilds those values in a new database. The checksum detects damage. It provides no authentication or encryption. Only use backups from trusted local projects.
+
+Run `ctest --preset core-debug -R '^project$' --output-on-failure` for profile preservation, isolation, read-only operation and rejection of an unexpected second revision.
+
 ## Project text index
 
 Call `project.find_text("delivery")` for one hit per matching saved HAR observation or notebook result. Matching is case-sensitive and compares exact UTF-8 bytes within each field. An empty query returns no hits. Repeated rows keep their original one-based ordinals, including gaps. Each saved edit of a note keeps its own result number. Hits are ordered by project revision, then notes by result number followed by observations in source order.

@@ -241,6 +241,28 @@ void replay_profiles(const std::filesystem::path& path) {
     check(static_cast<std::int64_t>(future.selection.profile) == 4294967298LL);
     auto unsupported = compare_pinned(future.selection.pin(), "a", "a");
     check(std::get<ProfileProblem>(unsupported).reason == InvalidRequest::unsupported_profile);
+    {
+        Project copy(path.parent_path() / "pins-copy.db");
+        auto saved = reopened.backup(future.source);
+        rejected([&] { (void)reopened.backup({"other", future.source.number}); });
+        rejected([&] { reopened.restore_backup(saved); });
+        Project reader(path, Project::Open::read_only);
+        rejected([&] { reader.restore_backup(saved); });
+        rejected([&] { (void)reader.read_backup(); });
+        copy.restore_backup(saved);
+        rejected([&] { copy.restore_backup(saved); });
+        check(copy.id() != reopened.id());
+        check(copy.revisions() == std::vector<Revision>{{copy.id(), 1}});
+        check(copy.load(*copy.latest()).rows == original.rows);
+        auto expected = notes;
+        for (auto& note : expected)
+            note.source.project = copy.id();
+        check(copy.notes() == expected);
+        Project inspect(path.parent_path() / "pins-copy.db", Project::Open::read_only);
+        check(inspect.read_backup().results() == 2);
+        check(copy.save(original)->number == 2);
+        rejected([&] { (void)inspect.read_backup(); });
+    }
     future.result = 0;
     rejected([&] { (void)reopened.save_note(future); });
     future.selection.profile = SavedProfile::preserved_bytes_v1;
@@ -262,7 +284,7 @@ int main() {
     check_writer(dir / "writer.db");
     check(fs::remove(dir / "writer.db"));
     replay_profiles(dir / "pins.db");
-    check(fs::remove(dir / "pins.db"));
+    check(fs::remove(dir / "pins.db") && fs::remove(dir / "pins-copy.db"));
     const auto path = dir / "example.db";
     rejected([&] { Project missing(path, Project::Open::existing); });
     rejected([&] { (void)Project::read_existing_id(path); });

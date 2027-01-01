@@ -474,6 +474,7 @@ struct Project::Storage {
     // Keep ownership through sqlite3_close, including on constructor failure.
     detail::WriterLease writer;
     sqlite3* db = nullptr;
+    bool fresh = false;
     std::string id;
     project_detail::TextIndex text_index;
     ~Storage() {
@@ -501,6 +502,7 @@ Project::Project(const std::filesystem::path& file, Open mode, std::span<const s
     require(sqlite3_busy_timeout(db, 1000) == SQLITE_OK);
     execute(db, "PRAGMA foreign_keys=ON");
     Transaction tx(db, inspect);
+    storage->fresh = mode == Open::initialize && scalar(db, "PRAGMA user_version") == 0;
     if (inspect)
         require(scalar(db, "PRAGMA user_version") == schema_version &&
                 scalar(db, "PRAGMA application_id") == 0x4D415050);
@@ -709,13 +711,22 @@ std::vector<Revision> Project::revisions() const {
 }
 
 std::optional<Revision> Project::save(const har::Snapshot& snapshot, std::stop_token stop) {
+    Transaction tx(storage->db);
+    auto key = insert_snapshot(snapshot, stop, 0);
+    if (key)
+        tx.commit();
+    return key;
+}
+
+std::optional<Revision> Project::insert_snapshot(const har::Snapshot& snapshot,
+                                                 std::stop_token stop, std::int64_t number) {
     auto db = storage->db;
-    Transaction tx(db);
     require(!snapshot.policy.empty());
     require(std::in_range<std::int64_t>(snapshot.evicted));
-    Statement revision(db, "INSERT INTO revision(policy,evicted) VALUES(?,?)");
+    Statement revision(db, "INSERT INTO revision(policy,evicted,id) VALUES(?,?,nullif(?,0))");
     revision.text(1, snapshot.policy);
     revision.number(2, static_cast<std::int64_t>(snapshot.evicted));
+    revision.number(3, number);
     revision.write();
     Revision key{id(), sqlite3_last_insert_rowid(db)};
     Statement entry(db, "INSERT INTO entry(rev,ordinal,reason,method,route,status,duration,"
@@ -771,7 +782,6 @@ std::optional<Revision> Project::save(const har::Snapshot& snapshot, std::stop_t
     }
     if (stop.stop_requested())
         return {};
-    tx.commit();
     return key;
 }
 
@@ -828,12 +838,18 @@ har::Snapshot Project::load(const Revision& revision) const {
 
 std::int64_t Project::save_note(const ComparisonNote& note) {
     require(note.source.project == id() && note.result == 0);
+    Transaction tx(storage->db);
+    const auto result = insert_note(note);
+    tx.commit();
+    return result;
+}
+
+std::int64_t Project::insert_note(const ComparisonNote& note) {
     auto db = storage->db;
-    Transaction tx(db);
     validate_note(db, note);
-    Statement entry(db,
-                    "INSERT INTO comparison_note(rev,a,b,profile,second,transposed,line_a,"
-                    "line_b,name,author,tags,note,bookmarked) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    Statement entry(db, "INSERT INTO comparison_note(rev,a,b,profile,second,transposed,line_a,"
+                        "line_b,name,author,tags,note,bookmarked,result) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,nullif(?,0))");
     entry.number(1, note.source.number);
     entry.number(2, static_cast<std::int64_t>(note.a));
     entry.number(3, static_cast<std::int64_t>(note.b));
@@ -847,10 +863,10 @@ std::int64_t Project::save_note(const ComparisonNote& note) {
     entry.text(11, note.tags);
     entry.text(12, note.note);
     entry.number(13, note.bookmarked);
+    entry.number(14, note.result);
     entry.write();
     const auto result = sqlite3_last_insert_rowid(db);
     require(result > 0);
-    tx.commit();
     return result;
 }
 
@@ -891,6 +907,61 @@ std::vector<ComparisonNote> Project::notes() const {
     while (rows.next())
         result.push_back(read_note(db, id(), rows));
     return result;
+}
+
+RevisionBackup Project::backup(const Revision& revision) const {
+    require(revision.number > 0);
+    RevisionBackup result;
+    result.source = revision;
+    result.snapshot = load(revision);
+    // Both tables are append-only. A single statement freezes this revision's
+    // notes, even for an inspecting window while the writer appends a result.
+    const auto sql = std::string(note_select) + " WHERE rev=? ORDER BY result";
+    Statement rows(storage->db, sql.c_str());
+    rows.number(1, revision.number);
+    while (rows.next())
+        result.notes.push_back(read_note(storage->db, id(), rows));
+    return result;
+}
+
+namespace {
+void require_no_other_history(sqlite3* db) {
+    require(scalar(db, "SELECT count(*) FROM event_revision") == 0 &&
+            scalar(db, "SELECT count(*) FROM live_revision") == 0 &&
+            scalar(db, "SELECT count(*) FROM live_journal") == 0 &&
+            scalar(db, "SELECT generation FROM live_meta") == 0 &&
+            scalar(db, "SELECT evicted FROM live_meta") == 0);
+}
+} // namespace
+
+RevisionBackup Project::read_backup() const {
+    auto db = storage->db;
+    Transaction tx(db, true);
+    require(valid_project_id(id()) && scalar(db, "SELECT count(*) FROM revision") == 1);
+    require_no_other_history(db);
+    Statement pages(db, "PRAGMA quick_check");
+    require(pages.next() && pages.string(0) == "ok" && !pages.next());
+    Statement refs(db, "PRAGMA foreign_key_check");
+    require(!refs.next());
+    const auto key = latest();
+    require(key.has_value());
+    auto data = backup(*key);
+    require(scalar(db, "SELECT count(*) FROM comparison_note") ==
+            static_cast<std::int64_t>(data.results()));
+    tx.commit();
+    return data;
+}
+
+void Project::restore_backup(const RevisionBackup& data) {
+    auto db = storage->db;
+    Transaction tx(db);
+    require(storage->fresh && id() != data.source.project && !latest());
+    require_no_other_history(db);
+    const auto key = insert_snapshot(data.snapshot, {}, data.number());
+    require(key && key->number == data.number());
+    for (const auto& note : data.notes)
+        require(note.source == data.source && insert_note(note) == note.result);
+    tx.commit();
 }
 
 ComparisonNote Project::note(std::int64_t result) const {

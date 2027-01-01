@@ -66,6 +66,7 @@ class Workspace final : public QMainWindow {
     std::filesystem::path projectPath;
     void showStorage();
     void deleteProject();
+    void backupDialog(bool restoring);
     std::optional<int> importLimit() const;
     bool draft = false;
     void commitPair();

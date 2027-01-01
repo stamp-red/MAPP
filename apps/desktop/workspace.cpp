@@ -213,6 +213,9 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     add(projects, "write.commit", "Commit text pair", "Ctrl+Alt+S", [this] { commitPair(); });
     add(projects, "project.recover", "Recover last commit", "Ctrl+Shift+R",
         [this] { recoverProject(); });
+    add(projects, "project.backup", "Back up revision…", "", [this] { backupDialog(false); });
+    add(projects, "file.restore", "Validate or restore backup…", "",
+        [this] { backupDialog(true); });
     add(projects, "project.storage", "Storage and retention…", "", [this] { showStorage(); });
     add(projects, "write.delete", "Delete local project…", "", [this] { deleteProject(); });
     add(projects, "project.close", "Close project", "Ctrl+W", [this] { closeProject(); });
