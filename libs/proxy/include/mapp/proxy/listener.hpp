@@ -162,6 +162,7 @@ struct InterceptView {
     bool body_preparing = false;
     std::string source_body;
     std::string staged_body;
+    bool websocket = false;
     InterceptView() = default;
     InterceptView(InterceptEditError value) : error(value) {}
     [[nodiscard]] explicit operator bool() const noexcept { return error == InterceptEditError::none; }
@@ -198,6 +199,10 @@ struct InterceptItem {
     std::string target;
     std::string method;
     std::optional<std::uint16_t> status;
+    bool websocket = false;
+    std::uint64_t ws_message_id = 0;
+    std::uint64_t ws_ordinal = 0;
+    bool ws_text = true;
 };
 
 enum class QueuedRawRepresentation { original, staged };

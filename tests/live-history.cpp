@@ -1025,6 +1025,75 @@ void websocket_expiry_purge_disposes_private_content() {
           reopened.live_ws_journal().evicted == 0,
           "expiry disposal remains private after reopen");
 }
+
+void websocket_journal_bounds_and_inflight_admission() {
+    TempProject temporary;
+    {
+        Project project(temporary.file);
+        const auto generation = project.reserve_live_generation();
+        LiveHistory live(project, generation);
+        const auto parent = live.start(request(project, generation, 1, "/ws-cap"));
+        live.response_received(parent, response(101, 0, 0));
+        live.response_delivered(parent, response(101, 0, 0));
+        LiveWsMessage message;
+        message.project_id = project.id();
+        message.generation = generation;
+        message.connection_id = 1;
+        message.exchange_id = parent;
+        message.original_availability = LiveWsAvailability::omitted_by_policy;
+        message.started_at = std::chrono::sys_time<std::chrono::milliseconds>{
+            std::chrono::milliseconds{1800000000100LL}};
+        for (std::uint64_t ordinal = 1; ordinal <= 513; ++ordinal) {
+            message.id = 0;
+            message.ordinal = ordinal;
+            message.outcome = LiveWsOutcome::in_flight;
+            message.transmitted_size = 0;
+            message.transmitted_availability = LiveWsAvailability::none;
+            message.duration_ms.reset();
+            message.id = live.ws_begin(message);
+            message.outcome = LiveWsOutcome::forwarded;
+            message.transmitted_availability = LiveWsAvailability::omitted_by_policy;
+            live.ws_finish(message.id, message);
+        }
+        const auto snapshot = live.ws_snapshot();
+        check(snapshot.messages.size() == 512 && snapshot.evicted == 1 &&
+              snapshot.messages.front().ordinal == 2 &&
+              snapshot.messages.back().ordinal == 513 &&
+              project.live_ws_journal() == snapshot,
+              "513th completed WS message evicts oldest with exact durable accounting");
+    }
+    Project reopened(temporary.file, Project::Open::existing);
+    check(reopened.live_ws_journal().messages.size() == 512 &&
+          reopened.live_ws_journal().evicted == 1,
+          "bounded WS journal survives reopen");
+
+    TempProject exhausted;
+    Project project(exhausted.file);
+    const auto generation = project.reserve_live_generation();
+    LiveHistory live(project, generation);
+    const auto parent = live.start(request(project, generation, 1, "/ws-inflight"));
+    live.response_received(parent, response(101, 0, 0));
+    live.response_delivered(parent, response(101, 0, 0));
+    LiveWsMessage message;
+    message.project_id = project.id();
+    message.generation = generation;
+    message.connection_id = 1;
+    message.exchange_id = parent;
+    message.original_availability = LiveWsAvailability::omitted_by_policy;
+    message.started_at = std::chrono::sys_time<std::chrono::milliseconds>{
+        std::chrono::milliseconds{1800000000100LL}};
+    for (std::uint64_t ordinal = 1; ordinal <= 512; ++ordinal) {
+        message.ordinal = ordinal;
+        (void)live.ws_begin(message);
+    }
+    message.ordinal = 513;
+    rejected([&] { (void)live.ws_begin(message); },
+             "all-in-flight WS journal rejects admission before onward forwarding");
+    check(live.ws_snapshot().messages.size() == 512 &&
+          live.ws_snapshot().evicted == 0 &&
+          project.live_ws_journal() == live.ws_snapshot(),
+          "failed all-in-flight admission leaves durable and live state identical");
+}
 } // namespace
 
 int main() {
@@ -1051,6 +1120,7 @@ int main() {
         websocket_parent_retention_clears_live_and_durable_content();
         migrate_v11_http_history_to_ws_schema();
         websocket_expiry_purge_disposes_private_content();
+        websocket_journal_bounds_and_inflight_admission();
         std::cout << "live pairs, MXL3 transport, MXL1/2 reopen, recovery and v5 migration passed\n";
     } catch (const std::exception& error) {
         std::cerr << "live_history: " << error.what() << '\n';

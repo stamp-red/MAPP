@@ -6,7 +6,6 @@ import base64
 import hashlib
 import importlib.util
 import json
-import os
 import queue
 import socket
 import ssl
@@ -14,7 +13,9 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 import unittest
+import zlib
 from pathlib import Path
 
 
@@ -48,8 +49,9 @@ def receive_header(connection: socket.socket) -> bytes:
     return bytes(result)
 
 
-def frame(opcode: int, payload: bytes, *, masked: bool, fin: bool = True) -> bytes:
-    first = (0x80 if fin else 0) | opcode
+def frame(opcode: int, payload: bytes, *, masked: bool, fin: bool = True,
+          rsv1: bool = False) -> bytes:
+    first = (0x80 if fin else 0) | (0x40 if rsv1 else 0) | opcode
     length = len(payload)
     second = 0x80 if masked else 0
     if length < 126:
@@ -67,10 +69,11 @@ def frame(opcode: int, payload: bytes, *, masked: bool, fin: bool = True) -> byt
                                 for index, value in enumerate(payload))
 
 
-def receive_frame(connection: socket.socket) -> tuple[int, bool, bytes]:
+def receive_wire_frame(connection: socket.socket) -> tuple[int, bool, bytes, bool]:
     first, second = receive_exact(connection, 2)
     opcode = first & 15
     fin = bool(first & 0x80)
+    rsv1 = bool(first & 0x40)
     size = second & 127
     if size == 126:
         size = struct.unpack("!H", receive_exact(connection, 2))[0]
@@ -83,12 +86,22 @@ def receive_frame(connection: socket.socket) -> tuple[int, bool, bytes]:
     if mask:
         payload = bytes(value ^ mask[index % 4]
                         for index, value in enumerate(payload))
+    return opcode, fin, payload, rsv1
+
+
+def receive_frame(connection: socket.socket) -> tuple[int, bool, bytes]:
+    opcode, fin, payload, rsv1 = receive_wire_frame(connection)
+    if rsv1:
+        raise AssertionError("unexpected compression on an unnegotiated client hop")
     return opcode, fin, payload
 
 
 class OwnedEcho:
-    def __init__(self, tls: bool):
+    def __init__(self, tls: bool, compress: bool = False,
+                 tls_role: str = "inspection_origin_valid"):
         self.tls = tls
+        self.compress = compress
+        self.tls_role = tls_role
         self.listener = socket.socket()
         self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.listener.bind(("127.0.0.1", 0))
@@ -97,7 +110,11 @@ class OwnedEcho:
         self.port_number = self.listener.getsockname()[1]
         self.stop_event = threading.Event()
         self.accepts = 0
+        self.handshakes = 0
         self.messages: queue.Queue[tuple[int, bytes]] = queue.Queue()
+        self.closes: queue.Queue[bytes] = queue.Queue()
+        self.pongs: queue.Queue[bytes] = queue.Queue()
+        self.compressed_messages: queue.Queue[bool] = queue.Queue()
         self.errors: queue.Queue[Exception] = queue.Queue()
         self.workers: list[threading.Thread] = []
         self.thread = threading.Thread(target=self.run, daemon=True)
@@ -107,7 +124,7 @@ class OwnedEcho:
         return self.port_number
 
     def run(self):
-        role = fixture.inspection_origin_roles()["inspection_origin_valid"]
+        role = fixture.inspection_origin_roles()[self.tls_role]
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(str(role["certificate"]), str(role["private_key"]))
         while not self.stop_event.is_set():
@@ -128,38 +145,65 @@ class OwnedEcho:
             connection = context.wrap_socket(raw, server_side=True) if self.tls else raw
             with connection:
                 request = receive_header(connection)
+                self.handshakes += 1
                 lines = request.decode("ascii").split("\r\n")
                 assert lines[0] == "GET /echo HTTP/1.1", lines[0]
                 fields = dict(line.split(": ", 1) for line in lines[1:] if line)
                 assert "proxy-authorization" not in {name.lower() for name in fields}
+                assert "x-hop-secret" not in {name.lower() for name in fields}
                 key = fields["Sec-WebSocket-Key"]
+                negotiated_compression = self.compress and \
+                    "permessage-deflate" in fields.get("Sec-WebSocket-Extensions", "")
                 accept = base64.b64encode(hashlib.sha1(
                     (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")
                 ).digest())
+                extension = b"Sec-WebSocket-Extensions: permessage-deflate\r\n" \
+                    if negotiated_compression else b""
                 connection.sendall(b"HTTP/1.1 101 Switching Protocols\r\n"
                                    b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
-                                   b"Sec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+                                   b"Sec-WebSocket-Accept: " + accept + b"\r\n" +
+                                   extension + b"\r\n")
                 opcode = 0
                 parts = bytearray()
+                compressed = False
+                inflater = zlib.decompressobj(wbits=-15)
+                deflater = zlib.compressobj(wbits=-15)
                 while True:
-                    kind, fin, data = receive_frame(connection)
+                    kind, fin, data, rsv1 = receive_wire_frame(connection)
                     if kind == 8:
+                        self.closes.put(data)
                         connection.sendall(frame(8, data, masked=False))
                         return
                     if kind == 9:
                         connection.sendall(frame(10, data, masked=False))
                         continue
                     if kind == 10:
+                        self.pongs.put(data)
                         continue
                     if kind in (1, 2):
                         opcode = kind
+                        compressed = rsv1
                     elif kind != 0:
                         raise ValueError("unsupported owned fixture opcode")
                     parts.extend(data)
                     if fin:
                         payload = bytes(parts)
+                        if compressed:
+                            payload = inflater.decompress(payload + b"\x00\x00\xff\xff")
+                        self.compressed_messages.put(compressed)
                         self.messages.put((opcode, payload))
-                        connection.sendall(frame(opcode, payload, masked=False))
+                        if negotiated_compression:
+                            encoded = (deflater.compress(payload) +
+                                       deflater.flush(zlib.Z_SYNC_FLUSH))
+                            connection.sendall(frame(opcode, encoded[:-4], masked=False,
+                                                     rsv1=True))
+                        else:
+                            connection.sendall(frame(opcode, payload, masked=False))
+                        if payload == b"origin-close":
+                            connection.sendall(frame(8, b"\x03\xe9owned-origin-close",
+                                                     masked=False))
+                            return
+                        connection.sendall(frame(9, b"owned-origin-ping", masked=False))
                         parts.clear()
         except (EOFError, OSError, ssl.SSLError):
             pass
@@ -182,19 +226,120 @@ class OwnedEcho:
         self.close()
 
 
-def upgrade(connection: socket.socket, target: str, host: str, *, token: bool):
+def upgrade_response(connection: socket.socket, target: str, host: str, *,
+                     token: bool, compression: bool = False) -> bytes:
     key = base64.b64encode(b"0123456789abcdef").decode("ascii")
     headers = [f"GET {target} HTTP/1.1", f"Host: {host}",
-               "Connection: Upgrade", "Upgrade: websocket",
+               "Connection: Upgrade, X-Hop-Secret", "Upgrade: websocket",
+               "X-Hop-Secret: fictional-private-header",
                f"Sec-WebSocket-Key: {key}", "Sec-WebSocket-Version: 13"]
     if token:
         headers.append(f"Proxy-Authorization: Bearer {TOKEN}")
+    if compression:
+        headers.append("Sec-WebSocket-Extensions: permessage-deflate")
     connection.sendall(("\r\n".join(headers) + "\r\n\r\n").encode("ascii"))
-    response = receive_header(connection)
-    return response.split(b"\r\n", 1)[0]
+    return receive_header(connection)
+
+
+def upgrade(connection: socket.socket, target: str, host: str, *, token: bool) -> bytes:
+    return upgrade_response(connection, target, host, token=token).split(b"\r\n", 1)[0]
+
+
+def wait_for_queue(product: http_product.ProductProxy, expected: int) -> list[dict]:
+    deadline = time.monotonic() + TIMEOUT
+    while time.monotonic() < deadline:
+        items = product.command("INTERCEPT LIST", "intercept")["queued"]
+        if len(items) == expected:
+            return items
+        time.sleep(0.01)
+    raise AssertionError(f"expected {expected} pending WS messages")
+
+
+def encoded(payload: bytes) -> str:
+    return base64.b64encode(payload).decode("ascii") if payload else "~"
 
 
 class ProductWebSocket(unittest.TestCase):
+    def test_both_hops_negotiate_compression_with_logical_history(self):
+        with http_product.product_directory() as root, OwnedEcho(False, True) as echo:
+            token = root / "bearer"
+            token.write_text(TOKEN + "\n", encoding="ascii")
+            http_product.secure_token_file(token)
+            project = root / "project.db"
+            with http_product.ProductProxy(project, token, echo,
+                                           ws_retain_payload=True) as product:
+                connection = socket.create_connection(("127.0.0.1", product.port), TIMEOUT)
+                connection.settimeout(TIMEOUT)
+                with connection:
+                    reply = upgrade_response(connection,
+                        f"ws://127.0.0.1:{echo.port_number}/echo",
+                        f"127.0.0.1:{echo.port_number}", token=True,
+                        compression=True)
+                    self.assertEqual(reply.split(b"\r\n", 1)[0],
+                                     b"HTTP/1.1 101 Switching Protocols")
+                    self.assertIn(b"sec-websocket-extensions: permessage-deflate",
+                                  reply.lower())
+                    payload = b"fictional-compressed-message-" * 120
+                    compressor = zlib.compressobj(wbits=-15)
+                    encoded_text = (compressor.compress(payload) +
+                                    compressor.flush(zlib.Z_SYNC_FLUSH))[:-4]
+                    connection.sendall(frame(1, encoded_text, masked=True, rsv1=True))
+                    opcode, fin, encoded_reply, rsv1 = receive_wire_frame(connection)
+                    self.assertEqual((opcode, fin, rsv1), (1, True, True))
+                    inflater = zlib.decompressobj(wbits=-15)
+                    self.assertEqual(inflater.decompress(encoded_reply +
+                                                         b"\x00\x00\xff\xff"), payload)
+                    self.assertEqual(echo.messages.get(timeout=TIMEOUT), (1, payload))
+                    self.assertTrue(echo.compressed_messages.get(timeout=TIMEOUT))
+                    connection.sendall(frame(8, b"\x03\xe8", masked=True))
+                    self.assertEqual(receive_frame(connection)[0], 8)
+                rows = product.command("WS HISTORY", "ws-history")["rows"]
+                self.assertEqual(len(rows), 2)
+                self.assertEqual([base64.b64decode(row["original_base64"])
+                                  for row in rows], [payload[:65536]] * 2)
+                self.assertEqual([row["original_size"] for row in rows],
+                                 [len(payload)] * 2)
+                self.assertTrue(echo.errors.empty())
+
+    def test_fragmented_binary_ping_and_negotiated_origin_compression(self):
+        with http_product.product_directory() as root, OwnedEcho(False, True) as echo:
+            token = root / "bearer"
+            token.write_text(TOKEN + "\n", encoding="ascii")
+            http_product.secure_token_file(token)
+            project = root / "project.db"
+            with http_product.ProductProxy(project, token, echo) as product:
+                connection = socket.create_connection(("127.0.0.1", product.port), TIMEOUT)
+                connection.settimeout(TIMEOUT)
+                with connection:
+                    self.assertEqual(upgrade(connection,
+                        f"ws://127.0.0.1:{echo.port_number}/echo",
+                        f"127.0.0.1:{echo.port_number}", token=True),
+                        b"HTTP/1.1 101 Switching Protocols")
+                    connection.sendall(frame(9, b"owned-client-ping", masked=True))
+                    self.assertEqual(receive_frame(connection),
+                                     (10, True, b"owned-client-ping"))
+                    text = b"fictional-fragment-" * 128
+                    connection.sendall(frame(1, text[:713], masked=True, fin=False) +
+                                       frame(0, text[713:], masked=True))
+                    self.assertEqual(receive_frame(connection), (1, True, text))
+                    self.assertEqual(echo.messages.get(timeout=TIMEOUT), (1, text))
+                    self.assertTrue(echo.compressed_messages.get(timeout=TIMEOUT))
+                    self.assertEqual(echo.pongs.get(timeout=TIMEOUT),
+                                     b"owned-origin-ping")
+                    binary = bytes(range(256)) * 4
+                    connection.sendall(frame(2, binary, masked=True))
+                    self.assertEqual(receive_frame(connection), (2, True, binary))
+                    self.assertEqual(echo.messages.get(timeout=TIMEOUT), (2, binary))
+                    self.assertTrue(echo.compressed_messages.get(timeout=TIMEOUT))
+                    connection.sendall(frame(8, b"\x03\xe8", masked=True))
+                    self.assertEqual(receive_frame(connection)[0], 8)
+                rows = product.command("WS HISTORY", "ws-history")["rows"]
+                self.assertEqual([row["kind"] for row in rows],
+                                 ["text", "text", "binary", "binary"])
+                self.assertEqual([row["original_size"] for row in rows],
+                                 [len(text), len(text), len(binary), len(binary)])
+                self.assertTrue(echo.errors.empty())
+
     def test_ws_and_wss_owned_echo(self):
         with http_product.product_directory() as root, \
              OwnedEcho(False) as plain, OwnedEcho(True) as secure:
@@ -238,18 +383,34 @@ class ProductWebSocket(unittest.TestCase):
                             self.assertEqual(receive_frame(connection), (1, True, payload))
                             self.assertEqual(endpoint.messages.get(timeout=TIMEOUT),
                                              (1, payload))
-                            connection.sendall(frame(8, b"\x03\xe8", masked=True))
-                            self.assertEqual(receive_frame(connection)[0], 8)
+                            close_body = b"\x03\xe9owned-goodbye"
+                            connection.sendall(frame(8, close_body, masked=True))
+                            self.assertEqual(receive_frame(connection),
+                                             (8, True, b"\x03\xe9"))
+                            self.assertEqual(endpoint.closes.get(timeout=TIMEOUT), close_body)
+                origin_initiated = socket.create_connection(("127.0.0.1", product.port), TIMEOUT)
+                origin_initiated.settimeout(TIMEOUT)
+                with origin_initiated:
+                    self.assertEqual(upgrade(origin_initiated,
+                        f"ws://127.0.0.1:{plain.port_number}/echo",
+                        f"127.0.0.1:{plain.port_number}", token=True),
+                        b"HTTP/1.1 101 Switching Protocols")
+                    origin_initiated.sendall(frame(1, b"origin-close", masked=True))
+                    self.assertEqual(receive_frame(origin_initiated),
+                                     (1, True, b"origin-close"))
+                    self.assertEqual(receive_frame(origin_initiated),
+                                     (8, True, b"\x03\xe9owned-origin-close"))
+                    origin_initiated.sendall(frame(8, b"\x03\xe9", masked=True))
                 history = product.command("HISTORY", "history")
-                self.assertEqual(len(history["rows"]), 2)
+                self.assertEqual(len(history["rows"]), 3)
                 self.assertEqual([row["received_response"]["status"]
-                                  for row in history["rows"]], [101, 101])
+                                  for row in history["rows"]], [101, 101, 101])
                 ws_history = product.command("WS HISTORY", "ws-history")
-                self.assertEqual(len(ws_history["rows"]), 4)
+                self.assertEqual(len(ws_history["rows"]), 6)
                 self.assertEqual([row["direction"] for row in ws_history["rows"]],
-                                 ["client-to-origin", "origin-to-client"] * 2)
+                                 ["client-to-origin", "origin-to-client"] * 3)
                 self.assertEqual([row["outcome"] for row in ws_history["rows"]],
-                                 ["forwarded"] * 4)
+                                 ["forwarded"] * 6)
                 self.assertTrue(all(row["original_availability"] == "omitted-by-policy"
                                     and row["original_base64"] is None and
                                     row["transmitted_base64"] is None
@@ -260,6 +421,118 @@ class ProductWebSocket(unittest.TestCase):
                 text=True))
             self.assertEqual(reopened["event"], "ws-reopened")
             self.assertEqual(reopened["rows"], ws_history["rows"])
+
+    def test_scoped_ws_message_edit_drop_and_retained_evidence(self):
+        with http_product.product_directory() as root, OwnedEcho(False) as echo:
+            token = root / "bearer"
+            token.write_text(TOKEN + "\n", encoding="ascii")
+            http_product.secure_token_file(token)
+            project = root / "project.db"
+            scope = http_product.private_scope_file(root, (
+                f"ws-request intercept request include 127.0.0.1 {echo.port_number} "
+                "/echo GET * *",
+                f"ws-response intercept response include 127.0.0.1 {echo.port_number} "
+                "/echo GET 101 *",
+            ))
+            with http_product.ProductProxy(project, token, echo, scope_file=scope,
+                                           ws_retain_payload=True,
+                                           intercept_timeout_ms=1500) as product:
+                product.command("INTERCEPT ON", "intercept-action")
+                connection = socket.create_connection(("127.0.0.1", product.port), TIMEOUT)
+                connection.settimeout(TIMEOUT)
+                with connection:
+                    self.assertEqual(upgrade(connection,
+                        f"ws://127.0.0.1:{echo.port_number}/echo",
+                        f"127.0.0.1:{echo.port_number}", token=True),
+                        b"HTTP/1.1 101 Switching Protocols")
+
+                    original = b"owned-original"
+                    edited = b"owned-edited"
+                    delivered = b"owned-delivered"
+                    connection.sendall(frame(1, original, masked=True))
+                    request = wait_for_queue(product, 1)[0]
+                    self.assertTrue(request["websocket"])
+                    self.assertEqual((request["phase"], request["ws_kind"],
+                                      request["ws_ordinal"]), ("request", "text", 1))
+                    self.assertTrue(echo.messages.empty())
+                    before = product.command(f"INTERCEPT VIEW {request['id']} 1",
+                                             "intercept-view")
+                    self.assertEqual(before["source_kind"], "websocket-logical-message")
+                    self.assertEqual(base64.b64decode(before["source_body_b64"]), original)
+                    revision = product.command(
+                        f"INTERCEPT EDIT {request['id']} 1 BODY {encoded(edited)}",
+                        "intercept-edit")["revision"]
+                    self.assertEqual(revision, 2)
+                    self.assertEqual(product.command(
+                        f"INTERCEPT EDIT {request['id']} 1 BODY {encoded(b'stale')}",
+                        "error")["reason"], "intercept-stale-revision")
+                    self.assertEqual(product.command(
+                        f"INTERCEPT EDIT {request['id']} 2 HEADER Host {encoded(b'bad')}",
+                        "error")["reason"], "intercept-invalid-edit")
+                    product.command(f"INTERCEPT FORWARD {request['id']}", "intercept-action")
+                    self.assertEqual(echo.messages.get(timeout=TIMEOUT), (1, edited))
+
+                    response = wait_for_queue(product, 1)[0]
+                    self.assertEqual((response["phase"], response["ws_kind"],
+                                      response["ws_ordinal"]), ("response", "text", 2))
+                    observed = product.command(f"INTERCEPT VIEW {response['id']} 1",
+                                               "intercept-view")
+                    self.assertEqual(base64.b64decode(observed["source_body_b64"]), edited)
+                    product.command(f"INTERCEPT EDIT {response['id']} 1 BODY "
+                                    f"{encoded(delivered)}", "intercept-edit")
+                    product.command(f"INTERCEPT FORWARD {response['id']}", "intercept-action")
+                    self.assertEqual(receive_frame(connection), (1, True, delivered))
+                    history = product.command("WS HISTORY", "ws-history")["rows"]
+                    self.assertEqual(len(history), 2)
+                    self.assertEqual([base64.b64decode(row["original_base64"])
+                                      for row in history], [original, edited])
+                    self.assertEqual([base64.b64decode(row["transmitted_base64"])
+                                      for row in history], [edited, delivered])
+
+                    source_binary = b"\x00\xffsource"
+                    edited_binary = b"\x00\xfetransmitted"
+                    connection.sendall(frame(2, source_binary, masked=True))
+                    binary_request = wait_for_queue(product, 1)[0]
+                    self.assertEqual(binary_request["ws_kind"], "binary")
+                    product.command(f"INTERCEPT EDIT {binary_request['id']} 1 BODY "
+                                    f"{encoded(edited_binary)}", "intercept-edit")
+                    product.command(f"INTERCEPT FORWARD {binary_request['id']}",
+                                    "intercept-action")
+                    self.assertEqual(echo.messages.get(timeout=TIMEOUT),
+                                     (2, edited_binary))
+                    binary_response = wait_for_queue(product, 1)[0]
+                    product.command(f"INTERCEPT FORWARD {binary_response['id']}",
+                                    "intercept-action")
+                    self.assertEqual(receive_frame(connection),
+                                     (2, True, edited_binary))
+
+                    connection.sendall(frame(1, b"drop-selected", masked=True))
+                    dropped = wait_for_queue(product, 1)[0]
+                    product.command(f"INTERCEPT DROP {dropped['id']}", "intercept-action")
+                    self.assertTrue(echo.messages.empty())
+                    connection.settimeout(0.1)
+                    with self.assertRaises(socket.timeout):
+                        receive_frame(connection)
+                    connection.settimeout(TIMEOUT)
+                    product.command("INTERCEPT OFF", "intercept-action")
+                    connection.sendall(frame(1, b"after-drop", masked=True))
+                    self.assertEqual(receive_frame(connection),
+                                     (1, True, b"after-drop"))
+                    self.assertEqual(echo.messages.get(timeout=TIMEOUT),
+                                     (1, b"after-drop"))
+                    rows = product.command("WS HISTORY", "ws-history")["rows"]
+                    self.assertEqual([row["outcome"] for row in rows],
+                                     ["forwarded"] * 4 + ["dropped"] +
+                                     ["forwarded"] * 2)
+                    self.assertEqual(rows[4]["transmitted_availability"], "none")
+                    connection.sendall(frame(8, b"\x03\xe8", masked=True))
+                    self.assertEqual(receive_frame(connection)[0], 8)
+            reopened = json.loads(subprocess.check_output(
+                [http_product.MAPP, "proxy", "ws-reopen", "--project", str(project)],
+                text=True))
+            self.assertEqual(len(reopened["rows"]), 7)
+            self.assertEqual(base64.b64decode(reopened["rows"][0]["original_base64"]),
+                             original)
 
 
 if __name__ == "__main__":

@@ -1281,6 +1281,16 @@ void write_intercept_snapshot(const proxy::InterceptSnapshot& snapshot) {
             std::cout << *item.status;
         else
             std::cout << "null";
+        std::cout << ",\"websocket\":" << (item.websocket ? "true" : "false")
+                  << ",\"ws_message_id\":";
+        if (item.ws_message_id) std::cout << item.ws_message_id;
+        else std::cout << "null";
+        std::cout << ",\"ws_ordinal\":";
+        if (item.websocket) std::cout << item.ws_ordinal;
+        else std::cout << "null";
+        std::cout << ",\"ws_kind\":";
+        if (item.websocket) quote(std::cout, item.ws_text ? "text" : "binary");
+        else std::cout << "null";
         std::cout << '}';
         separator = ",";
     }
@@ -1463,7 +1473,9 @@ void write_intercept_view(const proxy::InterceptView& view) {
     };
     std::cout << "{\"event\":\"intercept-view\",\"revision\":" << view.revision
               << ",\"ttl_ms\":" << view.display_ttl.count()
-              << ",\"source_wire_available\":false,\"source_kind\":\"parsed-normalized\""
+              << ",\"source_wire_available\":false,\"source_kind\":";
+    quote(std::cout, view.websocket ? "websocket-logical-message" : "parsed-normalized");
+    std::cout
               << ",\"source_header_b64\":";
     quote(std::cout, base64_encode(view.source_header));
     std::cout << ",\"staged_header_b64\":";
