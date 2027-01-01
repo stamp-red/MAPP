@@ -279,6 +279,84 @@ def encoded(payload: bytes) -> str:
 
 
 class ProductWebSocket(unittest.TestCase):
+    def test_oversized_message_closes_without_origin_payload(self):
+        with http_product.product_directory() as root, OwnedEcho(False) as echo:
+            token_file = root / "bearer"
+            token_file.write_text(TOKEN + "\n", encoding="ascii")
+            http_product.secure_token_file(token_file)
+            with http_product.ProductProxy(root / "project.db", token_file, echo,
+                                           ws_retain_payload=True) as product:
+                connection = socket.create_connection(("127.0.0.1", product.port), TIMEOUT)
+                connection.settimeout(TIMEOUT)
+                with connection:
+                    self.assertIn(b"101", upgrade_response(connection,
+                        f"ws://127.0.0.1:{echo.port_number}/echo",
+                        f"127.0.0.1:{echo.port_number}", token=True).split(b"\r\n", 1)[0])
+                    try:
+                        connection.sendall(frame(2, b"X" * (1024 * 1024 + 1), masked=True))
+                    except BrokenPipeError:
+                        pass  # The size gate can terminate before the sender drains.
+                    try:
+                        kind, _, _ = receive_frame(connection)
+                        self.assertEqual(kind, 8, "oversized message must not be forwarded")
+                    except (EOFError, OSError):
+                        pass  # Explicit connection termination also fails closed.
+                self.assertTrue(echo.messages.empty())
+                self.assertEqual(product.command("WS HISTORY", "ws-history")["rows"], [])
+                parent = product.command("HISTORY", "history")["rows"]
+                self.assertEqual(len(parent), 1)
+                self.assertEqual(parent[0]["outcome"], "incomplete")
+
+                healthy = socket.create_connection(("127.0.0.1", product.port), TIMEOUT)
+                healthy.settimeout(TIMEOUT)
+                with healthy:
+                    self.assertIn(b"101", upgrade_response(healthy,
+                        f"ws://127.0.0.1:{echo.port_number}/echo",
+                        f"127.0.0.1:{echo.port_number}", token=True).split(b"\r\n", 1)[0])
+                    healthy.sendall(frame(1, b"after-limit", masked=True))
+                    self.assertEqual(receive_frame(healthy), (1, True, b"after-limit"))
+                    self.assertEqual(echo.messages.get(timeout=TIMEOUT), (1, b"after-limit"))
+                    healthy.sendall(frame(8, b"\x03\xe8", masked=True))
+                    self.assertEqual(receive_frame(healthy)[0], 8)
+
+    def test_paused_message_timeout_is_cancelled_without_sending(self):
+        with http_product.product_directory() as root, OwnedEcho(False) as echo:
+            token_file = root / "bearer"
+            token_file.write_text(TOKEN + "\n", encoding="ascii")
+            http_product.secure_token_file(token_file)
+            scope = http_product.private_scope_file(root, (
+                f"pause-ws intercept request include 127.0.0.1 {echo.port_number} "
+                "/echo GET * *",
+            ))
+            with http_product.ProductProxy(root / "project.db", token_file, echo,
+                                           scope_file=scope,
+                                           intercept_timeout_ms=250) as product:
+                connection = socket.create_connection(("127.0.0.1", product.port), TIMEOUT)
+                connection.settimeout(TIMEOUT)
+                with connection:
+                    self.assertIn(b"101", upgrade_response(connection,
+                        f"ws://127.0.0.1:{echo.port_number}/echo",
+                        f"127.0.0.1:{echo.port_number}", token=True).split(b"\r\n", 1)[0])
+                    product.command("INTERCEPT ON", "intercept-action")
+                    connection.sendall(frame(1, b"owned-timeout", masked=True))
+                    self.assertEqual(len(wait_for_queue(product, 1)), 1)
+                    deadline = time.monotonic() + TIMEOUT
+                    while time.monotonic() < deadline:
+                        rows = product.command("WS HISTORY", "ws-history")["rows"]
+                        if rows and rows[0]["outcome"] == "cancelled":
+                            break
+                        time.sleep(0.01)
+                    else:
+                        self.fail("timed-out WS message did not resolve as cancelled")
+                    self.assertTrue(echo.messages.empty())
+                    self.assertEqual(product.command("INTERCEPT LIST", "intercept")["queued"], [])
+                    product.command("INTERCEPT OFF", "intercept-action")
+                    connection.sendall(frame(1, b"after-timeout", masked=True))
+                    self.assertEqual(receive_frame(connection), (1, True, b"after-timeout"))
+                    self.assertEqual(echo.messages.get(timeout=TIMEOUT), (1, b"after-timeout"))
+                    connection.sendall(frame(8, b"\x03\xe8", masked=True))
+                    self.assertEqual(receive_frame(connection)[0], 8)
+
     def test_origin_subprotocol_must_match_offered_case(self):
         with http_product.product_directory() as root, \
              OwnedEcho(False, subprotocol="CHAT") as echo:

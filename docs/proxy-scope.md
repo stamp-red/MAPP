@@ -57,6 +57,7 @@ marker in its versioned live payload and can reopen older rows. The existing
 zero-retained-body privacy policy remains in force.
 
 An included interception decision can now enter the [bounded local queue](proxy-interception.md)
-when the listener's interception switch is on. Editing and desktop controls are
-later tasks. HTTP/2, WebSocket, and installed authenticated remote service
-ingress are separate roadmap gates.
+when the listener's interception switch is on. The local HTTP/2 and
+[WebSocket relay](proxy-websocket.md) apply those rules to their parsed
+messages. Installed authenticated remote service ingress is a separate
+roadmap gate.

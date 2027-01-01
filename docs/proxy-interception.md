@@ -88,6 +88,7 @@ timeout rather than immediately; the item cannot survive that bound.
 
 The local HTTP/1.1 product path includes verified HTTPS inspection for a
 configured test client. The native Proxy tab exposes these controls for that
-local project. HTTP/2, WebSocket interception, and the installed authenticated self-hosted Linux service remain
-separate roadmap tasks. The cross-platform test results are recorded in the
-corresponding PR and review package.
+local project. The [WebSocket relay](proxy-websocket.md) uses bounded logical
+message editing under the same explicit scope and interception switch.
+The installed authenticated self-hosted Linux service remains a separate
+roadmap task. Cross-platform results are recorded in each PR and review package.
