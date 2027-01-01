@@ -104,6 +104,7 @@ class Workspace final : public QMainWindow {
     void refreshPins();
     void inspectFields();
     void inspectDocument();
+    void inspectText();
     void inspectFieldAt(Identity id, int initialRow, QWidget* origin);
     void compareFields();
     void pairCases();

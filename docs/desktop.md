@@ -244,6 +244,22 @@ The inspector accepts up to 64 KiB of complete, approved UTF-8 text. Unknown med
 
 Run `ctest --test-dir build/core-debug -R '^profiles$'` and `build/ui/apps/desktop/test_desktop document localDocuments documentFallback`. Set `MAPP_SHOTS` to an existing temporary directory to capture `document.png` with synthetic data.
 
+## Inspect text representations
+
+Select a visible History row and press Ctrl+Alt+U or choose **History → Text representations…**. This read-only scratch view opens up to 4 KiB of complete approved input. The heading identifies the source for every zero-based byte offset.
+
+- **Preserved bytes** uses the independently approved octets, even if the saved text differs.
+- **Saved text only** and **Derived display only** use offsets in the stored string. Original bytes are unavailable.
+- Empty input has no rows. Missing, removed, truncated, unsupported and oversized inputs have no preview.
+
+Use Up and Down to highlight the corresponding text and escape. Ctrl+1 focuses the table, Ctrl+2 the derived text and Ctrl+3 the derived escapes. Use Tab to choose UTF-8 or ISO-8859-1 and preserve line endings or display LF, CRLF or CR. Each line break occupies one row and one visual break. The escapes show the chosen ending. The first two columns always show the unchanged source offsets and hex bytes. Escape closes the dialog and discards all display choices.
+
+For example, the UTF-8 bytes `C3 A9` represent `é` and appear as `\u00E9` in escapes. Combining marks occupy separate rows. Supplementary characters use eight hex digits, as in `\U0001F642`. Backslashes double in escapes. Controls and directional marks appear as escapes in the text pane too.
+
+A literal `�` has source bytes `EF BF BD`, code point `U+FFFD` and escape `\uFFFD`. Each invalid UTF-8 byte instead gets a display replacement `�`, no code point and its own byte escape such as `\xFF`. Press F3 to cycle through invalid bytes. Switching encodings interprets the same input again without saving or changing a comparison profile.
+
+Run `build/ui/apps/desktop/test_desktop textRepresentations textRepresentationLimits` with `MAPP_SHOTS` set to an existing temporary directory to capture `text-representations.png` using synthetic data.
+
 ## Pair saved cases
 
 Open a project with two or more committed snapshots containing [reviewed case IDs](har-v1.md#approved-case-ids). Choose Compare → Pair saved cases or press Ctrl+Shift+P. The first tab compares the oldest and newest saved revisions using the [seven delivery cases](../fixtures/delivery-v1/README.md). To open another tab, choose snapshots A and B, enter the expected IDs separated by commas and press Ctrl+Enter. Matching is case-sensitive and ignores the current History filter and sort order.

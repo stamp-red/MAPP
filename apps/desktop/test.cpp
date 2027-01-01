@@ -29,6 +29,9 @@ class DesktopTest : public QObject {
     void localDocuments();
     void documentFallback_data();
     void documentFallback();
+    void textRepresentations();
+    void textRepresentationLimits_data();
+    void textRepresentationLimits();
     void fieldComparison();
     void timeline();
     void savedTimeline();
@@ -1349,6 +1352,181 @@ void DesktopTest::documentFallback() {
     if (format == "XML" || format == "JSON") {
         as->setCurrentText("Plain text");
         QCOMPARE(tabs->currentIndex(), 1);
+    }
+    dialog->close();
+}
+
+void DesktopTest::textRepresentations() {
+    using namespace mapp::har;
+    applyTheme();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    Preferences prefs(root.filePath("preferences.json"));
+    QVERIFY(prefs.edit("appearance.theme", Scope::user, "", std::string("dark")).isEmpty());
+    Workspace w(prefs);
+    auto data = synthetic(2);
+    auto& row = data.rows[0];
+    row.text = "Separate saved text";
+    row.evidence = PreservedBytes{"Café\r\n€🙂�\xff\n"};
+    data.rows[1].evidence = DerivedDisplay{};
+    data.rows[1].text = "e\xcc\x81";
+    w.showSource(data, {"demo", 7}, "Delivery");
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    auto* history = w.findChild<QTableView*>("history");
+    auto* rows = static_cast<Rows*>(history->model());
+    QTRY_VERIFY(history->hasFocus());
+    key(Qt::Key_U, Qt::ControlModifier | Qt::AltModifier);
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    QPointer<QWidget> dialog = QApplication::activeModalWidget();
+    auto* table = dialog->findChild<QTreeWidget*>("textOffsets");
+    auto* text = dialog->findChild<QPlainTextEdit*>("textPreview");
+    auto* escaped = dialog->findChild<QPlainTextEdit*>("textEscapes");
+    auto* encoding = dialog->findChild<QComboBox*>("textEncoding");
+    auto* endings = dialog->findChild<QComboBox*>("textEndings");
+    QVERIFY(table && text && escaped && encoding && endings);
+    QTRY_VERIFY(table->hasFocus());
+    QCOMPARE(table->editTriggers(), QAbstractItemView::NoEditTriggers);
+    QVERIFY(text->isReadOnly() && escaped->isReadOnly());
+    QVERIFY(label(*dialog, "textOrigin").contains("Preserved bytes"));
+    QCOMPARE(encoding->currentText(), "UTF-8");
+    QCOMPARE(endings->currentText(), "Preserve");
+    QCOMPARE(table->topLevelItemCount(), 10);
+    QCOMPARE(text->toPlainText(), "Café\n€🙂��\n");
+    QCOMPARE(escaped->toPlainText(), R"(Caf\u00E9\r\n\u20AC\U0001F642\uFFFD\xFF\n)");
+    QCOMPARE(table->topLevelItem(3)->text(0), "3");
+    QCOMPARE(table->topLevelItem(3)->text(1), "C3 A9");
+    QCOMPARE(table->topLevelItem(4)->text(1), "0D 0A");
+    QCOMPARE(table->topLevelItem(5)->text(0), "7");
+    key(Qt::Key_F3);
+    QCOMPARE(table->currentItem()->text(0), "17");
+    QCOMPARE(table->currentItem()->text(1), "FF");
+    QCOMPARE(table->currentItem()->text(4), "—");
+    QVERIFY(table->currentItem()->text(5).contains("replacement"));
+    QVERIFY(label(*dialog, "textStatus").contains("Invalid UTF-8 at byte 17"));
+    QCOMPARE(text->textCursor().selectedText(), "�");
+    QCOMPARE(escaped->textCursor().selectedText(), "\\xFF");
+    capture(*dialog, "text-representations");
+    key(Qt::Key_Up);
+    QCOMPARE(table->currentItem()->text(0), "14");
+    QCOMPARE(table->currentItem()->text(1), "EF BF BD");
+    QCOMPARE(table->currentItem()->text(5), "Literal U+FFFD");
+    QCOMPARE(escaped->textCursor().selectedText(), "\\uFFFD");
+    key(Qt::Key_Up);
+    QCOMPARE(text->textCursor().selectedText(), "🙂");
+    QCOMPARE(escaped->textCursor().selectedText(), "\\U0001F642");
+    key(Qt::Key_2, Qt::ControlModifier);
+    QTRY_VERIFY(text->hasFocus());
+    key(Qt::Key_3, Qt::ControlModifier);
+    QTRY_VERIFY(escaped->hasFocus());
+    key(Qt::Key_1, Qt::ControlModifier);
+    QTRY_VERIFY(table->hasFocus());
+    endings->setCurrentText("LF");
+    QCOMPARE(table->currentItem()->text(0), "10");
+    QCOMPARE(table->topLevelItem(4)->text(1), "0D 0A");
+    QCOMPARE(table->topLevelItem(4)->text(5), "CRLF → LF");
+    QCOMPARE(escaped->toPlainText(), R"(Caf\u00E9\n\u20AC\U0001F642\uFFFD\xFF\n)");
+    endings->setCurrentText("CRLF");
+    QCOMPARE(escaped->toPlainText(), R"(Caf\u00E9\r\n\u20AC\U0001F642\uFFFD\xFF\r\n)");
+    endings->setCurrentText("CR");
+    QCOMPARE(escaped->toPlainText(), R"(Caf\u00E9\r\u20AC\U0001F642\uFFFD\xFF\r)");
+    key(Qt::Key_F3);
+    encoding->setCurrentText("ISO-8859-1");
+    QCOMPARE(table->currentItem()->text(0), "17");
+    QCOMPARE(table->currentItem()->text(2), "ÿ");
+    QCOMPARE(escaped->textCursor().selectedText(), "\\u00FF");
+    QVERIFY(!label(*dialog, "textStatus").contains("Invalid"));
+    encoding->setCurrentText("UTF-8");
+    endings->setCurrentText("Preserve");
+    QCOMPARE(table->currentItem()->text(0), "17");
+    QCOMPARE(escaped->toPlainText(), R"(Caf\u00E9\r\n\u20AC\U0001F642\uFFFD\xFF\n)");
+    QCOMPARE(rows->snapshot().rows.at(0), row);
+    key(Qt::Key_Escape);
+    QTRY_VERIFY(!dialog);
+    QTRY_VERIFY(history->hasFocus());
+    key(Qt::Key_Down);
+    key(Qt::Key_U, Qt::ControlModifier | Qt::AltModifier);
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    dialog = QApplication::activeModalWidget();
+    QVERIFY(label(*dialog, "textOrigin").contains("Derived display only"));
+    QCOMPARE(dialog->findChild<QPlainTextEdit*>("textEscapes")->toPlainText(), "e\\u0301");
+    QCOMPARE(dialog->findChild<QTreeWidget*>("textOffsets")->topLevelItemCount(), 2);
+    w.showSource(synthetic(1), {"replacement", 1}, "Next");
+    QTRY_VERIFY(!dialog);
+}
+
+void DesktopTest::textRepresentationLimits_data() {
+    QTest::addColumn<QString>("state");
+    QTest::addColumn<QByteArray>("bytes");
+    QTest::addColumn<QString>("expected");
+    auto add = [](const char* name, QString state, QByteArray bytes, QString expected) {
+        QTest::newRow(name) << state << bytes << expected;
+    };
+    add("controls", "text", QByteArray::fromHex("efbbbf005c7409e280a8e280ae0d"),
+        R"(\uFEFF\u0000\\t\t\u2028\u202E\r)");
+    add("invalid", "text", QByteArray::fromHex("c08041eda080e282"),
+        R"(\xC0\x80A\xED\xA0\x80\xE2\x82)");
+    add("leading BOM and noncharacters", "text", QByteArray::fromHex("efbbbfefbfbeefbfbff48fbfbf"),
+        R"(\uFEFF\uFFFE\uFFFF\U0010FFFF)");
+    add("empty", "text", {}, "");
+    add("exact", "text", QByteArray(4096, 'a'), QString(4096, 'a'));
+    add("oversize", "preserved", QByteArray(4097, 'a'), "4 KiB");
+    add("removed", "removed", "unapproved", "Removed");
+    add("truncated", "truncated", "unapproved", "Truncated");
+    add("unsupported", "unknown", "unapproved", "unsupported media type");
+}
+
+void DesktopTest::textRepresentationLimits() {
+    using namespace mapp::har;
+    QFETCH(QString, state);
+    QFETCH(QByteArray, bytes);
+    QFETCH(QString, expected);
+    QTemporaryDir root;
+    Preferences prefs(root.filePath("preferences.json"));
+    Workspace w(prefs);
+    auto data = synthetic(1);
+    auto& row = data.rows[0];
+    row.text = bytes.toStdString();
+    if (state != "text") {
+        row.evidence = PreservedBytes{row.text};
+        row.text = "No fallback";
+    }
+    if (state == "removed")
+        row.body = BodyState::removed;
+    if (state == "truncated")
+        row.body = BodyState::truncated;
+    if (state == "unknown")
+        row.media_type = MediaType::unsupported;
+    w.showSource(data, {"limits", 1}, "Fixture");
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    QTRY_VERIFY(w.findChild<QTableView*>("history")->hasFocus());
+    key(Qt::Key_U, Qt::ControlModifier | Qt::AltModifier);
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    auto* dialog = QApplication::activeModalWidget();
+    auto* table = dialog->findChild<QTreeWidget*>("textOffsets");
+    auto* text = dialog->findChild<QPlainTextEdit*>("textPreview");
+    auto* escaped = dialog->findChild<QPlainTextEdit*>("textEscapes");
+    const auto status = label(*dialog, "textStatus");
+    QCOMPARE(dialog->findChild<QComboBox*>("textEncoding")->isEnabled(), state == "text");
+    QCOMPARE(dialog->findChild<QComboBox*>("textEndings")->isEnabled(), state == "text");
+    if (state == "text") {
+        QVERIFY(label(*dialog, "textOrigin").contains("Saved text only"));
+        QCOMPARE(escaped->toPlainText(), expected);
+        if (bytes.isEmpty())
+            QVERIFY(status.contains("Empty input"));
+        if (expected.startsWith("\\x")) {
+            key(Qt::Key_F3);
+            QCOMPARE(table->currentItem()->text(0), "1");
+            key(Qt::Key_F3);
+            QCOMPARE(table->currentItem()->text(0), "3");
+        }
+    } else {
+        QVERIFY(status.contains(expected));
+        QCOMPARE(table->topLevelItemCount(), 0);
+        QVERIFY(text->toPlainText().isEmpty() && escaped->toPlainText().isEmpty());
     }
     dialog->close();
 }
