@@ -91,7 +91,11 @@ bool random_epoch(std::string& epoch) {
 }
 
 enum class Operation { status, start, stop, subscribe };
-enum class ProjectOperation { create, grant, revoke, status, history, subscribe, raw };
+enum class ProjectOperation {
+    create, grant, revoke, status, history, subscribe, raw,
+    read_retention, set_retention, preview_expiry, purge_expired,
+    diagnostic, backup
+};
 
 struct ProjectRequest {
     std::string command_id;
@@ -105,6 +109,8 @@ struct ProjectRequest {
     std::uint64_t offset = 0;
     std::uint64_t length = 0;
     ProjectGrant role = ProjectGrant::read;
+    mapp::Project::ServiceRetentionPolicy retention;
+    std::string preview_token;
     mapp::proxy::QueuedRawRepresentation representation =
         mapp::proxy::QueuedRawRepresentation::original;
     std::string epoch;
@@ -273,6 +279,49 @@ ParseError parse_project_request(std::string_view packet, ProjectRequest& reques
                        canonical_unsigned(parts[4], request.length) &&
                        request.length > 0 && request.length <= 65536
                    ? ParseError::none : ParseError::invalid;
+    }
+    if (fields[2] == "ReadRetention" || fields[2] == "PreviewExpiry") {
+        request.operation = fields[2] == "ReadRetention"
+                                ? ProjectOperation::read_retention
+                                : ProjectOperation::preview_expiry;
+        return request.generation == 0 && fields[5] == "-" ? ParseError::none
+                                                             : ParseError::invalid;
+    }
+    if (fields[2] == "CreateDiagnostic" || fields[2] == "CreateBackup") {
+        request.operation = fields[2] == "CreateDiagnostic"
+                                ? ProjectOperation::diagnostic : ProjectOperation::backup;
+        return request.generation == 0 && fields[5] == "-" ? ParseError::none
+                                                             : ParseError::invalid;
+    }
+    if (fields[2] == "PurgeExpired") {
+        request.operation = ProjectOperation::purge_expired;
+        if (request.generation != 0 || !canonical_hex_id(fields[5]))
+            return ParseError::invalid;
+        request.preview_token = fields[5];
+        return ParseError::none;
+    }
+    if (fields[2] == "SetRetention") {
+        request.operation = ProjectOperation::set_retention;
+        if (request.generation != 0) return ParseError::invalid;
+        std::array<std::uint64_t, 5> values{};
+        std::size_t at = 0;
+        for (std::size_t index = 0; index < values.size(); ++index) {
+            const auto split = fields[5].find(':', at);
+            if ((index < 4 && split == std::string_view::npos) ||
+                (index == 4 && split != std::string_view::npos) ||
+                !canonical_unsigned(fields[5].substr(at, split - at), values[index]))
+                return ParseError::invalid;
+            at = split + 1;
+        }
+        if (values[0] == 0 || values[0] >= INT64_MAX || values[1] < 1 ||
+            values[1] > 2160 || values[2] < 1 || values[2] > 72 ||
+            values[3] < 1 || values[3] > 720 || values[4] < 1 || values[4] > 2160)
+            return ParseError::invalid;
+        request.retention = {values[0], static_cast<std::uint32_t>(values[1]),
+                             static_cast<std::uint32_t>(values[2]),
+                             static_cast<std::uint32_t>(values[3]),
+                             static_cast<std::uint32_t>(values[4])};
+        return ParseError::none;
     }
     return ParseError::invalid;
 }
@@ -506,6 +555,15 @@ struct AdminServer::Impl {
         std::string canonical_payload;
         std::string result;
     };
+    struct ExpiryPreview {
+        uid_t principal = 0;
+        std::string project_id;
+        std::string canonical_payload;
+        std::uint64_t policy_revision = 0;
+        mapp::Project::LiveExpiryPlan plan;
+        ProjectAcl::ArtifactPlan artifacts;
+        std::string response;
+    };
 
     struct Event {
         std::uint64_t cursor = 0;
@@ -518,7 +576,8 @@ struct AdminServer::Impl {
         : runtime_directory(directory), runtime_path(std::move(path)), admin_group(group),
           admin_group_name(std::move(group_name)), listener(proxy_listener) {
         if (state_directory >= 0)
-            acl = std::make_unique<ProjectAcl>(state_directory, std::move(state_path));
+            acl = std::make_unique<ProjectAcl>(state_directory, std::move(state_path),
+                                               runtime_directory);
     }
 
     int runtime_directory;
@@ -550,6 +609,7 @@ struct AdminServer::Impl {
     std::mutex lifecycle;
     std::vector<Client> clients;
     std::deque<Receipt> receipts;
+    std::map<std::string, ExpiryPreview> expiry_previews;
     std::deque<Event> events;
     std::uint64_t cursor = 0;
     std::uint64_t start_denials = 0;
@@ -735,6 +795,7 @@ struct AdminServer::Impl {
             wake_write = wake[1];
             epoch = std::move(new_epoch);
             receipts.clear();
+            expiry_previews.clear();
             events.clear();
             cursor = 0;
             start_denials = 0;
@@ -769,10 +830,11 @@ struct AdminServer::Impl {
         cleanup_transport();
     }
 
-    void stop() noexcept {
+    [[nodiscard]] bool stop() noexcept {
         stop_ingress();
         std::lock_guard guard(lifecycle);
         cleanup_descriptors();
+        return !acl || acl->cleanup_runtime_spools();
     }
 
     bool send_packet(Client& client, const std::string& body) {
@@ -939,6 +1001,9 @@ struct AdminServer::Impl {
             const auto found = project_cursors.find(id);
             return found == project_cursors.end() ? std::uint64_t{0} : found->second;
         };
+        const auto preview_key = [&id, &client](std::string_view command) {
+            return std::to_string(client.peer_uid) + ':' + id + ':' + std::string(command);
+        };
         const auto reply = [this, &client, &request, &id, &cursor_for](
                                std::string_view code, std::string_view value = "-") {
             (void)send_packet(client, project_packet("RESULT", request.command_id, code, id,
@@ -1073,6 +1138,68 @@ struct AdminServer::Impl {
             (void)send_packet(client, response);
             return;
         }
+        if (request.operation == ProjectOperation::read_retention ||
+            request.operation == ProjectOperation::preview_expiry) {
+            const auto writer = project_writers.find(id);
+            if (writer == project_writers.end()) { reply("E_STORAGE"); return; }
+            try {
+                const auto policy = writer->second->service_retention();
+                if (request.operation == ProjectOperation::read_retention) {
+                    reply("OK", std::to_string(policy.revision) + ':' +
+                                std::to_string(policy.history_hours) + ':' +
+                                std::to_string(policy.spool_hours) + ':' +
+                                std::to_string(policy.diagnostic_hours) + ':' +
+                                std::to_string(policy.backup_hours));
+                    return;
+                }
+                const auto key = preview_key(request.command_id);
+                const auto prior = expiry_previews.find(key);
+                if (prior != expiry_previews.end()) {
+                    if (prior->second.principal == client.peer_uid &&
+                        prior->second.project_id == id &&
+                        prior->second.canonical_payload == canonical_payload)
+                        (void)send_packet(client, prior->second.response);
+                    else reply("E_COMMAND_CONFLICT");
+                    return;
+                }
+                // At most four pending previews belong to one project. A
+                // project cannot exhaust another project's preview budget.
+                const auto in_project = std::count_if(expiry_previews.begin(),
+                    expiry_previews.end(), [&id](const auto& item) {
+                        return item.second.project_id == id;
+                    });
+                if (in_project >= 4) {
+                    const auto oldest = std::find_if(expiry_previews.begin(),
+                        expiry_previews.end(), [&id](const auto& item) {
+                            return item.second.project_id == id;
+                        });
+                    expiry_previews.erase(oldest);
+                }
+                const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count();
+                const auto cutoff = now - static_cast<std::int64_t>(policy.history_hours) *
+                                          60 * 60 * 1000;
+                const auto plan = writer->second->preview_live_expiry(cutoff);
+                const auto artifacts = acl->preview_artifacts(id, policy, now);
+                if (!artifacts) { reply("E_STORAGE"); return; }
+                const auto value = request.command_id + ':' +
+                    std::to_string(plan.journal_ids.size()) + ':' +
+                    std::to_string(plan.frozen_revisions.size()) + ':' +
+                    std::to_string(plan.frozen_rows) + ':' +
+                    std::to_string(plan.collateral_rows) + ':' +
+                    std::to_string(plan.held_expired_rows) + ':' +
+                    std::to_string(plan.previously_expired) + ':' +
+                    std::to_string(artifacts->expired.size()) + ':' +
+                    std::to_string(artifacts->bytes);
+                const auto response = project_packet("RESULT", request.command_id, "OK", id,
+                                                     cursor_for(), value);
+                expiry_previews.emplace(key,
+                    ExpiryPreview{client.peer_uid, id, std::string(canonical_payload),
+                                  policy.revision, plan, *artifacts, response});
+                (void)send_packet(client, response);
+            } catch (...) { reply("E_STORAGE"); }
+            return;
+        }
         const auto existing = std::find_if(receipts.begin(), receipts.end(),
                                            [&request, &client](const Receipt& receipt) {
                                                return receipt.principal == client.peer_uid &&
@@ -1094,6 +1221,7 @@ struct AdminServer::Impl {
             return;
         }
         std::string result_id = id;
+        std::string result_value = "-";
         if (create) {
             auto created = acl->create(client.peer_uid, username);
             result_id = created.id;
@@ -1109,6 +1237,7 @@ struct AdminServer::Impl {
             writer_leases.emplace(result_id, lease);
             project_writers.emplace(result_id, std::move(created.writer));
             project_cursors.emplace(result_id, 0);
+            result_value = result_id;
         } else if (request.operation == ProjectOperation::grant) {
             std::string subject_name;
             if (!member_of_group(static_cast<uid_t>(request.subject), admin_group,
@@ -1138,9 +1267,72 @@ struct AdminServer::Impl {
                 if (connected.peer_uid == static_cast<uid_t>(request.subject))
                     connected.closing = true;
             }
+        } else if (request.operation == ProjectOperation::set_retention) {
+            const auto writer = project_writers.find(id);
+            if (writer == project_writers.end()) { reply("E_STORAGE"); return; }
+            auto policy = request.retention;
+            try {
+                if (!writer->second->set_service_retention(policy)) {
+                    reply("E_STALE_POLICY"); return;
+                }
+            } catch (...) { reply("E_STORAGE"); return; }
+            ++project_cursors[id];
+            result_value = std::to_string(policy.revision);
+            for (auto item = expiry_previews.begin(); item != expiry_previews.end(); )
+                item = item->second.project_id == id ? expiry_previews.erase(item) : ++item;
+        } else if (request.operation == ProjectOperation::purge_expired) {
+            const auto reviewed = expiry_previews.find(preview_key(request.preview_token));
+            if (reviewed == expiry_previews.end()) { reply("E_PREVIEW_REQUIRED"); return; }
+            if (reviewed->second.principal != client.peer_uid ||
+                reviewed->second.project_id != id) { reply("E_ACCESS_DENIED"); return; }
+            const auto writer = project_writers.find(id);
+            if (writer == project_writers.end()) { reply("E_STORAGE"); return; }
+            if (listener) {
+                const auto current = listener->status();
+                if (current.project_id == id &&
+                    current.state != mapp::proxy::ListenerState::stopped) {
+                    reply("E_LISTENER_ACTIVE"); return;
+                }
+            }
+            try {
+                if (writer->second->service_retention().revision !=
+                        reviewed->second.policy_revision ||
+                    writer->second->preview_live_expiry(reviewed->second.plan.cutoff_ms) !=
+                        reviewed->second.plan) {
+                    reply("E_PREVIEW_STALE"); return;
+                }
+                if (!acl->purge_artifacts(reviewed->second.artifacts) ||
+                    !writer->second->purge_live_expiry(reviewed->second.plan)) {
+                    reply("E_PURGE_PARTIAL"); return;
+                }
+            } catch (...) { reply("E_PURGE_PARTIAL"); return; }
+            result_value = std::to_string(reviewed->second.plan.journal_ids.size()) + ':' +
+                           std::to_string(reviewed->second.plan.frozen_revisions.size()) + ':' +
+                           std::to_string(reviewed->second.artifacts.expired.size());
+            ++project_cursors[id];
+            for (auto item = expiry_previews.begin(); item != expiry_previews.end(); )
+                item = item->second.project_id == id ? expiry_previews.erase(item) : ++item;
+        } else if (request.operation == ProjectOperation::diagnostic ||
+                   request.operation == ProjectOperation::backup) {
+            const auto writer = project_writers.find(id);
+            if (writer == project_writers.end()) { reply("E_STORAGE"); return; }
+            if (request.operation == ProjectOperation::backup && listener) {
+                const auto current = listener->status();
+                if (current.project_id == id &&
+                    current.state != mapp::proxy::ListenerState::stopped) {
+                    reply("E_LISTENER_ACTIVE"); return;
+                }
+            }
+            try {
+                result_value = request.operation == ProjectOperation::diagnostic
+                    ? acl->create_diagnostic(id, writer->second->service_retention().revision)
+                    : acl->create_backup(id, *writer->second);
+            } catch (...) { result_value.clear(); }
+            if (result_value.empty()) { reply("E_STORAGE"); return; }
+            ++project_cursors[id];
         }
         const auto response = project_packet("RESULT", request.command_id, "OK", id,
-                                             cursor_for(), create ? result_id : "-");
+                                             cursor_for(), result_value);
         receipts.push_back(Receipt{client.peer_uid, id, request.generation, request.command_id,
                                    std::string(canonical_payload), response});
         (void)send_packet(client, response);
@@ -1457,15 +1649,19 @@ AdminServer::AdminServer(int runtime_directory_fd, std::string runtime_directory
                                    std::move(state_directory_path), listener)) {}
 
 AdminServer::~AdminServer() noexcept {
-    stop();
+    (void)stop();
 }
 
 AdminStartError AdminServer::start() noexcept {
     return impl_->start();
 }
 
-void AdminServer::stop() noexcept {
-    impl_->stop();
+bool AdminServer::state_ready() const noexcept {
+    return impl_->acl && impl_->acl->ready();
+}
+
+bool AdminServer::stop() noexcept {
+    return impl_->stop();
 }
 
 void AdminServer::stop_ingress() noexcept {

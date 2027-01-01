@@ -226,7 +226,7 @@ int main() {
                  std::stoull(std::string(next_status[5])) > first_cursor,
              "new generation advances project cursor even with unchanged counters");
         listener.emergency_stop();
-        admin.stop();
+        need(admin.stop(), "owned runtime spool cleanup on admin stop");
         ::close(runtime_fd);
         ::close(state_fd);
         std::filesystem::remove_all(root);

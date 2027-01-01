@@ -3,11 +3,13 @@
 #include <cerrno>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <fcntl.h>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -165,6 +167,152 @@ int main(int argc, char** argv) {
         probe_registry(argv[0], name, false);
         ::close(directory);
         std::filesystem::remove_all(name);
+        // A prior 0.3 service has random root filenames in an ACL v1 registry.
+        // Simulate a crash after moving one file but before publishing ACL v2.
+        std::string legacy = std::string(temporary ? temporary : "/tmp") +
+                             "/mapp-acl-upgrade-XXXXXX";
+        need(::mkdtemp(legacy.data()) != nullptr, "create legacy state");
+        std::string registry = "MAPP-ACL/1\n";
+        std::string first_id, second_id;
+        for (int index = 0; index < 2; ++index) {
+            const auto basename = "project-legacy-" + std::to_string(index) + ".mapp";
+            const auto file = legacy + '/' + basename;
+            {
+                mapp::Project writer(file);
+                if (index == 0) first_id = writer.id();
+                else second_id = writer.id();
+            }
+            need(::chmod(file.c_str(), 0600) == 0, "private legacy SQLite");
+            struct stat info{};
+            need(::stat(file.c_str(), &info) == 0, "legacy inode");
+            const auto project_id = index == 0 ? first_id : second_id;
+            registry += "P " + project_id + ' ' + basename + " 10001 " +
+                        std::to_string(info.st_dev) + ' ' + std::to_string(info.st_ino) +
+                        " alpha\n";
+            registry += "G " + project_id + " 10002 beta 1\n";
+            if (index == 0) {
+                need(::mkdir((legacy + "/projects").c_str(), 0700) == 0 &&
+                         ::mkdir((legacy + "/projects/" + project_id).c_str(), 0700) == 0,
+                     "partial migration directories");
+                std::filesystem::rename(file, legacy + "/projects/" + project_id +
+                                              "/project.mapp");
+            } else {
+                need(::mkdir((legacy + "/projects/" + project_id).c_str(), 0700) == 0,
+                     "crash after creating the second destination directory");
+            }
+        }
+        const auto registry_file = legacy + "/project-acl.v1";
+        const int fixture = ::open(registry_file.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+        need(fixture >= 0 && ::write(fixture, registry.data(), registry.size()) ==
+                              static_cast<ssize_t>(registry.size()), "legacy ACL fixture");
+        ::close(fixture);
+        const int legacy_fd = ::open(legacy.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        need(legacy_fd >= 0, "open legacy state");
+        need(::mkdir((legacy + "/trust").c_str(), 0700) == 0,
+             "legacy trust directory fixture");
+        const auto bad_upgrade = legacy + "/trust/unsafe-link";
+        std::filesystem::create_symlink(registry_file, bad_upgrade);
+        {
+            ProjectAcl refused(legacy_fd, legacy);
+            std::ifstream still_v1(registry_file);
+            std::string unchanged;
+            std::getline(still_v1, unchanged);
+            need(!refused.ready() && unchanged == "MAPP-ACL/1" &&
+                     std::filesystem::exists(legacy + "/project-legacy-1.mapp"),
+                 "unsafe trust preflight leaves legacy ACL and remaining file unmoved");
+        }
+        std::filesystem::remove(bad_upgrade);
+        {
+            ProjectAcl upgraded(legacy_fd, legacy);
+            need(upgraded.ready() && upgraded.permits(first_id, 10002, "beta", ProjectGrant::read) &&
+                     upgraded.permits(second_id, 10002, "beta", ProjectGrant::read),
+                 "partial v1 move resumes with grants");
+            for (const auto& project_id : {first_id, second_id}) {
+                const auto file = upgraded.path(project_id);
+                need(std::filesystem::exists(file) &&
+                         std::filesystem::path(file).parent_path().filename() == project_id,
+                     "service project migrated into private ID directory");
+            }
+        }
+        std::ifstream published(registry_file);
+        std::string header;
+        std::getline(published, header);
+        need(header == "MAPP-ACL/2", "new ACL format published after all files moved");
+        {
+            ProjectAcl restarted(legacy_fd, legacy);
+            need(restarted.ready() && restarted.owner(first_id, 10001, "alpha"),
+                 "v2 registry reopens after restart");
+        }
+        const auto runtime = legacy + "/run";
+        need(::mkdir(runtime.c_str(), 0750) == 0, "runtime fixture");
+        const int runtime_fd = ::open(runtime.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        need(runtime_fd >= 0, "open runtime fixture");
+        std::string spool_name;
+        {
+            ProjectAcl running(legacy_fd, legacy, runtime_fd);
+            need(running.ready(), "runtime project directories ready");
+            const int spool = running.create_spool(first_id, spool_name);
+            need(spool >= 0 && ::write(spool, "fictional-transient", 19) == 19,
+                 "private service spool created");
+            ::close(spool);
+            need(std::filesystem::exists(runtime + "/projects/" + first_id + '/' + spool_name),
+                 "transient spool exists before restart");
+            for (int index = 1; index < 64; ++index) {
+                std::string next;
+                const int bounded = running.create_spool(first_id, next);
+                need(bounded >= 0, "up to 64 private spools allowed");
+                ::close(bounded);
+            }
+            std::string refused_name;
+            need(running.create_spool(first_id, refused_name) < 0 && refused_name.empty(),
+                 "a 65th spool is refused before it can brick restart");
+        }
+        {
+            ProjectAcl recovered(legacy_fd, legacy, runtime_fd);
+            need(recovered.ready() &&
+                     std::filesystem::is_empty(runtime + "/projects/" + first_id),
+                 "restart removes all 64 owned transient spools");
+            std::string oversized_name;
+            const int oversized = recovered.create_spool(first_id, oversized_name);
+            need(oversized >= 0 && ::ftruncate(oversized, 257LL * 1024 * 1024) == 0,
+                 "sparse interrupted spool exceeds live capture limit");
+            ::close(oversized);
+        }
+        {
+            ProjectAcl recovered(legacy_fd, legacy, runtime_fd);
+            need(recovered.ready() &&
+                     std::filesystem::is_empty(runtime + "/projects/" + first_id),
+                 "restart removes verified oversized transient spool");
+        }
+        const auto unrelated = runtime + "/projects/" + first_id + "/user-source.txt";
+        { std::ofstream output(unrelated); output << "fictional-source"; }
+        need(::chmod(unrelated.c_str(), 0600) == 0, "private unknown runtime source");
+        {
+            ProjectAcl guarded(legacy_fd, legacy, runtime_fd);
+            need(!guarded.ready() && std::filesystem::exists(unrelated),
+                 "unknown runtime file fails closed without deletion");
+        }
+        std::filesystem::remove(unrelated);
+        const auto unknown_id = first_id == std::string(32, 'e') ? std::string(32, 'f')
+                                                              : std::string(32, 'e');
+        const auto unknown_runtime = runtime + "/projects/" + unknown_id;
+        need(::mkdir(unknown_runtime.c_str(), 0700) == 0, "unknown runtime project fixture");
+        {
+            ProjectAcl guarded(legacy_fd, legacy, runtime_fd);
+            need(!guarded.ready() && std::filesystem::exists(unknown_runtime),
+                 "unknown runtime project fails closed without deletion");
+        }
+        std::filesystem::remove(unknown_runtime);
+        const auto unsafe_trust = legacy + "/trust/client-auth/linked-key";
+        std::filesystem::create_symlink(registry_file, unsafe_trust);
+        {
+            ProjectAcl guarded(legacy_fd, legacy, runtime_fd);
+            need(!guarded.ready(), "trust symlink fails closed");
+        }
+        std::filesystem::remove(unsafe_trust);
+        ::close(runtime_fd);
+        ::close(legacy_fd);
+        std::filesystem::remove_all(legacy);
         std::cout << "project ACL, restart, revocation, detached readers, duplicate ID and "
                      "cross-process leases passed\n";
         return 0;

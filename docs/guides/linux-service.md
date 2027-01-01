@@ -1,4 +1,4 @@
-# Installed Linux service and project control (MAP-205–207)
+# Installed Linux service and project control (MAP-205–208)
 
 The `mapp-proxy-service` Debian package installs `/usr/sbin/mapp_proxyd`
 and `/usr/lib/systemd/system/mapp-proxyd.service`. It creates a dedicated
@@ -27,7 +27,7 @@ status. A numeric GID alias, nested group or remote NSS group grants no access. 
 is not an implicit admin. A proxy token or client certificate cannot authorize
 this separate socket. Remote administration is disabled.
 
-The journal reports `MAPP_SERVICE_READY schema=2 listener=stopped admin=ready`
+The journal reports `MAPP_SERVICE_READY schema=3 listener=stopped admin=ready`
 after validating the directories, exclusive service lock, schema and socket.
 `systemctl stop mapp-proxyd` sends SIGTERM; the process stops admin access and
 calls the proxy listener's bounded stop. It reports `MAPP_SERVICE_STOP` on a
@@ -104,7 +104,7 @@ trust marker hashes, no auto-start, the new admin group and socket permissions,
 authorized service-wide status, outsider denial, fail-closed project commands,
 subscription gaps, bounded stop, crash restart and active removal. These opaque
 markers prove package byte preservation only; MAP-207 defines actual project
-grants and MAP-208 still owns service trust and retention.
+grants and MAP-208 adds private service paths and retention.
 
 ## Project control contract v2
 
@@ -160,16 +160,88 @@ detached readers can coexist.
 An owned, regular stale registry temporary file is removed and directory-synced
 under the registry lease at restart; an unsafe one fails closed. Registry write
 durability uncertainty fails closed for further mutations.
-Project creation and access are local administration only; MAP-208 still owns
-the complete service path, trust and retention policy. MAP-209/210 still gate
+Project creation and access are local administration only. MAP-209/210 still gate
 client enrollment and proxy ingress. This version is not a remotely deployed
 proxy service.
+
+## Private service paths and retention (0.4.0)
+
+The `0.4.0` service uses schema 3 and keeps the registry filename
+`project-acl.v1` so the same exclusive registry lease protects upgrades.
+Its registry header advances from `MAPP-ACL/1` to `MAPP-ACL/2`. Under the
+service lock, startup checks every legacy registered SQLite ID and inode,
+resumes an interrupted move into `/var/lib/mapp/projects/<id>/project.mapp`,
+then publishes ACL v2 and schema 3 durably before the admin socket accepts
+connections. A registered, private SQLite rollback journal is checked against
+the ACL and recovered by SQLite before readiness; unknown or unsafe sidecars,
+duplicate, missing or symlinked files and unknown project directories fail
+closed. A newly created project
+uses a service-generated ID and the same private layout. An old 0.3.0 daemon
+rejects migrated schema 3; rollback requires a reviewed pre-upgrade state.
+A failed or uncertain migration requires operator inspection. No data listener
+starts automatically.
+
+`/var/lib/mapp`, `projects`, each project directory, `trust` and its separate
+`inspection-ca`, `client-auth`, and `listener-server` role directories require
+service ownership and mode `0700`. Service SQLite, registry, trust files,
+diagnostics and backups require regular owner-owned `0600` files. Per-project
+runtime directories live under `/run/mapp/projects/<id>/` at `0700`; owned
+`spool-<id>` files are removed on normal stop and startup after a crash.
+Creation stops at 64 spools per project. Restart removes verified owned spools
+even if a crash left one larger than the live capture limit; unsafe spool
+types and names block readiness without deleting user sources.
+Unexpected runtime files are left untouched and block readiness. Project
+commands accept only registered IDs, never arbitrary user paths. Importing a
+user-owned file into service mode remains unavailable until an explicit
+copy/transfer review exists. The role directories reserve separate key and
+trust boundaries; remote client enrollment and listener TLS are MAP-209.
+
+The service-owned SQLite database and its private backups contain approved
+history in local cleartext. Host ownership and modes restrict ordinary users;
+they do not encrypt against the service account or a compromised host. The
+capture projection removes proxy authentication values and redacts application
+authorization and cookies by default. This service version has no command to
+retain those values or export a backup. Any later exception requires separate
+field-level private authorization and an independently reviewed export.
+`CreateDiagnostic` writes only the project ID and retention policy revision;
+it does not copy headers, bodies, credentials or machine-local paths.
+
+The project operator grant is required for the following `MAPP/2` commands;
+each uses generation `0`. `ReadRetention` takes `-` and returns
+`revision:history:spool:diagnostic:backup` in hours. Defaults are
+`1:720:24:168:720` (30 days, 24 hours, 7 days, 30 days). `SetRetention`
+takes those five canonical numbers, requires the current revision and advances
+it atomically. Allowed hour ranges are 1–2160 for history and backups, 1–72
+for spools and 1–720 for diagnostics. `CreateDiagnostic` and `CreateBackup`
+take `-` and return only an opaque service-owned filename. Backups are bounded
+to 256 MiB and never sent over the admin socket.
+
+`PreviewExpiry` takes `-` and returns a command-ID token followed by counts
+for terminal live journal rows, whole frozen live revisions, total frozen
+rows, collateral frozen rows, older rows held inside mixed-age frozen revisions,
+previously expired journal rows, expired private artifacts and their bytes.
+An in-flight row is never eligible. A frozen
+revision is selected only when all of its rows have expired, so a newer row
+is never removed as collateral and immutable snapshots remain intact.
+`PurgeExpired` takes the preview token,
+rechecks the current operator grant, policy revision, selected row set and
+private artifact identities, and requires the project listener to be stopped.
+It deletes only the selected live rows/revisions and service-owned expired
+diagnostic, backup and runtime-spool files. Imported histories, other projects,
+user sources and already approved exports are outside this purge. A partial
+storage failure returns `E_PURGE_PARTIAL`; the operator must obtain a fresh
+preview before retry. Policy and expired-row count survive restart. Expiry is
+evaluated on preview; this release does not silently purge data at startup.
+SQLite `secure_delete` overwrites deleted row content in the active file, but
+this is no claim of physical erasure on flash media or of removal from earlier
+backups and exports. Keep private backups within their separate retention window.
 
 Record exact VM image and package hashes, OS, package metadata, installed
 binary dependencies, `systemctl cat/status`, account/group inventory, directory
 and socket modes, listener inventory and journal. Use only owned fictional
 traffic. The native Linux CTests `service_lifecycle`, `service_admin`,
-`service_project`, `service_project_acl` and `service_queued_raw` verify
+`service_project`, `service_project_acl`, `service_recovery` and
+`service_queued_raw` verify
 process/schema, ACL and protocol behavior without systemd; they do not replace the
 clean installed Debian VM test. Windows and macOS continue building the
 existing Qt-free core, with no service package for those platforms yet.

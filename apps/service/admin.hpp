@@ -62,10 +62,11 @@ class AdminServer {
     AdminServer& operator=(const AdminServer&) = delete;
 
     [[nodiscard]] AdminStartError start() noexcept;
+    [[nodiscard]] bool state_ready() const noexcept;
     // Close public administration before listener drain, retaining project
     // writer leases until stop() after all listener callbacks have ended.
     void stop_ingress() noexcept;
-    void stop() noexcept;
+    [[nodiscard]] bool stop() noexcept;
     [[nodiscard]] bool running() const noexcept;
 
   private:
