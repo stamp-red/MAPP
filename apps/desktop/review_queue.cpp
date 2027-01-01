@@ -54,10 +54,11 @@ QString notebookProfileName(mapp::SavedProfile profile) {
 }
 
 ReviewQueue::ReviewQueue(QWidget* parent, const mapp::Project& project, const Preferences& prefs,
-                         const QString& title, Notes saved, qint64 latestRevision)
+                         const QString& title, Notes saved, qint64 latestRevision,
+                         ProjectEdits& history)
     : QWidget(parent), notes(std::move(saved)), latest(latestRevision),
       collections(prefs.collectionPath(project.id()), project),
-      reviews(prefs.reviewPath(project.id()), project) {
+      reviews(prefs.reviewPath(project.id()), project), edits(history) {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(9);
@@ -198,7 +199,7 @@ void ReviewQueue::changeState() {
         return;
     const auto& note = notes->at(size_t(row));
     const bool resolve = !reviews.resolved(note);
-    if (!reviews.setResolved(note, resolve)) {
+    if (!reviews.setResolved(note, resolve, edits)) {
         message->setText("Cannot save. Reopen the notebook to check for changes.");
         return;
     }

@@ -156,6 +156,7 @@ class ProjectTest : public QObject {
     void migration();
     void notebook();
     void noteReview();
+    void projectEdits();
     void collections();
     void reviewedCopy();
     void pinnedProfiles();
@@ -1480,6 +1481,179 @@ void ProjectTest::collections() {
     }
 }
 
+void ProjectTest::projectEdits() {
+    applyTheme();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    Preferences prefs(root.filePath("preferences.json"));
+    const auto path = root.filePath("first.db"), other = root.filePath("second.db");
+    for (const auto& file : {path, other}) {
+        mapp::Project db(QFile(file).filesystemFileName());
+        const auto key = db.save(texts("Standard", "Express")).value();
+        QVERIFY(db.save_note({key, 1, 2, {}, "Delivery", "Reviewer", "", "Check order."}));
+        ProjectEdits initial;
+        initial.setOwner(QString::fromStdString(db.id()));
+        CollectionStore groups(prefs.collectionPath(db.id()), db);
+        QVERIFY(groups
+                    .replace({{"Options",
+                               {{CollectionEntry::observation, 1, 1},
+                                {CollectionEntry::observation, 1, 2}}}},
+                             initial, "prepare fixture")
+                    .isEmpty());
+    }
+    const auto firstDb = contents(path), secondDb = contents(other);
+    Workspace a(prefs), b(prefs);
+    auto action = [](Workspace& w, const QString& text) -> QAction* {
+        for (auto* item : w.findChildren<QAction*>())
+            if (item->text() == text)
+                return item;
+        return nullptr;
+    };
+    auto* undo = action(a, "Undo project edit");
+    auto* redo = action(a, "Redo project edit");
+    auto* otherRedo = action(b, "Redo project edit");
+    QVERIFY(undo && redo && otherRedo);
+    QVERIFY(!undo->isEnabled() && !redo->isEnabled());
+    QVERIFY(a.openProject(path));
+    QVERIFY(b.openProject(other));
+    const auto id = model(a).revision().project;
+    const auto groups = prefs.collectionPath(id), notes = prefs.reviewPath(id);
+    const auto search = prefs.searchPath(id);
+    const auto otherNotes = prefs.reviewPath(model(b).revision().project);
+    const auto original = contents(groups);
+    const auto before = state(a);
+    auto step = [](Workspace& w, bool forward) {
+        focus(w);
+        QTest::keyClick(history(w), Qt::Key_Z,
+                        forward ? Qt::ControlModifier | Qt::ShiftModifier : Qt::ControlModifier);
+    };
+    auto resolve = [](Workspace& w) {
+        focus(w);
+        QTest::keyClick(history(w), Qt::Key_B, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        QPointer<QWidget> dialog = QApplication::activeModalWidget();
+        auto* list = dialog->findChild<QListWidget*>("snapshots");
+        QVERIFY(list);
+        QTRY_VERIFY(list->hasFocus());
+        QTest::keyClick(list, Qt::Key_R, Qt::ControlModifier);
+        QVERIFY(list->currentItem()->text().contains("Resolved"));
+        dialog->close();
+        QTRY_VERIFY(!dialog);
+    };
+
+    focus(a);
+    QTest::keyClick(history(a), Qt::Key_G, Qt::ControlModifier | Qt::ShiftModifier);
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    QPointer<QWidget> dialog = QApplication::activeModalWidget();
+    auto* table = dialog->findChild<QTableWidget*>("collectionItems");
+    QVERIFY(table && table->rowCount() == 2);
+    dialog->findChild<QPushButton*>("collectionDown")->click();
+    QCOMPARE(table->item(0, 3)->text(), "Row #2");
+    dialog->close();
+    QTRY_VERIFY(!dialog);
+    const auto reordered = contents(groups);
+    QVERIFY(reordered != original);
+    QCOMPARE(undo->text(), "Undo reorder collection");
+    QVERIFY(undo->isEnabled() && !redo->isEnabled());
+    resolve(a);
+    const auto resolved = contents(notes);
+    QVERIFY(resolved.contains("[[1,1]]"));
+    QCOMPARE(undo->text(), "Undo resolve note");
+
+    focus(a);
+    QTest::keyClick(history(a), Qt::Key_F, Qt::ControlModifier | Qt::AltModifier);
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    dialog = QApplication::activeModalWidget();
+    QTRY_VERIFY(dialog->isActiveWindow());
+    dialog->findChild<QLineEdit*>()->setText("Express");
+    auto name = [&](const char* command, const char* text) {
+        dialog->findChild<QPushButton*>(command)->click();
+        auto* prompt = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+        QVERIFY(prompt);
+        QTRY_VERIFY(prompt->isActiveWindow());
+        prompt->setTextValue(text);
+        prompt->accept();
+        QTRY_VERIFY(dialog->isActiveWindow());
+    };
+    name("saveSearch", "Old");
+    const auto old = contents(search);
+    name("renameSearch", "New");
+    const auto renamed = contents(search);
+    QVERIFY(renamed.contains("New") && !renamed.contains("Old"));
+    dialog->close();
+    QTRY_VERIFY(!dialog);
+    QCOMPARE(undo->text(), "Undo rename saved search");
+
+    // Neither a held lock nor a concurrent edit may consume a history entry.
+    QLockFile lock(search + ".lock");
+    QVERIFY(lock.tryLock());
+    step(a, false);
+    QCOMPARE(contents(search), renamed);
+    QVERIFY(a.statusBar()->currentMessage().contains("Cannot apply"));
+    QVERIFY(!redo->isEnabled());
+    lock.unlock();
+    writeFile(search, "changed elsewhere");
+    step(a, false);
+    QCOMPARE(contents(search), "changed elsewhere");
+    QCOMPARE(undo->text(), "Undo rename saved search");
+    writeFile(search, renamed);
+    step(a, false);
+    QCOMPARE(contents(search), old);
+    QCOMPARE(redo->text(), "Redo rename saved search");
+    step(a, false);
+    QVERIFY(!QFile::exists(search));
+    step(a, false);
+    QVERIFY(!QFile::exists(notes));
+    step(a, false);
+    QCOMPARE(contents(groups), original);
+    QVERIFY(!undo->isEnabled());
+    QCOMPARE(redo->text(), "Redo reorder collection");
+    step(a, true);
+    QCOMPARE(contents(groups), reordered);
+    QCOMPARE(redo->text(), "Redo resolve note");
+    // A replacement appeared where the redo expects no file.
+    writeFile(notes, "new review file");
+    step(a, true);
+    QCOMPARE(contents(notes), "new review file");
+    QCOMPARE(redo->text(), "Redo resolve note");
+    QVERIFY(QFile::remove(notes));
+    step(a, true);
+    QCOMPARE(contents(notes), resolved);
+    step(a, true);
+    QCOMPARE(contents(search), old);
+    step(a, true);
+    QCOMPARE(contents(search), renamed);
+    QVERIFY(!redo->isEnabled());
+    QCOMPARE(state(a), before);
+
+    // Two windows may independently redo. A new edit forks just one history.
+    resolve(b);
+    const auto second = contents(otherNotes);
+    step(b, false);
+    QVERIFY(!QFile::exists(otherNotes));
+    step(a, false);
+    step(a, false);
+    step(a, false);
+    QVERIFY(redo->isEnabled() && otherRedo->isEnabled());
+    resolve(a);
+    QVERIFY(!redo->isEnabled() && otherRedo->isEnabled());
+    step(b, true);
+    QCOMPARE(contents(otherNotes), second);
+    QCOMPARE(contents(notes), resolved);
+    QVERIFY(!QFile::exists(search));
+    QCOMPARE(contents(path), firstDb);
+    QCOMPARE(contents(other), secondDb);
+
+    QVERIFY(a.createProject(root.filePath("different.db")));
+    QVERIFY(!undo->isEnabled() && !redo->isEnabled());
+    QVERIFY(b.openProject(path));
+    QVERIFY(!otherRedo->isEnabled());
+    QVERIFY(action(b, "Undo project edit") && !action(b, "Undo project edit")->isEnabled());
+    step(b, false);
+    QCOMPARE(contents(notes), resolved);
+    QCOMPARE(contents(otherNotes), second);
+}
+
 void ProjectTest::noteReview() {
     applyTheme();
     QTemporaryDir root;
@@ -1520,6 +1694,8 @@ void ProjectTest::noteReview() {
         store = prefs.reviewPath(project.id());
         QVERIFY(prefs.isStoragePath(store));
         CollectionStore groups(prefs.collectionPath(project.id()), project);
+        ProjectEdits edits;
+        edits.setOwner(QString::fromStdString(project.id()));
         // Same result as a comparison, a stale revision, a duplicate and a second collection.
         QVERIFY(groups
                     .replace({{"Delivery",
@@ -1528,7 +1704,8 @@ void ProjectTest::noteReview() {
                                 {CollectionEntry::note, 2, 2},
                                 {CollectionEntry::note, 1, 1},
                                 {CollectionEntry::note, 1, 1}}},
-                              {"Shipping", {{CollectionEntry::note, 1, 1}}}})
+                              {"Shipping", {{CollectionEntry::note, 1, 1}}}},
+                             edits, "set up collections")
                     .isEmpty());
     }
     const auto original = contents(path);

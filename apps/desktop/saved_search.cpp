@@ -186,8 +186,9 @@ bool SavedSearchBar::load() {
     return true;
 }
 
-SavedSearchBar::SavedSearchBar(const QString& storage, const mapp::Project& db)
-    : path(storage), owner(QString::fromStdString(db.id())) {
+SavedSearchBar::SavedSearchBar(const QString& storage, const mapp::Project& db,
+                               ProjectEdits& history)
+    : path(storage), owner(QString::fromStdString(db.id())), edits(history) {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     auto* row = new QHBoxLayout;
@@ -245,14 +246,16 @@ SavedSearchBar::SavedSearchBar(const QString& storage, const mapp::Project& db)
     });
     connect(save, &QPushButton::clicked, this, [this] {
         if (auto item = capture())
-            nameSearch(*item, false);
+            nameSearch(*item, false, "save search");
         else {
             message->setText("Enter search text and choose a saved source or Project.");
             message->show();
         }
     });
-    connect(rename, &QPushButton::clicked, this, [this] { nameSearch(*current(), true); });
-    connect(duplicate, &QPushButton::clicked, this, [this] { nameSearch(*current(), false); });
+    connect(rename, &QPushButton::clicked, this,
+            [this] { nameSearch(*current(), true, "rename saved search"); });
+    connect(duplicate, &QPushButton::clicked, this,
+            [this] { nameSearch(*current(), false, "duplicate saved search"); });
     connect(remove, &QPushButton::clicked, this, &SavedSearchBar::confirmDelete);
 }
 
@@ -263,7 +266,7 @@ const SavedSearch* SavedSearchBar::current() const {
     return it == entries.cend() ? nullptr : &it.value();
 }
 
-void SavedSearchBar::nameSearch(const SavedSearch& item, bool rename) {
+void SavedSearchBar::nameSearch(const SavedSearch& item, bool rename, const QString& action) {
     auto* prompt = new QInputDialog(this);
     prompt->setAttribute(Qt::WA_DeleteOnClose);
     prompt->setWindowTitle(rename ? "Rename search" : "Save search");
@@ -271,8 +274,12 @@ void SavedSearchBar::nameSearch(const SavedSearch& item, bool rename) {
                          "locally in plain text. Results are not saved.");
     const auto prior = rename ? names->currentText() : QString{};
     prompt->setTextValue(prior);
+    connect(prompt, &QDialog::finished, this, [this] {
+        if (isVisible())
+            window()->activateWindow();
+    });
     connect(prompt, &QInputDialog::textValueSelected, this,
-            [this, prior, item](const QString& input) {
+            [this, prior, item, action](const QString& input) {
                 if (!isVisible())
                     return;
                 const auto name = input.trimmed();
@@ -286,7 +293,7 @@ void SavedSearchBar::nameSearch(const SavedSearch& item, bool rename) {
                 auto next = entries;
                 next.remove(prior);
                 next.insert(name, item);
-                commit(std::move(next), name);
+                commit(std::move(next), name, action);
             });
     prompt->open();
 }
@@ -304,12 +311,12 @@ void SavedSearchBar::confirmDelete() {
             return;
         auto next = entries;
         next.remove(name);
-        commit(std::move(next), {});
+        commit(std::move(next), {}, "delete saved search");
     });
     prompt->open();
 }
 
-void SavedSearchBar::commit(Entries next, const QString& name) {
+void SavedSearchBar::commit(Entries next, const QString& name, const QString& action) {
     QJsonObject searches;
     for (auto it = next.cbegin(); it != next.cend(); ++it)
         searches.insert(it.key(), encode(it.value()));
@@ -321,7 +328,7 @@ void SavedSearchBar::commit(Entries next, const QString& name) {
         message->show();
         return;
     }
-    if (!replaceProjectStore(path, original, bytes)) {
+    if (!edits.save(path, original, bytes, action)) {
         message->setText("Cannot save. Reopen Search text to check for changes and try again.");
         message->show();
         return;

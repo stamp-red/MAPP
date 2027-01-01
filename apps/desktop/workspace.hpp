@@ -2,6 +2,7 @@
 #include "commands.hpp"
 #include "comparison.hpp"
 #include "preferences.hpp"
+#include "project_store.hpp"
 #include <QMainWindow>
 #include <QMap>
 #include <functional>
@@ -64,6 +65,7 @@ class Workspace final : public QMainWindow {
     std::optional<Identity> chosen, slotA, slotB;
     std::unique_ptr<mapp::Project> project;
     std::filesystem::path projectPath;
+    ProjectEdits edits;
     void showStorage();
     void deleteProject();
     void backupDialog(bool restoring);

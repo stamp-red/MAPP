@@ -240,6 +240,9 @@ void Workspace::deleteProject() {
             if (!file.original || file.inspect() != file.original)
                 return stop(file.label + " changed or cannot be verified. Check the file "
                                          "and reopen the dialog.");
+        // Even a partial cleanup can remove a local definition. Its redo
+        // history must never bring a discarded search or note state back.
+        edits.clear();
         for (auto& file : files) {
             const bool present = file.original && !file.original->digest.isEmpty();
             if (!file.remove())

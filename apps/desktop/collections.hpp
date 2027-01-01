@@ -9,6 +9,7 @@ class Project;
 }
 
 namespace desktop {
+class ProjectEdits;
 struct CollectionEntry {
     enum Kind { observation, comparison, note } kind;
     qint64 revision;
@@ -30,7 +31,7 @@ class CollectionStore {
     bool writable() const {
         return loaded && !readOnly;
     }
-    QString replace(Collections next);
+    QString replace(Collections next, ProjectEdits& edits, const QString& action);
 
   private:
     QString path, owner;

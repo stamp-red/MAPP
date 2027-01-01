@@ -168,6 +168,18 @@ MAPP stores up to 128 collection names and 4,096 references per project under `p
 
 Run `build/ui/apps/desktop/test_projects collections` to verify the synthetic round trip, missing references, isolation and read-only access. Set `MAPP_SHOTS` to an existing temporary directory to capture `collections.png`.
 
+## Undo and redo project edits
+
+After reordering a collection, close Collections with Escape. Choose **Project → Undo reorder collection** (Ctrl+Z) in the workspace. Reopen Collections to see the previous order. **Project → Redo reorder collection** (Ctrl+Shift+Z) restores the change. The menu and command palette name the next available edit. Text fields keep their editing shortcuts.
+
+Collections, saved searches and note review states share one history in each writable project window. Resolving a note, then renaming a saved search, lets you undo the rename first and the resolution second. If an edit created a settings file, undo removes that file. These actions leave saved observations, comparison results and notebook text untouched.
+
+The window keeps up to 16 edits in memory, including previous definitions and deleted names. A new edit clears redo in that window only. Switching tabs keeps the history. Closing or switching projects clears it, as does starting local file cleanup during confirmed project deletion. Changes already saved on disk persist.
+
+If another writer has locked or changed the affected settings file, the command stops and keeps its place. Retry after a temporary lock clears. For a conflicting edit, reopen the project and review the current definitions before editing again.
+
+Run `build/ui/apps/desktop/test_projects projectEdits` for the two-window keyboard and storage checks.
+
 ## Project notebook
 
 The notebook stores named snapshots of completed comparisons in the open project. It needs a committed source revision. Opening a session example alone leaves it unsaved.

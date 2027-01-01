@@ -57,7 +57,7 @@ CollectionStore::CollectionStore(QString file, const mapp::Project& project)
     loaded = true;
 }
 
-QString CollectionStore::replace(Collections next) {
+QString CollectionStore::replace(Collections next, ProjectEdits& edits, const QString& action) {
     if (!writable())
         return "Collections are read-only.";
     if (next.size() > maxCollections)
@@ -81,7 +81,7 @@ QString CollectionStore::replace(Collections next) {
     const auto data =
         QJsonDocument(QJsonObject{{"version", 1}, {"project", owner}, {"collections", groups}})
             .toJson(QJsonDocument::Compact);
-    if (!replaceProjectStore(path, original, data))
+    if (!edits.save(path, original, data, action))
         return "Cannot save. Reopen Collections to check for changes and try again.";
     saved = std::move(next);
     original = data;
