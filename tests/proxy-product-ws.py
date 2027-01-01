@@ -110,11 +110,14 @@ def receive_message(connection: socket.socket) -> tuple[int, bytes]:
 class OwnedEcho:
     def __init__(self, tls: bool, compress: bool = False,
                  tls_role: str = "inspection_origin_valid",
-                 subprotocol: str | None = None):
+                 subprotocol: str | None = None, burst: bool = False):
         self.tls = tls
         self.compress = compress
         self.tls_role = tls_role
         self.subprotocol = subprotocol
+        self.burst = burst
+        self.burst_blocked = threading.Event()
+        self.burst_frames = 0
         self.listener = socket.socket()
         self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.listener.bind(("127.0.0.1", 0))
@@ -222,6 +225,20 @@ class OwnedEcho:
                             return
                         connection.sendall(frame(9, b"owned-origin-ping", masked=False))
                         parts.clear()
+                        if self.burst and payload == b"burst-trigger":
+                            # The client intentionally stops reading. The
+                            # independent origin must hit TCP backpressure;
+                            # MAPP may hold only a bounded logical message.
+                            connection.settimeout(0.5)
+                            burst_frame = frame(2, b"B" * (256 * 1024), masked=False)
+                            try:
+                                for _ in range(256):
+                                    connection.sendall(burst_frame)
+                                    self.burst_frames += 1
+                            except socket.timeout:
+                                self.burst_blocked.set()
+                            self.stop_event.wait(TIMEOUT)
+                            return
         except (EOFError, OSError, ssl.SSLError):
             pass
         except Exception as error:  # surfaced in the assertion thread
@@ -247,10 +264,14 @@ def upgrade_response(connection: socket.socket, target: str, host: str, *,
                      token: bool, compression: bool = False,
                      key: str | None = None,
                      subprotocol: str | None = None,
-                     additional_subprotocol: str | None = None) -> bytes:
+                     additional_subprotocol: str | None = None,
+                     nominate: str | None = None) -> bytes:
     key = key if key is not None else base64.b64encode(b"0123456789abcdef").decode("ascii")
+    connection_field = "Connection: Upgrade, X-Hop-Secret"
+    if nominate:
+        connection_field += f", {nominate}"
     headers = [f"GET {target} HTTP/1.1", f"Host: {host}",
-               "Connection: Upgrade, X-Hop-Secret", "Upgrade: websocket",
+               connection_field, "Upgrade: websocket",
                "X-Hop-Secret: fictional-private-header",
                f"Sec-WebSocket-Key: {key}", "Sec-WebSocket-Version: 13"]
     if token:
@@ -284,6 +305,34 @@ def encoded(payload: bytes) -> str:
 
 
 class ProductWebSocket(unittest.TestCase):
+    def test_slow_consumer_backpressure_and_bounded_stop(self):
+        with http_product.product_directory() as root, OwnedEcho(False, burst=True) as echo:
+            token_file = root / "bearer"
+            token_file.write_text(TOKEN + "\n", encoding="ascii")
+            http_product.secure_token_file(token_file)
+            with http_product.ProductProxy(root / "project.db", token_file, echo) as product:
+                connection = socket.socket()
+                connection.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                connection.settimeout(TIMEOUT)
+                connection.connect(("127.0.0.1", product.port))
+                with connection:
+                    self.assertIn(b"101", upgrade_response(connection,
+                        f"ws://127.0.0.1:{echo.port_number}/echo",
+                        f"127.0.0.1:{echo.port_number}", token=True).split(b"\r\n", 1)[0])
+                    connection.sendall(frame(1, b"burst-trigger", masked=True))
+                    self.assertEqual(echo.messages.get(timeout=TIMEOUT),
+                                     (1, b"burst-trigger"))
+                    self.assertTrue(echo.burst_blocked.wait(timeout=TIMEOUT),
+                                    "owned origin did not observe slow-consumer backpressure")
+                    self.assertLess(echo.burst_frames, 256)
+                    self.assertEqual(product.command("STATUS", "status")["state"], "running")
+                    started = time.monotonic()
+                    stopped = product.command("STOP", "stopped")
+                    self.assertLess(time.monotonic() - started, TIMEOUT)
+                    self.assertEqual((stopped["state"], stopped["active"]),
+                                     ("stopped", 0))
+                self.assertTrue(echo.errors.empty())
+
     def test_multiple_subprotocol_offer_fields_and_unoffered_selection(self):
         with http_product.product_directory() as root, \
              OwnedEcho(False, subprotocol="bar") as selected, \
@@ -619,6 +668,17 @@ class ProductWebSocket(unittest.TestCase):
                         self.assertIn(expected, status)
                     self.assertEqual(echo.accepts, 0)
                     self.assertEqual(echo.handshakes, 0)
+                for nominated, extra in (("Sec-WebSocket-Protocol", {"subprotocol": "fictional-hop-only"}),
+                                         ("Sec-WebSocket-Extensions", {"compression": True})):
+                    connection = socket.create_connection(("127.0.0.1", product.port), TIMEOUT)
+                    connection.settimeout(TIMEOUT)
+                    with connection:
+                        status = upgrade_response(connection,
+                            f"ws://127.0.0.1:{echo.port_number}/echo",
+                            f"127.0.0.1:{echo.port_number}", token=True,
+                            nominate=nominated, **extra).split(b"\r\n", 1)[0]
+                        self.assertIn(b"400", status)
+                    self.assertEqual(echo.accepts, 0)
                 self.assertEqual(product.command("WS HISTORY", "ws-history")["rows"], [])
 
     def test_read_ahead_frame_and_capture_limit_preserve_forwarding(self):
@@ -913,6 +973,21 @@ class ProductWebSocket(unittest.TestCase):
                     with self.assertRaises(socket.timeout):
                         receive_frame(connection)
                     connection.settimeout(TIMEOUT)
+
+                    connection.sendall(frame(1, b"response-drop", masked=True))
+                    request_to_forward = wait_for_queue(product, 1)[0]
+                    product.command(f"INTERCEPT FORWARD {request_to_forward['id']}",
+                                    "intercept-action")
+                    self.assertEqual(echo.messages.get(timeout=TIMEOUT),
+                                     (1, b"response-drop"))
+                    response_to_drop = wait_for_queue(product, 1)[0]
+                    self.assertEqual(response_to_drop["phase"], "response")
+                    product.command(f"INTERCEPT DROP {response_to_drop['id']}",
+                                    "intercept-action")
+                    connection.settimeout(0.1)
+                    with self.assertRaises(socket.timeout):
+                        receive_frame(connection)
+                    connection.settimeout(TIMEOUT)
                     product.command("INTERCEPT OFF", "intercept-action")
                     connection.sendall(frame(1, b"after-drop", masked=True))
                     self.assertEqual(receive_frame(connection),
@@ -921,15 +996,17 @@ class ProductWebSocket(unittest.TestCase):
                                      (1, b"after-drop"))
                     rows = product.command("WS HISTORY", "ws-history")["rows"]
                     self.assertEqual([row["outcome"] for row in rows],
-                                     ["forwarded"] * 4 + ["dropped"] +
+                                     ["forwarded"] * 4 + ["dropped", "forwarded", "dropped"] +
                                      ["forwarded"] * 2)
                     self.assertEqual(rows[4]["transmitted_availability"], "none")
+                    self.assertEqual(rows[6]["direction"], "origin-to-client")
+                    self.assertEqual(rows[6]["transmitted_availability"], "none")
                     connection.sendall(frame(8, b"\x03\xe8", masked=True))
                     self.assertEqual(receive_frame(connection)[0], 8)
             reopened = json.loads(subprocess.check_output(
                 [http_product.MAPP, "proxy", "ws-reopen", "--project", str(project)],
                 text=True))
-            self.assertEqual(len(reopened["rows"]), 7)
+            self.assertEqual(len(reopened["rows"]), 9)
             self.assertEqual(base64.b64decode(reopened["rows"][0]["original_base64"]),
                              original)
 

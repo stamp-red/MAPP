@@ -115,6 +115,7 @@ bool serialize_queued_header(http::message<is_request, http::dynamic_body>& mess
 }
 
 std::string lower_ascii(std::string_view value);
+std::vector<std::string> connection_tokens(const http::fields& fields);
 
 bool has_header_token(std::string_view value, std::string_view required) {
     while (!value.empty()) {
@@ -208,6 +209,16 @@ bool valid_websocket_upgrade(const http::message<true, Body, Fields>& request) {
     const auto connection = request.base()[http::field::connection];
     const auto version = request.base()["Sec-WebSocket-Version"];
     const auto key = request.base()["Sec-WebSocket-Key"];
+    for (const auto& nominated : connection_tokens(request.base())) {
+        // These fields participate in a new WebSocket handshake on each hop.
+        // A client cannot simultaneously mark one hop-local for removal and
+        // ask the relay to rebuild it, even if the offer is otherwise valid.
+        if (nominated == "sec-websocket-protocol" ||
+            nominated == "sec-websocket-extensions" ||
+            nominated == "sec-websocket-key" ||
+            nominated == "sec-websocket-version")
+            return false;
+    }
     if (!ws_protocol_offers(request.base()) ||
         lower_ascii({upgrade.data(), upgrade.size()}) != "websocket" ||
         !has_header_token({connection.data(), connection.size()}, "upgrade") ||

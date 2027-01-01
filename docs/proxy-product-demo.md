@@ -89,7 +89,7 @@ trust automatically.
 Transfer limits are separate from capture omission. The listener parses at
 most 64 KiB of headers and forwards request and response payloads
 incrementally in 16 KiB blocks, up to 128 MiB each. Slow consumers apply
-backpressure; the current capture policy retains no payload bytes. The product
+backpressure; the HTTP capture policy retains no payload bytes. The product
 command allows 16 concurrent connections with a 5-second idle timeout that
 refreshes on active I/O. See the [streaming contract](proxy-streaming.md) for
 cancellation and incomplete-transfer behavior.
