@@ -204,7 +204,7 @@ class ProductProxy:
         self.close()
 
 
-def report_proxy_response_timeout(product, origin, scheme, method, path, started):
+def report_proxy_response_timeout(product, origin, scheme, method, path, started, relay=None):
     """Record bounded synthetic state after a failed response, never a credential or body."""
     report = {
         "scheme": scheme, "method": method, "path": path,
@@ -212,7 +212,12 @@ def report_proxy_response_timeout(product, origin, scheme, method, path, started
         "proxy_exited": product.process.poll() is not None,
         "origin_http_accepts": origin.accepted_connections("http"),
         "origin_https_accepts": origin.accepted_connections("https"),
+        "origin_transcript_rows": len(origin.transcript.snapshot()),
     }
+    if relay is not None:
+        report["relay"] = {"accepted": relay.accepted_connections(),
+                           "dial_attempts": relay.dial_attempts(),
+                           "transcript_rows": len(relay.transcript.snapshot())}
     for label, command, event in (("status", "STATUS", "status"),
                                   ("intercept", "INTERCEPT LIST", "intercept"),
                                   ("history", "HISTORY", "history")):
@@ -224,12 +229,24 @@ def report_proxy_response_timeout(product, origin, scheme, method, path, started
         if label == "status":
             report[label] = {key: value.get(key) for key in
                              ("state", "interception_enabled", "active",
-                              "pending_intercepts", "capture_enabled", "generation")}
+                              "pending_intercepts", "capture_enabled", "generation",
+                              "capture_failures", "capture_admission_failures",
+                              "last_upstream_error")}
         elif label == "intercept":
-            report[label] = {"queued_count": len(value.get("queued", []))}
+            report[label] = {"queued_count": len(value.get("queued", [])),
+                             "available": value.get("available")}
         else:
             report[label] = {key: value.get(key) for key in
                              ("admitted", "retained", "visible")}
+            rows = value.get("rows", [])
+            if rows:
+                latest = rows[-1]
+                report[label]["latest"] = {
+                    "outcome": latest.get("outcome"),
+                    "has_transmitted_request": bool(latest.get("transmitted_request")),
+                    "has_received_response": bool(latest.get("received_response")),
+                    "has_delivered_response": bool(latest.get("delivered_response")),
+                }
     print("MAPP_PROXY_RESPONSE_TIMEOUT " + json.dumps(report, sort_keys=True),
           file=sys.stderr, flush=True)
 
@@ -2687,21 +2704,27 @@ class ProductUpstreamTests(unittest.TestCase):
                             root, project, "upstream-auth", username, password) as erase_upstream:
                         with ProductProxy(project, token_file, origin, scope_file=scope_file,
                                           upstream_file=policy) as product:
+                            def checked_request(path):
+                                started = time.monotonic()
+                                try:
+                                    return authorized_http_request(origin, product.port, path)
+                                except TimeoutError:
+                                    report_proxy_response_timeout(
+                                        product, origin, "http", "GET", path, started, relay)
+                                    raise
+
                             self.assertTrue(product.command("STATUS", "status")[
                                 "upstream_configured"])
                             self.assertEqual(fixture.request_via_proxy_once(
                                 origin, "http", product.port, "GET", "/ok")[0], 407)
                             self.assertEqual(relay.accepted_connections(), 0)
                             self.assertEqual(origin.accepted_connections("http"), 0)
-                            self.assertEqual(authorized_http_request(
-                                origin, product.port, "/cookie")[0], 403)
+                            self.assertEqual(checked_request("/cookie")[0], 403)
                             self.assertEqual(relay.accepted_connections(), 0)
                             self.assertEqual(origin.accepted_connections("http"), 0)
-                            self.assertEqual(authorized_http_request(
-                                origin, product.port, "/binary")[::2],
+                            self.assertEqual(checked_request("/binary")[::2],
                                 (200, b"\x00\xffOK"))
-                            self.assertEqual(authorized_http_request(
-                                origin, product.port, "/ok")[::2], (200, b"OK"))
+                            self.assertEqual(checked_request("/ok")[::2], (200, b"OK"))
                             wait_for_idle(product)
                             self.assertEqual(relay.accepted_connections(), 2)
                             self.assertEqual(relay.dial_attempts(), 2)
@@ -2726,8 +2749,7 @@ class ProductUpstreamTests(unittest.TestCase):
                             product.command("STOP", "stopped")
                             restarted = product.command("START", "ready")
                             self.assertEqual(restarted["state"], "running")
-                            self.assertEqual(authorized_http_request(
-                                origin, product.port, "/missing")[::2],
+                            self.assertEqual(checked_request("/missing")[::2],
                                 (404, b"NOT FOUND"))
                             wait_for_idle(product)
                             self.assertEqual(relay.dial_attempts(), 3)
