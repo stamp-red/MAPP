@@ -187,6 +187,19 @@ The earliest approved start among matching rows is 0 ms. Every row uses that ori
 
 Run `build/ui/apps/desktop/test_desktop phaseTimeline` on a display to reopen a synthetic project with overlapping records. The test measures the starts of the 0 ms and 5 ms bars before and after sorting, checks the keyboard-accessible cells and verifies a 20 ms sum with 4 ms of SSL inside 6 ms of connect. The separately recorded total is 22.25 ms.
 
+## Event conversations
+
+Open a project containing [saved application events](events-v1.md) and choose **History → Event conversations…** (Ctrl+Shift+E). The viewer opens the latest saved transcript. Use Tab and the arrow keys to select an earlier transcript, switch streams or show sent or received events. Each stream has its own protocol and approved label. Two protocols can share a label.
+
+- **Source order** follows the original lines. **Time order** sorts by the approved observation time in UTC, keeps ties in source order and puts missing starts last. Neither changes the saved transcript.
+- The table, counts and chart cover the same visible events. Triangles point right for sent and left for received, from the application's perspective. The scale starts at the earliest visible observation. A bar spans an observed start and end. An end alone appears in the details without an inferred start.
+- Press **Ctrl+G**, enter a physical source number and press Return. The viewer switches streams and clears an incompatible direction filter if needed. A skipped line shows its reason code and leaves the current selection in place.
+- Use Up and Down to inspect the recorded timestamps and read approved payloads as plain text. **Empty** means an approved zero-byte value. **Withheld**, **Unavailable**, **Truncated** and **Encoded** explain why no text appears. The viewer follows no links and loads no external resources.
+
+Escape returns to the workspace. Switching project or source closes the viewer. Reopen it to see newly committed event revisions. Transcript import still uses the local C++ API and its explicit per-line review.
+
+Run `build/ui/apps/desktop/test_projects eventTimeline` to check two interleaved streams, offsets, missing times, direction filters, skipped lines, payload states and switching projects. Set `MAPP_SHOTS` to an existing temporary directory to capture `event-timeline.png`.
+
 ## Inspect saved fields
 
 Open a trusted project with [reviewed headers](har-v1.md#selected-saved-fields). Select a visible History row and press Ctrl+I or choose History → Inspect saved fields. The heading identifies the project, revision, record's original ordinal, assigned slots and saved policy. The body representation is separate from header values. The inspector can identify a derived display but cannot reconstruct unrecorded steps.

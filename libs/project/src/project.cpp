@@ -653,6 +653,14 @@ std::optional<EventRevision> Project::latest_events() const {
     return EventRevision{id(), query.integer(0)};
 }
 
+std::vector<EventRevision> Project::event_revisions() const {
+    Statement query(storage->db, "SELECT id FROM event_revision ORDER BY id");
+    std::vector<EventRevision> result;
+    while (query.next())
+        result.push_back({id(), query.integer(0)});
+    return result;
+}
+
 events::Transcript Project::load_events(const EventRevision& revision) const {
     require(revision.project == id());
     auto db = storage->db;

@@ -361,7 +361,7 @@ Record the reference version, test data, platforms, expected result and observed
 - [x] [MAP-116] **M3** · Pin profile versions and normalized options per input representation, and explain incompatible profile choices before comparison. [Pinned comparison profiles](docs/project.md#pinned-comparison-profiles)
 - [x] [MAP-117] **M3** · Show all expected case IDs side by side, including gaps and conflicts, and let readers inspect them without altering either snapshot. [Pair saved cases](docs/desktop.md#pair-saved-cases)
 - [ ] [MAP-118] **M4** · Compute a versioned result for the whole named selection and expose each case, required observation, omission and aggregate conclusion in the desktop workspace.
-- [ ] [MAP-168] **M3** · Group approved event transcripts by conversation and direction. Keep their contents inert and provide a keyboard-accessible chronological view.
+- [x] [MAP-168] **M3** · Group approved event transcripts by conversation and direction. Keep their contents inert and provide a keyboard-accessible chronological view. [Event conversations](docs/desktop.md#event-conversations)
 - [ ] [MAP-169] **M3** · Provide bounded, read-only formatting, folding and path navigation for local structured documents with precise reasons for fallback.
 - [ ] [MAP-170] **M3** · Provide a local scratch view of approved excerpts with explicit character encoding and line-ending choices. Preserve original bytes and label derived views.
 

@@ -267,6 +267,7 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     add(view, "history.focus", "Focus history", "Ctrl+H", [this] { history->setFocus(); });
     add(view, "history.fields", "Inspect saved fields", "Ctrl+I", [this] { inspectFields(); });
     add(view, "history.timeline", "Duration timeline", "Ctrl+T", [this] { showTimeline(); });
+    add(view, "project.events", "Event conversations…", "Ctrl+Shift+E", [this] { showEvents(); });
     add(view, "history.search", "Search text…", "Ctrl+Alt+F", [this] { searchText(); });
     auto* copyRow =
         add(view, "history.copy", "Copy selected row…", "Ctrl+Shift+C", [this] { copyHistory(); });

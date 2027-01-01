@@ -82,6 +82,7 @@ Snapshot texts(const std::optional<std::string>& a, const std::optional<std::str
 std::optional<Snapshot> loadLarge(const QString& filename, std::stop_token stop = {});
 QString availability(const Record&);
 std::optional<double> recordedDuration(const Record&, bool local);
+double elapsedMs(mapp::har::Instant origin, mapp::har::Instant start);
 QString historyColumnName(mapp::HistoryColumn);
 QString historySortDescription(const std::vector<mapp::HistorySort>&, bool reverse);
 } // namespace desktop

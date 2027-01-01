@@ -157,6 +157,7 @@ class Project {
     import_events(std::istream& source, const events::Review& review = {}, har::Limits limits = {},
                   std::stop_token stop = {});
     [[nodiscard]] std::optional<EventRevision> latest_events() const;
+    [[nodiscard]] std::vector<EventRevision> event_revisions() const;
     [[nodiscard]] events::Transcript load_events(const EventRevision& revision) const;
 
     // Live proxy journal and frozen pair revisions use distinct tables from
