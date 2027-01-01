@@ -66,6 +66,7 @@ target_include_directories(mapp_evidence PUBLIC libs/evidence/include)
 target_link_libraries(mapp_evidence PUBLIC mapp_model PRIVATE mapp_compare mapp_import OpenSSL::Crypto)
 add_dependencies(mapp_evidence mapp_openssl_build)
 target_sources(mapp_evidence PRIVATE libs/evidence/src/frame.cpp libs/evidence/src/export_review.cpp)
+target_sources(mapp_evidence PRIVATE libs/evidence/src/verify.cpp)
 
 add_library(mapp_proxy STATIC libs/proxy/src/listener.cpp libs/proxy/src/access.cpp
     libs/proxy/src/ca.cpp libs/proxy/src/scope.cpp libs/proxy/src/upstream.cpp
@@ -307,6 +308,12 @@ if(BUILD_TESTING)
     add_executable(test_bundle_review tests/bundle_review.cpp)
     target_link_libraries(test_bundle_review PRIVATE mapp_evidence)
     add_test(NAME bundle_review COMMAND test_bundle_review)
+
+    add_executable(test_bundle_verify tests/bundle_verify.cpp)
+    target_link_libraries(test_bundle_verify PRIVATE mapp_evidence)
+    add_test(NAME bundle_verify COMMAND test_bundle_verify)
+    set_tests_properties(bundle_verify PROPERTIES WORKING_DIRECTORY
+        "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/bundle-v1/DIFF-01.mappbundle")
 
     add_executable(test_bundle_frame tests/bundle_frame.cpp)
     target_link_libraries(test_bundle_frame PRIVATE mapp_evidence)

@@ -7,6 +7,7 @@ enum class FrameError {
     unsupported_version,
     invalid_inventory,
     member_count,
+    missing_input,
     duplicate_name,
     invalid_name,
     invalid_length,

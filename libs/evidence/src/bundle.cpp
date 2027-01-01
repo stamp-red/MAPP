@@ -26,8 +26,7 @@ std::optional<std::string> content_digest(std::string_view bytes) {
     return text;
 }
 
-namespace {
-std::string manifest(bool reviewed) {
+std::string detail::manifest(bool reviewed) {
     constexpr auto pin = profile_pin(SavedProfile::lines_v1);
     std::string text = "mappbundle 1\nprofile lines-v1\noptions ";
     text += pin.options;
@@ -36,7 +35,8 @@ std::string manifest(bool reviewed) {
     return text;
 }
 
-std::string result_text(std::size_t left, std::size_t right, std::size_t retained) {
+std::string detail::result_text(Counts counts) {
+    const auto [left, right, retained] = counts;
     const bool agree =
         describe(lines_outcome(left, right, retained)).conclusion == Conclusion::agree;
     std::string text = "completion exact\n";
@@ -49,8 +49,9 @@ std::string result_text(std::size_t left, std::size_t right, std::size_t retaine
     return text;
 }
 
+namespace {
 Serialization encode(const ApprovedLines& selection, std::string_view result) {
-    const auto rules = manifest(selection.reviewed_commentary.has_value());
+    const auto rules = detail::manifest(selection.reviewed_commentary.has_value());
     const std::array<std::pair<std::string_view, std::string_view>, max_members> files{{
         {"manifest.txt", rules},
         {"left.txt", *selection.left},
@@ -108,8 +109,7 @@ Serialization serialize(const ApprovedLines& selection) {
     const auto measured = detail::measure(selection.left, selection.right);
     if (const auto* error = std::get_if<SerializeError>(&measured))
         return *error;
-    const auto [left, right, retained] = std::get<detail::Counts>(measured);
-    return encode(selection, result_text(left, right, retained));
+    return encode(selection, detail::result_text(std::get<detail::Counts>(measured)));
 }
 
 std::variant<detail::Counts, SerializeError>

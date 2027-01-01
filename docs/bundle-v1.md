@@ -106,7 +106,7 @@ Run `cmake --build --preset core-debug --target test_bundle_review` and `ctest -
 
 The reader's exit status describes reproduction. A matching result returns 0 even when the comparison concludes `different`. A conflicting result returns 1. Invalid input or an unsupported manifest returns 2, missing members or exceeded budgets return 3, and storage failures return 4. Only successful reproduction prints the computed answer.
 
-This prototype checks a stable local directory. It does not unpack archives, verify authorship, authenticate commentary, or detect changes that leave the comparison unchanged. The standalone reader still takes a directory. The [full verifier](../ROADMAP.md#portable-evidence-format) is a separate task.
+The standalone reader checks a stable local directory. It does not unpack archives, verify authorship, authenticate commentary, or detect changes that leave the comparison unchanged. To check the member digests too, use the [frame verifier](#verify-a-frame-offline).
 
 ## Canonical frame
 
@@ -153,6 +153,32 @@ These checks establish structure only. They leave the supplied digest values, pr
 cmake --preset core-debug
 cmake --build --preset core-debug --target test_bundle_frame
 ctest --preset core-debug -R '^bundle_frame$' --no-tests=error
+```
+
+## Verify a frame offline
+
+Pass the bounded frame bytes to [`mapp::evidence::verify_frame`](../libs/evidence/include/mapp/verify.hpp). The library uses only the supplied bytes and the built-in Lines v1 rules. It returns a report without retaining the inputs. A successful reproduction means that the entire stored result, including the explanation, matches the new calculation. The delivery example reproduces successfully even though its two sequences differ.
+
+| What the recipient finds | Structure | Member digests | Reproduction |
+| --- | --- | --- | --- |
+| Original delivery frame | Valid | Match | Matches the stored difference |
+| Missing sequence entry and payload | Missing input | Unchecked | Unchecked |
+| Unknown profile or options with matching digests | Valid | Match | Unsupported profile |
+| Changed text with its old digest | Valid | Mismatch | Unchecked |
+| Wrong stored count with updated digests | Valid | Match | Disagreement |
+
+Check `frame_error` first. An absent sequence has no inventory row. An empty sequence has a row and zero bytes. A truncated payload fails the size check. A newer bundle requires [read-only inspection](#inspect-newer-bundles). No rejected frame proceeds to digest checks.
+
+For a valid v1 frame, `integrity` covers every member, including reviewed commentary. After all digests match, the verifier checks the exact profile and options before repeating the comparison. `reproduction` reports whether the saved result matches. `recomputed` contains the new outcome even if the stored result disagrees.
+
+**Author identity remains unverified in every case.** The inventory travels with the contents. A matching digest helps detect accidental changes but cannot identify who supplied the frame. Use `explanation()` to show the finding and this limitation together.
+
+Run the [offline verification tests](../tests/bundle_verify.cpp) against the public fixture.
+
+```sh
+cmake --preset core-debug
+cmake --build --preset core-debug --target test_bundle_verify
+ctest --preset core-debug -R '^bundle_verify$' --no-tests=error --output-on-failure
 ```
 
 ## Inspect newer bundles

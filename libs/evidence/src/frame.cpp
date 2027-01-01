@@ -92,14 +92,16 @@ FrameInspection inspect_frame(std::string_view bytes) {
     if (take(header, '\n') != "mapp-frame 1")
         return FrameError::unsupported_version;
     const auto entries = take(header, '\n');
-    if (entries != "entries 4" && entries != "entries 5")
+    if (entries.size() != 9 || !entries.starts_with("entries ") || entries.back() < '2' ||
+        entries.back() > '5')
         return FrameError::member_count;
-    const std::size_t count = entries == "entries 5" ? 5 : 4;
+    const auto count = static_cast<std::size_t>(entries.back() - '0');
 
     // First pass only touches the bounded inventory. No payload is exposed until
     // every range fits and the final one ends exactly at the end of the frame.
     SerializedBundle bundle;
     std::size_t offset = end + 2;
+    std::size_t next = 0;
     for (std::size_t i = 0; i < count; ++i) {
         auto row = take(header, '\n');
         if (row.empty())
@@ -109,8 +111,13 @@ FrameInspection inspect_frame(std::string_view bytes) {
         const auto name = take(row, ' ');
         if (std::ranges::any_of(bundle.members, [&](const auto& m) { return m.name == name; }))
             return FrameError::duplicate_name;
-        if (name != names[i])
+        // Recognize a gap in the input roles for diagnosis only. A missing
+        // sequence always stops inspection before any content is decoded.
+        while ((next == 1 || next == 2) && name != names[next])
+            ++next;
+        if (next >= names.size() || name != names[next])
             return FrameError::invalid_name;
+        ++next;
         const auto length = take(row, ' ');
         if (length.empty() || (length.size() > 1 && length.front() == '0'))
             return FrameError::invalid_length;
@@ -128,10 +135,12 @@ FrameInspection inspect_frame(std::string_view bytes) {
         bundle.members.push_back({std::string(name), offset, size, std::string(row)});
         offset += size;
     }
-    if (!header.empty())
+    if (!header.empty() || next < 4)
         return FrameError::member_count;
     if (offset != bytes.size())
         return FrameError::size_mismatch;
+    if (next != count)
+        return FrameError::missing_input;
 
     std::optional<unsigned> version;
     for (const auto& entry : bundle.members) {
