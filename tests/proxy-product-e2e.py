@@ -231,7 +231,9 @@ def report_proxy_response_timeout(product, origin, scheme, method, path, started
                              ("state", "interception_enabled", "active",
                               "pending_intercepts", "capture_enabled", "generation",
                               "capture_failures", "capture_admission_failures",
-                              "last_upstream_error")}
+                              "last_upstream_error", "response_header_writes_started",
+                              "response_header_writes_completed",
+                              "response_header_writes_failed")}
         elif label == "intercept":
             report[label] = {"queued_count": len(value.get("queued", [])),
                              "available": value.get("available")}
@@ -2729,6 +2731,11 @@ class ProductUpstreamTests(unittest.TestCase):
                             self.assertEqual(relay.accepted_connections(), 2)
                             self.assertEqual(relay.dial_attempts(), 2)
                             self.assertEqual(origin.accepted_connections("http"), 2)
+                            delivery = product.command("STATUS", "status")
+                            self.assertEqual((delivery["response_header_writes_started"],
+                                              delivery["response_header_writes_completed"],
+                                              delivery["response_header_writes_failed"]),
+                                             (2, 2, 0))
                             self.assertEqual([attempt.target_port for attempt in
                                               relay.transcript.snapshot()], [port, port])
                             self.assertTrue(all(attempt.auth_ok and attempt.connected and

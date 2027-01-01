@@ -680,6 +680,9 @@ struct Run : std::enable_shared_from_this<Run> {
     std::atomic<std::size_t> route_excluded{0};
     std::atomic<std::size_t> capture_excluded{0};
     std::atomic<std::size_t> response_capture_excluded{0};
+    std::atomic<std::size_t> response_header_writes_started{0};
+    std::atomic<std::size_t> response_header_writes_completed{0};
+    std::atomic<std::size_t> response_header_writes_failed{0};
     std::atomic<std::size_t> opaque_passthrough{0};
     std::atomic<TlsDiagnostic> last_tls_diagnostic{TlsDiagnostic::none};
     std::atomic<UpstreamError> last_upstream_error{UpstreamError::none};
@@ -2377,6 +2380,8 @@ void Session::write_response(bool interim) {
     auto self = shared_from_this();
     response_serializer =
         std::make_unique<http::response_serializer<http::dynamic_body>>(*response);
+    if (auto run = owner.lock())
+        run->response_header_writes_started.fetch_add(1, std::memory_order_relaxed);
     with_client_stream([&](auto& stream) {
         http::async_write_header(
             stream, *response_serializer,
@@ -2384,6 +2389,11 @@ void Session::write_response(bool interim) {
                 if (self->closed)
                     return;
                 self->response_serializer.reset();
+                if (auto run = self->owner.lock()) {
+                    auto& count = header_error ? run->response_header_writes_failed
+                                               : run->response_header_writes_completed;
+                    count.fetch_add(1, std::memory_order_relaxed);
+                }
                 if (header_error) {
                     self->close();
                     return;
@@ -2708,6 +2718,12 @@ StartResult Listener::start(const ListenerConfig& config) {
             current.capture_excluded = impl_->run->capture_excluded.load(std::memory_order_acquire);
             current.response_capture_excluded =
                 impl_->run->response_capture_excluded.load(std::memory_order_acquire);
+            current.response_header_writes_started =
+                impl_->run->response_header_writes_started.load(std::memory_order_acquire);
+            current.response_header_writes_completed =
+                impl_->run->response_header_writes_completed.load(std::memory_order_acquire);
+            current.response_header_writes_failed =
+                impl_->run->response_header_writes_failed.load(std::memory_order_acquire);
             current.opaque_passthrough =
                 impl_->run->opaque_passthrough.load(std::memory_order_acquire);
             current.last_upstream_error =
@@ -2946,6 +2962,12 @@ ListenerStatus Listener::status() const {
         result.capture_excluded = impl_->run->capture_excluded.load(std::memory_order_acquire);
         result.response_capture_excluded =
             impl_->run->response_capture_excluded.load(std::memory_order_acquire);
+        result.response_header_writes_started =
+            impl_->run->response_header_writes_started.load(std::memory_order_acquire);
+        result.response_header_writes_completed =
+            impl_->run->response_header_writes_completed.load(std::memory_order_acquire);
+        result.response_header_writes_failed =
+            impl_->run->response_header_writes_failed.load(std::memory_order_acquire);
         result.opaque_passthrough =
             impl_->run->opaque_passthrough.load(std::memory_order_acquire);
         if (result.state == ListenerState::running &&
@@ -3506,6 +3528,12 @@ StopOutcome Listener::stop(std::chrono::milliseconds grace) {
         impl_->snapshot.capture_excluded = run->capture_excluded.load(std::memory_order_acquire);
         impl_->snapshot.response_capture_excluded =
             run->response_capture_excluded.load(std::memory_order_acquire);
+        impl_->snapshot.response_header_writes_started =
+            run->response_header_writes_started.load(std::memory_order_acquire);
+        impl_->snapshot.response_header_writes_completed =
+            run->response_header_writes_completed.load(std::memory_order_acquire);
+        impl_->snapshot.response_header_writes_failed =
+            run->response_header_writes_failed.load(std::memory_order_acquire);
         impl_->snapshot.opaque_passthrough =
             run->opaque_passthrough.load(std::memory_order_acquire);
         impl_->snapshot.port = 0;

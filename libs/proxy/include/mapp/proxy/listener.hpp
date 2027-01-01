@@ -112,6 +112,9 @@ struct ListenerStatus {
     std::size_t route_excluded = 0;
     std::size_t capture_excluded = 0;
     std::size_t response_capture_excluded = 0;
+    std::size_t response_header_writes_started = 0;
+    std::size_t response_header_writes_completed = 0;
+    std::size_t response_header_writes_failed = 0;
     std::size_t opaque_passthrough = 0;
     std::size_t capture_failures = 0;
     std::size_t capture_admission_failures = 0;

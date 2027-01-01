@@ -1061,6 +1061,9 @@ void write_status(const proxy::ListenerStatus& status, const ServeOptions& optio
               << ",\"route_excluded\":" << status.route_excluded
               << ",\"capture_excluded\":" << status.capture_excluded
               << ",\"response_capture_excluded\":" << status.response_capture_excluded
+              << ",\"response_header_writes_started\":" << status.response_header_writes_started
+              << ",\"response_header_writes_completed\":" << status.response_header_writes_completed
+              << ",\"response_header_writes_failed\":" << status.response_header_writes_failed
               << ",\"opaque_passthrough\":" << status.opaque_passthrough
               << ",\"capture_failures\":" << status.capture_failures
               << ",\"capture_admission_failures\":" << status.capture_admission_failures
