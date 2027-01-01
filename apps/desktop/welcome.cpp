@@ -135,6 +135,8 @@ void Workspace::showWelcome() {
             type.setBold(!row);
             control->setFont(type);
             auto* action = commands.action(id);
+            control->setAccessibleName(text.trimmed());
+            control->setAccessibleDescription(action->text());
             connect(control, &QPushButton::clicked, action, &QAction::trigger);
             if (row == 1)
                 connect(control, &QPushButton::clicked, this, &Workspace::compareInitialPair);

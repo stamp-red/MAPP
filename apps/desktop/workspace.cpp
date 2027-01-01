@@ -199,7 +199,8 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
         };
         QObject::connect(action, &QAction::changed, b, updateLabel);
         updateLabel();
-        b->setAccessibleName(action->text());
+        b->setAccessibleName(text);
+        b->setAccessibleDescription(action->text());
         b->setFocusPolicy(Qt::StrongFocus);
         layout->addWidget(b);
         return b;

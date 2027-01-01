@@ -104,7 +104,9 @@ class CommandButton final : public QToolButton {
     CommandButton(QAction* action, QString title, Glyph image)
         : shape(image), caption(std::move(title)) {
         setDefaultAction(action);
-        setAccessibleName(action->text());
+        setAccessibleName(caption.isEmpty() ? action->text() : caption);
+        if (!caption.isEmpty())
+            setAccessibleDescription(action->text());
         setFocusPolicy(Qt::StrongFocus);
         setIconSize(shape == Glyph::ring ? QSize(26, 26) : QSize(19, 19));
         setToolButtonStyle(caption.isEmpty() ? Qt::ToolButtonIconOnly

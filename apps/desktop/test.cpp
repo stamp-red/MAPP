@@ -799,6 +799,20 @@ void DesktopTest::welcome() {
     auto* historyTab = w.findChild<QToolButton*>("navHistory");
     auto* compareTab = w.findChild<QToolButton*>("navCompare");
     QVERIFY(create && example && historyTab && compareTab);
+    QCOMPARE(create->accessibleName(), "New project");
+    QCOMPARE(w.findChild<QToolButton*>("welcomeSettings")->accessibleName(), "Preferences");
+    QCOMPARE(historyTab->accessibleName(), "History");
+    QCOMPARE(compareTab->accessibleName(), "Compare");
+    QCOMPARE(compareTab->accessibleDescription(), "Next comparison region");
+    QStringList pins;
+    for (auto* button : w.findChildren<QToolButton*>()) {
+        if (button->text() == "Pin A" || button->text() == "Pin B") {
+            QCOMPARE(button->accessibleName(), button->text());
+            QCOMPARE(button->accessibleDescription(), button->defaultAction()->text());
+            pins.append(button->text());
+        }
+    }
+    QCOMPARE(pins.size(), 2);
     QVERIFY(create->hasFocus());
     QVERIFY(!history->isVisible());
     capture(w, "welcome");
