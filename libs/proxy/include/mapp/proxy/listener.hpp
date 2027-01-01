@@ -81,6 +81,9 @@ struct ListenerConfig {
     // The label is a bounded caller-provided source name, not a credential.
     std::shared_ptr<mapp::LiveCapture> capture;
     std::string capture_source_label = "proxy";
+    // Explicit per-project session opt-in. Logical WS payload is otherwise
+    // omitted from capture; each retained side is capped at 64 KiB.
+    bool websocket_retain_payload = false;
 };
 
 struct ListenerStatus {

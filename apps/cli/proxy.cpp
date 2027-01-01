@@ -50,13 +50,15 @@ constexpr std::string_view proxy_usage =
     "Usage: mapp proxy serve --project FILE --bearer-file FILE --http-origin PORT "
     "[--https-origin PORT --origin-ca FILE --ca-store DIR --public-ca FILE] "
     "[--scope-file FILE] [--upstream-file FILE] [--expected-project-id ID] "
-    "[--intercept-queue-limit N] [--intercept-timeout-ms N]\n"
+    "[--intercept-queue-limit N] [--intercept-timeout-ms N] "
+    "[--ws-retain-payload yes]\n"
     "       mapp proxy reopen --project FILE --revision NUMBER\n"
+    "       mapp proxy ws-reopen --project FILE\n"
     "       mapp proxy credential put-upstream --project FILE --ref ID --source-file FILE\n"
     "       mapp proxy credential put-identity --project FILE --ref ID "
     "--certificate-file FILE --key-file FILE\n"
     "       mapp proxy credential erase-upstream|erase-identity --project FILE --ref ID\n"
-    "Commands while serving: STATUS, SCOPE, HISTORY, FILTER TEXT, CLEAR, "
+    "Commands while serving: STATUS, SCOPE, HISTORY, WS HISTORY, FILTER TEXT, CLEAR, "
     "INTERCEPT ON|OFF|LIST|VIEW ID REV|PREPARE ID REV|EDIT ID REV ...|"
     "FORWARD ID|DROP ID|FORWARD ALL|DROP ALL, "
     "STOP, START, FREEZE, QUIT\n"
@@ -75,6 +77,7 @@ struct ServeOptions {
     fs::path upstream_file;
     std::size_t intercept_queue_limit = 16;
     std::chrono::milliseconds intercept_timeout{30000};
+    bool ws_retain_payload = false;
 };
 
 #ifdef _WIN32
@@ -270,6 +273,7 @@ bool parse_serve(int argc, char** argv, ServeOptions& options) {
     bool https = false, origin_ca = false, ca_store = false, public_ca = false, scope_file = false;
     bool upstream_file = false, expected_project_id = false;
     bool intercept_queue_limit = false, intercept_timeout = false;
+    bool ws_retain_payload = false;
     for (int index = 3; index + 1 < argc; index += 2) {
         const std::string_view name(argv[index]);
         const std::string_view value(argv[index + 1]);
@@ -331,6 +335,9 @@ bool parse_serve(int argc, char** argv, ServeOptions& options) {
                 return false;
             options.intercept_timeout = std::chrono::milliseconds(parsed);
             intercept_timeout = true;
+        } else if (name == "--ws-retain-payload" && !ws_retain_payload && value == "yes") {
+            options.ws_retain_payload = true;
+            ws_retain_payload = true;
         } else {
             return false;
         }
@@ -1342,6 +1349,79 @@ std::optional<std::string> base64_decode(std::string_view input) {
     return output;
 }
 
+std::string_view ws_availability_name(LiveWsAvailability state) {
+    switch (state) {
+    case LiveWsAvailability::none: return "none";
+    case LiveWsAvailability::retained: return "retained";
+    case LiveWsAvailability::omitted_by_policy: return "omitted-by-policy";
+    case LiveWsAvailability::truncated_by_limit: return "truncated-by-limit";
+    }
+    return "none";
+}
+
+std::string_view ws_outcome_name(LiveWsOutcome state) {
+    switch (state) {
+    case LiveWsOutcome::in_flight: return "in-flight";
+    case LiveWsOutcome::forwarded: return "forwarded";
+    case LiveWsOutcome::dropped: return "dropped";
+    case LiveWsOutcome::cancelled: return "cancelled";
+    case LiveWsOutcome::incomplete: return "incomplete";
+    }
+    return "incomplete";
+}
+
+void write_ws_snapshot(const LiveWsSnapshot& snapshot, std::string_view event,
+                       std::size_t max_rows = 512) {
+    const auto start = snapshot.messages.size() > max_rows
+        ? snapshot.messages.size() - max_rows : 0;
+    std::cout << "{\"event\":";
+    quote(std::cout, event);
+    std::cout << ",\"evicted\":" << snapshot.evicted
+              << ",\"retained\":" << snapshot.messages.size()
+              << ",\"visible\":" << snapshot.messages.size() - start
+              << ",\"rows\":[";
+    const char* separator = "";
+    for (std::size_t index = start; index < snapshot.messages.size(); ++index) {
+        const auto& row = snapshot.messages[index];
+        std::cout << separator << "{\"id\":" << row.id
+                  << ",\"connection_id\":" << row.connection_id
+                  << ",\"exchange_id\":" << row.exchange_id
+                  << ",\"ordinal\":" << row.ordinal
+                  << ",\"direction\":";
+        quote(std::cout, row.direction == LiveWsDirection::client_to_origin
+                             ? "client-to-origin" : "origin-to-client");
+        std::cout << ",\"kind\":";
+        quote(std::cout, row.text ? "text" : "binary");
+        std::cout << ",\"original_size\":" << row.original_size
+                  << ",\"transmitted_size\":" << row.transmitted_size
+                  << ",\"original_availability\":";
+        quote(std::cout, ws_availability_name(row.original_availability));
+        std::cout << ",\"transmitted_availability\":";
+        quote(std::cout, ws_availability_name(row.transmitted_availability));
+        std::cout << ",\"original_base64\":";
+        if (row.original_availability == LiveWsAvailability::retained ||
+            row.original_availability == LiveWsAvailability::truncated_by_limit)
+            quote(std::cout, base64_encode(row.original_content));
+        else
+            std::cout << "null";
+        std::cout << ",\"transmitted_base64\":";
+        if (row.transmitted_availability == LiveWsAvailability::retained ||
+            row.transmitted_availability == LiveWsAvailability::truncated_by_limit)
+            quote(std::cout, base64_encode(row.transmitted_content));
+        else
+            std::cout << "null";
+        std::cout << ",\"outcome\":";
+        quote(std::cout, ws_outcome_name(row.outcome));
+        std::cout << ",\"started_ms\":" << row.started_at.time_since_epoch().count()
+                  << ",\"duration_ms\":";
+        if (row.duration_ms) std::cout << *row.duration_ms;
+        else std::cout << "null";
+        std::cout << '}';
+        separator = ",";
+    }
+    std::cout << "]}\n" << std::flush;
+}
+
 std::string_view edit_error_name(proxy::InterceptEditError error) {
     using proxy::InterceptEditError;
     switch (error) {
@@ -1498,6 +1578,7 @@ int serve(const ServeOptions& options) {
     config.idle_timeout = std::chrono::seconds(5);
     config.intercept_queue_limit = options.intercept_queue_limit;
     config.intercept_timeout = options.intercept_timeout;
+    config.websocket_retain_payload = options.ws_retain_payload;
     proxy::AccessConfig access;
     access.project_id = config.project_id;
     access.generation = config.generation;
@@ -1643,6 +1724,10 @@ int serve(const ServeOptions& options) {
                     write_error("invalid-scope-preview");
             } else if (command == "HISTORY DESKTOP") {
                 write_desktop_snapshot(history->snapshot());
+            } else if (command == "WS HISTORY") {
+                write_ws_snapshot(history->ws_snapshot(), "ws-history");
+            } else if (command == "WS HISTORY DESKTOP") {
+                write_ws_snapshot(history->ws_snapshot(), "ws-history", 16);
             } else if (command == "HISTORY" || command == "CLEAR" ||
                        command.starts_with("FILTER ")) {
                 if (command == "CLEAR")
@@ -1719,6 +1804,15 @@ int reopen(const fs::path& project_file, std::int64_t revision_number) {
     return 0;
 }
 
+int ws_reopen(const fs::path& project_file) {
+    const auto safe = private_existing_project_path(project_file);
+    if (!safe)
+        return 2;
+    Project project(*safe, Project::Open::existing);
+    write_ws_snapshot(project.live_ws_journal(), "ws-reopened");
+    return 0;
+}
+
 int credential_command(int argc, char** argv) {
     if (argc < 8 || std::string_view(argv[4]) != "--project" ||
         std::string_view(argv[6]) != "--ref" ||
@@ -1792,6 +1886,9 @@ int proxy_main(int argc, char** argv) {
         }
         if (std::string_view(argv[2]) == "credential" && argc >= 4)
             return credential_command(argc, argv);
+        if (std::string_view(argv[2]) == "ws-reopen" && argc == 5 &&
+            std::string_view(argv[3]) == "--project")
+            return ws_reopen(argv[4]);
         if (std::string_view(argv[2]) == "reopen" && argc == 7 &&
             std::string_view(argv[3]) == "--project" &&
             std::string_view(argv[5]) == "--revision") {

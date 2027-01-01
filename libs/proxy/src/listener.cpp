@@ -7,6 +7,8 @@
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 #include <boost/beast/http/chunk_encode.hpp>
+#include <boost/beast/websocket.hpp>
+#include <boost/beast/websocket/ssl.hpp>
 
 #include <algorithm>
 #include <array>
@@ -15,6 +17,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <exception>
+#include <functional>
 #include <fstream>
 #include <future>
 #include <map>
@@ -29,6 +32,7 @@
 #include <vector>
 
 #include <openssl/pem.h>
+#include <openssl/evp.h>
 #include <openssl/x509_vfy.h>
 #include <openssl/x509v3.h>
 #include <nghttp2/nghttp2.h>
@@ -42,6 +46,7 @@ namespace {
 namespace asio = boost::asio;
 namespace beast = boost::beast;
 namespace http = beast::http;
+namespace websocket = beast::websocket;
 namespace ssl = asio::ssl;
 using tcp = asio::ip::tcp;
 using TlsStream = ssl::stream<tcp::socket&>;
@@ -53,6 +58,8 @@ constexpr std::size_t max_header_bytes = 64 * 1024;
 // one fixed body buffer and the next read waits for the preceding write.
 constexpr std::size_t transfer_chunk_bytes = 16 * 1024;
 constexpr std::size_t max_intercept_body_bytes = 1024 * 1024;
+constexpr std::size_t max_ws_message_bytes = 1024 * 1024;
+constexpr std::size_t max_ws_retained_bytes = 64 * 1024;
 constexpr std::uint64_t max_transfer_body_bytes = 128 * 1024 * 1024;
 constexpr std::size_t max_buffered_forwarding_connections = 16;
 std::atomic<std::uint64_t> next_intercept_id{1};
@@ -108,6 +115,57 @@ bool serialize_queued_header(http::message<is_request, http::dynamic_body>& mess
 }
 
 std::string lower_ascii(std::string_view value);
+
+bool has_header_token(std::string_view value, std::string_view required) {
+    while (!value.empty()) {
+        const auto end = value.find(',');
+        auto token = value.substr(0, end);
+        while (!token.empty() && (token.front() == ' ' || token.front() == '\t'))
+            token.remove_prefix(1);
+        while (!token.empty() && (token.back() == ' ' || token.back() == '\t'))
+            token.remove_suffix(1);
+        if (lower_ascii(token) == required)
+            return true;
+        if (end == std::string_view::npos)
+            return false;
+        value.remove_prefix(end + 1);
+    }
+    return false;
+}
+
+template <class Body, class Fields>
+bool valid_websocket_upgrade(const http::message<true, Body, Fields>& request) {
+    if (request.version() != 11 || request.method() != http::verb::get ||
+        request.base().count(http::field::host) != 1 ||
+        request.base().count(http::field::upgrade) != 1 ||
+        request.base().count(http::field::connection) != 1 ||
+        request.base().count("Sec-WebSocket-Key") != 1 ||
+        request.base().count("Sec-WebSocket-Version") != 1 ||
+        request.base().count(http::field::content_length) != 0 ||
+        request.base().count(http::field::transfer_encoding) != 0 ||
+        request.base().count(http::field::trailer) != 0 ||
+        request.base().count(http::field::expect) != 0 ||
+        request.base().count("Sec-WebSocket-Accept") != 0)
+        return false;
+    const auto upgrade = request.base()[http::field::upgrade];
+    const auto connection = request.base()[http::field::connection];
+    const auto version = request.base()["Sec-WebSocket-Version"];
+    const auto key = request.base()["Sec-WebSocket-Key"];
+    if (lower_ascii({upgrade.data(), upgrade.size()}) != "websocket" ||
+        !has_header_token({connection.data(), connection.size()}, "upgrade") ||
+        std::string_view(version.data(), version.size()) != "13" ||
+        key.size() != 24 || key[22] != '=' || key[23] != '=')
+        return false;
+    for (std::size_t index = 0; index < 22; ++index) {
+        const auto c = key[index];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+              (c >= '0' && c <= '9') || c == '+' || c == '/'))
+            return false;
+    }
+    unsigned char decoded[18]{};
+    return EVP_DecodeBlock(decoded,
+        reinterpret_cast<const unsigned char*>(key.data()), 24) == 18;
+}
 
 std::string bounded_queue_target(std::string_view target) {
     // The wire target is a byte sequence. A 512-byte slice can split UTF-8,
@@ -505,6 +563,7 @@ void strip_hop_by_hop(http::fields& fields) {
 struct Run;
 struct H2ClientConnection;
 struct H2Stream;
+struct WsBridge;
 
 struct Session : std::enable_shared_from_this<Session> {
     std::weak_ptr<Run> owner;
@@ -518,6 +577,7 @@ struct Session : std::enable_shared_from_this<Session> {
     asio::steady_timer intercept_timer;
     const std::chrono::milliseconds idle_timeout;
     std::optional<std::uint64_t> intercept_id;
+    std::shared_ptr<WsBridge> ws_bridge;
     std::chrono::steady_clock::time_point paused_at{};
     std::optional<mapp::LiveOutcome> pause_failure_outcome;
     ScopePhase intercept_phase = ScopePhase::request;
@@ -618,6 +678,8 @@ struct Session : std::enable_shared_from_this<Session> {
     void refresh_idle_timer();
     void read_request();
     void handle_request_header();
+    void begin_websocket(const Authorization& authorized);
+    void handshake_websocket_origin();
     void read_request_body();
     void finish_request();
     bool maybe_pause(ScopePhase phase, const ScopeInput& input);
@@ -694,6 +756,134 @@ struct Session : std::enable_shared_from_this<Session> {
     }
 };
 
+// Both peers use Beast's independent WebSocket state machines. Frame masking,
+// fragmentation, compression and control handling never pass through an HTTP
+// body parser. A peer owns one bounded logical-message read at a time.
+struct WsPeer {
+    using Handshake = std::function<void(const ErrorCode&, const websocket::response_type&)>;
+    using Accept = std::function<void(const ErrorCode&, const websocket::response_type&)>;
+    using Read = std::function<void(const ErrorCode&, bool, std::string)>;
+    using Write = std::function<void(const ErrorCode&)>;
+    virtual ~WsPeer() = default;
+    virtual void handshake(std::string host, std::string target,
+                           std::vector<mapp::LiveHeader> headers, Handshake done) = 0;
+    virtual void accept(websocket::request_type request, std::string prefetched,
+                        std::string subprotocol, Accept done) = 0;
+    virtual void read(Read done) = 0;
+    virtual void write(std::shared_ptr<std::string> bytes, bool text, Write done) = 0;
+    virtual void close(Write done) = 0;
+};
+
+template <class Next>
+struct WsPeerImpl final : WsPeer, std::enable_shared_from_this<WsPeerImpl<Next>> {
+    websocket::stream<Next&> stream;
+    beast::flat_buffer buffer{max_ws_message_bytes};
+    websocket::request_type server_request;
+    websocket::response_type client_response;
+    websocket::response_type server_response;
+
+    WsPeerImpl(Next& next, std::chrono::milliseconds idle) : stream(next) {
+        websocket::permessage_deflate deflate;
+        deflate.client_enable = true;
+        deflate.server_enable = true;
+        stream.set_option(deflate);
+        websocket::stream_base::timeout timeout;
+        timeout.handshake_timeout = std::chrono::seconds(10);
+        timeout.idle_timeout = idle;
+        timeout.keep_alive_pings = true;
+        stream.set_option(timeout);
+        stream.read_message_max(max_ws_message_bytes);
+        stream.auto_fragment(true);
+    }
+
+    void handshake(std::string host, std::string target,
+                   std::vector<mapp::LiveHeader> headers, Handshake done) override {
+        stream.set_option(websocket::stream_base::decorator(
+            [headers = std::move(headers)](websocket::request_type& request) {
+                for (const auto& header : headers)
+                    request.set(header.name, header.value);
+            }));
+        auto self = this->shared_from_this();
+        stream.async_handshake(client_response, host, target,
+            [self, done = std::move(done)](const ErrorCode& error) {
+                done(error, self->client_response);
+            });
+    }
+
+    void accept(websocket::request_type request, std::string prefetched,
+                std::string subprotocol, Accept done) override {
+        server_request = std::move(request);
+        stream.set_option(websocket::stream_base::decorator(
+            [this, subprotocol = std::move(subprotocol)](websocket::response_type& response) {
+                if (!subprotocol.empty())
+                    response.set("Sec-WebSocket-Protocol", subprotocol);
+                server_response = response;
+            }));
+        auto self = this->shared_from_this();
+        auto completed = [self, done = std::move(done)](const ErrorCode& error) {
+            done(error, self->server_response);
+        };
+        if (prefetched.empty())
+            stream.async_accept(server_request, std::move(completed));
+        else
+            stream.async_accept(asio::buffer(prefetched), std::move(completed));
+    }
+
+    void read(Read done) override {
+        auto self = this->shared_from_this();
+        stream.async_read(buffer,
+            [self, done = std::move(done)](const ErrorCode& error, std::size_t) {
+                if (error) {
+                    done(error, false, {});
+                    return;
+                }
+                const bool text = self->stream.got_text();
+                auto bytes = beast::buffers_to_string(self->buffer.data());
+                self->buffer.consume(self->buffer.size());
+                done(error, text, std::move(bytes));
+            });
+    }
+
+    void write(std::shared_ptr<std::string> bytes, bool text, Write done) override {
+        stream.text(text);
+        auto self = this->shared_from_this();
+        const auto output = asio::buffer(*bytes);
+        stream.async_write(output,
+            [self, bytes = std::move(bytes), done = std::move(done)](
+                const ErrorCode& error, std::size_t) { done(error); });
+    }
+
+    void close(Write done) override {
+        auto self = this->shared_from_this();
+        stream.async_close(websocket::close_code::normal,
+            [self, done = std::move(done)](const ErrorCode& error) { done(error); });
+    }
+};
+
+struct WsBridge : std::enable_shared_from_this<WsBridge> {
+    std::weak_ptr<Session> session;
+    std::shared_ptr<WsPeer> client;
+    std::shared_ptr<WsPeer> origin;
+    std::array<std::optional<mapp::LiveWsMessage>, 2> pending;
+    std::uint64_t next_ordinal = 1;
+    bool closed = false;
+    bool close_started = false;
+    bool client_closed = false;
+    bool origin_closed = false;
+
+    WsBridge(const std::shared_ptr<Session>& owner, std::shared_ptr<WsPeer> client_peer,
+             std::shared_ptr<WsPeer> origin_peer)
+        : session(owner), client(std::move(client_peer)), origin(std::move(origin_peer)) {}
+    void start();
+    void on_origin(const ErrorCode& error, const websocket::response_type& response);
+    void on_client(const ErrorCode& error, const websocket::response_type& response);
+    void read(std::size_t direction);
+    void on_read(std::size_t direction, const ErrorCode& error, bool text, std::string bytes);
+    void on_write(std::size_t direction, const ErrorCode& error, std::size_t size,
+                  std::string transmitted);
+    void finish(mapp::LiveOutcome outcome);
+};
+
 struct Run : std::enable_shared_from_this<Run> {
     asio::io_context context{1};
     tcp::acceptor acceptor{context};
@@ -721,6 +911,7 @@ struct Run : std::enable_shared_from_this<Run> {
     AllowedOrigin listener_endpoint;
     std::shared_ptr<mapp::LiveCapture> capture;
     std::string capture_source_label;
+    bool ws_retain_payload = false;
     std::shared_ptr<LocalCa> inspection_ca;
     std::optional<LocalCa::ListenerLease> inspection_lease;
     std::unique_ptr<ssl::context> origin_tls_context;
@@ -758,6 +949,7 @@ struct Run : std::enable_shared_from_this<Run> {
           scope(std::move(policy)), upstream_config(config.upstream),
           credential_provider(config.credential_provider),
           capture(config.capture), capture_source_label(config.capture_source_label),
+          ws_retain_payload(config.websocket_retain_payload),
           connection_limit(config.connection_limit), idle_timeout(config.idle_timeout) {
         if (config.forwarding_access && !config.forwarding_access->tls_inspection.empty()) {
             inspection_ca = config.inspection_ca;
@@ -2988,6 +3180,286 @@ Session::Session(std::shared_ptr<Run> run, std::size_t session_id, tcp::socket a
       client_buffer(max_header_bytes + transfer_chunk_bytes),
       upstream_buffer(max_header_bytes + transfer_chunk_bytes) {}
 
+void WsBridge::start() {
+    const auto owner = session.lock();
+    if (!owner || owner->closed || !owner->request || !owner->authorized_request) {
+        finish(mapp::LiveOutcome::incomplete);
+        return;
+    }
+    std::vector<mapp::LiveHeader> headers;
+    for (const auto& field : owner->request->base()) {
+        const auto name = lower_ascii({field.name_string().data(),
+                                       field.name_string().size()});
+        if (name == "host" || name == "connection" || name == "upgrade" ||
+            name == "proxy-authorization" || name == "proxy-connection" ||
+            name == "sec-websocket-key" || name == "sec-websocket-version" ||
+            name == "sec-websocket-extensions" || name == "content-length" ||
+            name == "transfer-encoding" || name == "trailer" || name == "te" ||
+            name == "keep-alive")
+            continue;
+        headers.push_back({std::string(field.name_string().data(),
+                                       field.name_string().size()),
+                           std::string(field.value().data(), field.value().size())});
+    }
+    const auto host = owner->request->base()[http::field::host];
+    const auto target = owner->authorized_request->origin_target;
+    auto self = shared_from_this();
+    origin->handshake(std::string(host.data(), host.size()), target, std::move(headers),
+        [self](const ErrorCode& error, const websocket::response_type& response) {
+            self->on_origin(error, response);
+        });
+}
+
+void WsBridge::on_origin(const ErrorCode& error,
+                         const websocket::response_type& origin_response) {
+    const auto owner = session.lock();
+    if (closed || !owner || owner->closed)
+        return;
+    if (error || origin_response.result() != http::status::switching_protocols) {
+        owner->send_error(http::status::bad_gateway);
+        return;
+    }
+    const auto selected = origin_response.base()["Sec-WebSocket-Protocol"];
+    const auto requested = owner->request->base()["Sec-WebSocket-Protocol"];
+    if (!selected.empty() &&
+        !has_header_token({requested.data(), requested.size()},
+                          lower_ascii({selected.data(), selected.size()}))) {
+        owner->send_error(http::status::bad_gateway);
+        return;
+    }
+    owner->capture_transmitted_request(true);
+    owner->response = std::make_unique<Response>();
+    owner->response->base() = origin_response.base();
+    owner->response->result(http::status::switching_protocols);
+    owner->response->version(11);
+    if (owner->scope && owner->capture_allowed) {
+        const auto decision = owner->scope->evaluate(
+            ScopeKind::capture, ScopePhase::response, owner->project_id, owner->generation,
+            owner->response_scope_input(*owner->response));
+        if (!decision.include) {
+            owner->response_capture_excluded = true;
+            if (auto run = owner->owner.lock())
+                run->response_capture_excluded.fetch_add(1, std::memory_order_relaxed);
+            if (owner->capture && owner->exchange_id && !owner->capture_gap) {
+                try { owner->capture->mark_response_capture_excluded(*owner->exchange_id); }
+                catch (...) { owner->capture_gap = true; owner->note_capture_failure(false); }
+            }
+        }
+    }
+    owner->capture_received_response(*owner->response, true);
+
+    websocket::request_type request;
+    request.base() = owner->request_parser->get().base();
+    request.method(http::verb::get);
+    request.target(owner->request_parser->get().target());
+    request.version(11);
+    std::string prefetched;
+    if (owner->client_buffer.size() != 0) {
+        if (!serialize_queued_header(*owner->request, prefetched) ||
+            owner->client_buffer.size() > transfer_chunk_bytes) {
+            owner->send_error(http::status::bad_request);
+            return;
+        }
+        const auto old = prefetched.size();
+        prefetched.resize(old + owner->client_buffer.size());
+        asio::buffer_copy(asio::buffer(prefetched.data() + old,
+                                      owner->client_buffer.size()),
+                          owner->client_buffer.data());
+        owner->client_buffer.consume(owner->client_buffer.size());
+    }
+    auto self = shared_from_this();
+    client->accept(std::move(request), std::move(prefetched),
+                   std::string(selected.data(), selected.size()),
+        [self](const ErrorCode& accepted, const websocket::response_type& delivered) {
+            self->on_client(accepted, delivered);
+        });
+}
+
+void WsBridge::on_client(const ErrorCode& error,
+                         const websocket::response_type& delivered) {
+    const auto owner = session.lock();
+    if (closed || !owner || owner->closed)
+        return;
+    if (error) {
+        finish(mapp::LiveOutcome::incomplete);
+        return;
+    }
+    owner->response->base() = delivered.base();
+    owner->response->result(http::status::switching_protocols);
+    owner->capture_delivered_response(true);
+    owner->request_parser.reset();
+    owner->timer.cancel();
+    read(0);
+    read(1);
+}
+
+void WsBridge::read(std::size_t direction) {
+    if (closed || close_started)
+        return;
+    auto self = shared_from_this();
+    (direction == 0 ? client : origin)->read(
+        [self, direction](const ErrorCode& error, bool text, std::string bytes) {
+            self->on_read(direction, error, text, std::move(bytes));
+        });
+}
+
+void WsBridge::on_read(std::size_t direction, const ErrorCode& error,
+                       bool text, std::string bytes) {
+    const auto owner = session.lock();
+    if (closed || !owner || owner->closed)
+        return;
+    if (error == websocket::error::closed) {
+        if (close_started)
+            return;
+        close_started = true;
+        auto self = shared_from_this();
+        (direction == 0 ? origin : client)->close([self](const ErrorCode& close_error) {
+            self->finish(close_error ? mapp::LiveOutcome::incomplete
+                                     : mapp::LiveOutcome::complete);
+        });
+        return;
+    }
+    if (error || bytes.size() > max_ws_message_bytes) {
+        finish(mapp::LiveOutcome::incomplete);
+        return;
+    }
+    const auto run = owner->owner.lock();
+    mapp::LiveWsMessage message;
+    message.project_id = owner->project_id;
+    message.generation = owner->generation;
+    message.connection_id = owner->id;
+    message.exchange_id = owner->exchange_id.value_or(0);
+    message.ordinal = next_ordinal++;
+    message.direction = direction == 0 ? mapp::LiveWsDirection::client_to_origin
+                                       : mapp::LiveWsDirection::origin_to_client;
+    message.text = text;
+    message.original_size = bytes.size();
+    message.started_at =
+        std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now());
+    if (run && run->ws_retain_payload && !owner->response_capture_excluded) {
+        message.original_content = bytes.substr(0, max_ws_retained_bytes);
+        message.original_availability = bytes.size() > max_ws_retained_bytes
+            ? mapp::LiveWsAvailability::truncated_by_limit
+            : mapp::LiveWsAvailability::retained;
+    }
+    if (owner->capture && owner->exchange_id && !owner->capture_gap) {
+        try {
+            message.id = owner->capture->ws_begin(message);
+            if (message.id == 0)
+                throw std::runtime_error("WS capture admission unavailable");
+            pending[direction] = message;
+        } catch (...) {
+            owner->note_capture_failure(true);
+            finish(mapp::LiveOutcome::incomplete);
+            return;
+        }
+    }
+    auto payload = std::make_shared<std::string>(std::move(bytes));
+    auto self = shared_from_this();
+    (direction == 0 ? origin : client)->write(payload, text,
+        [self, direction, payload](const ErrorCode& written) {
+            self->on_write(direction, written, payload->size(), *payload);
+        });
+}
+
+void WsBridge::on_write(std::size_t direction, const ErrorCode& error,
+                        std::size_t size, std::string transmitted) {
+    const auto owner = session.lock();
+    if (closed || !owner || owner->closed)
+        return;
+    if (error) {
+        finish(mapp::LiveOutcome::incomplete);
+        return;
+    }
+    if (pending[direction]) {
+        auto message = *pending[direction];
+        message.transmitted_size = size;
+        if (message.original_availability == mapp::LiveWsAvailability::retained ||
+            message.original_availability == mapp::LiveWsAvailability::truncated_by_limit) {
+            message.transmitted_content = transmitted.substr(0, max_ws_retained_bytes);
+            message.transmitted_availability = size > max_ws_retained_bytes
+                ? mapp::LiveWsAvailability::truncated_by_limit
+                : mapp::LiveWsAvailability::retained;
+        } else {
+            message.transmitted_availability = mapp::LiveWsAvailability::omitted_by_policy;
+        }
+        message.outcome = mapp::LiveWsOutcome::forwarded;
+        message.duration_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::system_clock::now() - message.started_at).count();
+        try { owner->capture->ws_finish(message.id, std::move(message)); }
+        catch (...) {
+            owner->note_capture_failure(false);
+            finish(mapp::LiveOutcome::incomplete);
+            return;
+        }
+        pending[direction].reset();
+    }
+    read(direction);
+}
+
+void WsBridge::finish(mapp::LiveOutcome outcome) {
+    if (closed)
+        return;
+    closed = true;
+    if (const auto owner = session.lock()) {
+        for (auto& row : pending) {
+            if (!row)
+                continue;
+            auto terminal = *row;
+            terminal.outcome = outcome == mapp::LiveOutcome::cancelled
+                ? mapp::LiveWsOutcome::cancelled : mapp::LiveWsOutcome::incomplete;
+            try { owner->capture->ws_finish(terminal.id, std::move(terminal)); }
+            catch (...) { owner->note_capture_failure(false); }
+            row.reset();
+        }
+        owner->finish_capture(outcome);
+        owner->close();
+    }
+}
+
+void Session::begin_websocket(const Authorization& authorized) {
+    authorized_request = authorized;
+    request = std::make_unique<Request>();
+    request->base() = request_parser->get().base();
+    request->method(http::verb::get);
+    request->target(request_parser->get().target());
+    request->version(11);
+    if (!admit_capture())
+        return;
+    request->target(authorized.origin_target);
+    request->base().erase(http::field::proxy_authorization);
+    request->base().erase(http::field::proxy_connection);
+    if (inspection_active) {
+        if (!origin_tls_ready || origin_h2 || !inspection_ca_unchanged()) {
+            send_error(http::status::bad_gateway);
+            return;
+        }
+        handshake_websocket_origin();
+    } else {
+        connect_authorized_origin(&Session::handshake_websocket_origin);
+    }
+}
+
+void Session::handshake_websocket_origin() {
+    if (closed || !upstream || (inspection_active && !upstream_tls)) {
+        send_error(http::status::bad_gateway);
+        return;
+    }
+    std::shared_ptr<WsPeer> client_peer;
+    std::shared_ptr<WsPeer> origin_peer;
+    if (inspection_active) {
+        client_peer = std::make_shared<WsPeerImpl<TlsStream>>(*client_tls, idle_timeout);
+        origin_peer = std::make_shared<WsPeerImpl<TlsStream>>(*upstream_tls, idle_timeout);
+    } else {
+        client_peer = std::make_shared<WsPeerImpl<tcp::socket>>(socket, idle_timeout);
+        origin_peer = std::make_shared<WsPeerImpl<tcp::socket>>(*upstream, idle_timeout);
+    }
+    ws_bridge = std::make_shared<WsBridge>(shared_from_this(), std::move(client_peer),
+                                           std::move(origin_peer));
+    try { ws_bridge->start(); }
+    catch (...) { send_error(http::status::bad_gateway); }
+}
+
 bool Session::apply_request_scope(const Authorization& authorized, std::string_view method,
                                   std::string_view target, bool inspected) {
     capture_allowed = true;
@@ -3357,8 +3829,9 @@ void Session::handle_request_header() {
         send_error(http::status::payload_too_large);
         return;
     }
-    if (header.base().count(http::field::upgrade) != 0) {
-        send_error(http::status::not_implemented);
+    const bool websocket_upgrade = header.base().count(http::field::upgrade) != 0;
+    if (websocket_upgrade && !valid_websocket_upgrade(header)) {
+        send_error(http::status::bad_request);
         return;
     }
     std::vector<std::string_view> credentials;
@@ -3396,9 +3869,17 @@ void Session::handle_request_header() {
         return;
     }
     const auto target = std::string_view(header.target().data(), header.target().size());
+    std::string normalized_target;
+    if (websocket_upgrade && target.size() >= 5 &&
+        lower_ascii(target.substr(0, 5)) == "ws://") {
+        normalized_target = "http://";
+        normalized_target.append(target.substr(5));
+    }
     const auto authorized =
         is_connect ? access->authorize_connect(project_id, generation, credentials, target, host)
-                   : access->authorize_http(project_id, generation, credentials, target, host);
+                   : access->authorize_http(project_id, generation, credentials,
+                         normalized_target.empty() ? target : std::string_view(normalized_target),
+                         host);
     if (!authorized) {
         switch (authorized.error) {
         case AccessError::missing_or_duplicate_credential:
@@ -3443,6 +3924,13 @@ void Session::handle_request_header() {
         } else {
             connect_tunnel();
         }
+        return;
+    }
+
+    if (websocket_upgrade) {
+        if (!apply_request_scope(authorized, "GET", authorized.origin_target, false))
+            return;
+        begin_websocket(authorized);
         return;
     }
 
@@ -4021,8 +4509,9 @@ void Session::handle_inspected_header() {
         send_error(http::status::payload_too_large);
         return;
     }
-    if (header.base().count(http::field::upgrade) != 0) {
-        send_error(http::status::not_implemented);
+    const bool websocket_upgrade = header.base().count(http::field::upgrade) != 0;
+    if (websocket_upgrade && !valid_websocket_upgrade(header)) {
+        send_error(http::status::bad_request);
         return;
     }
     std::vector<std::string_view> credentials;
@@ -4065,6 +4554,16 @@ void Session::handle_inspected_header() {
                                               header.method_string().size()),
                              inner.origin_target, true))
         return;
+    if (websocket_upgrade) {
+        if (origin_h2) {
+            // Extended CONNECT is not implemented. Never send an HTTP/1.1
+            // Upgrade onto the verified h2 origin connection.
+            send_error(http::status::not_implemented);
+            return;
+        }
+        begin_websocket(inner);
+        return;
+    }
     const auto trailers = declared_trailers(header);
     if (!trailers) {
         send_error(http::status::bad_request);
@@ -5247,6 +5746,10 @@ void Session::send_error(http::status status) {
 void Session::close() {
     if (closed)
         return;
+    if (ws_bridge && !ws_bridge->closed) {
+        ws_bridge->finish(mapp::LiveOutcome::cancelled);
+        return;
+    }
     closed = true;
     if (h2_connection) {
         h2_connection->shutdown();
