@@ -55,7 +55,7 @@ jobs:
           host: linux
           target: desktop
           arch: linux_gcc_64
-          archives: qtbase
+          archives: qtbase icu
           aqtversion: '==3.3.0'
           py7zrversion: '==1.1.0'
           cache: 'false'
