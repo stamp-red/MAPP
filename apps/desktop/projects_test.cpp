@@ -2329,8 +2329,9 @@ void ProjectTest::interruptedBackup() {
     QVERIFY(recovered.notes().empty());
     QVERIFY(!restoreBackup(newer, prefs, copy));
     QVERIFY(!restoreBackup(newer, prefs, source));
-    for (const auto& name : {"preferences.json.workspaces", "preferences.json.retention",
-                             "preferences.json.searches", ".mapp-writer-42"}) {
+    for (const auto& name :
+         {"preferences.json.workspaces", "preferences.json.retention", "preferences.json.searches",
+          "preferences.json.collections", ".mapp-writer-42"}) {
         const auto directory = root.filePath(name);
         QVERIFY(QDir().mkpath(directory));
         QVERIFY(!restoreBackup(newer, prefs, directory + "/copy.db"));
