@@ -153,6 +153,7 @@ class ProjectTest : public QObject {
     void errors();
     void migration();
     void notebook();
+    void collections();
     void reviewedCopy();
     void pinnedProfiles();
     void searchNavigation();
@@ -428,6 +429,10 @@ void ProjectTest::deleteProject() {
     const auto layout = prefs.workspacePath(id);
     const auto policy = prefs.retentionPath(id);
     const auto searches = prefs.searchPath(id);
+    const auto collectionFile = prefs.collectionPath(id);
+    QVERIFY(QDir().mkpath(QFileInfo(collectionFile).absolutePath()));
+    writeFile(collectionFile, "{\"version\":1,\"project\":\"" + QByteArray::fromStdString(id) +
+                                  "\",\"collections\":{\"Sample\":[]}}");
     QVERIFY(QDir().mkpath(QFileInfo(policy).absolutePath()));
     QVERIFY(QDir().mkpath(QFileInfo(searches).absolutePath()));
     writeFile(policy, "[1,500]");
@@ -498,6 +503,7 @@ void ProjectTest::deleteProject() {
     QCOMPARE(contents(prefs.storagePath()), settings);
     QVERIFY(!QFile::exists(policy));
     QVERIFY(!QFile::exists(searches));
+    QVERIFY(!QFile::exists(collectionFile));
     configBusy.unlock();
     remove->click();
     QTRY_VERIFY(!QApplication::activeModalWidget());
@@ -1232,6 +1238,237 @@ void ProjectTest::reviewedCopy() {
     QTRY_VERIFY(search->isActiveWindow());
     QCOMPARE(clipboard->text(), "Search previous");
     search->close();
+}
+
+void ProjectTest::collections() {
+    applyTheme();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    Preferences prefs(root.filePath("preferences.json"));
+    QVERIFY(prefs.edit("appearance.theme", Scope::user, "", std::string("dark")).isEmpty());
+    const auto path = root.filePath("delivery.db");
+    const auto old = root.filePath("old.db");
+    QString store;
+    {
+        mapp::Project file(QFile(path).filesystemFileName());
+        QVERIFY(file.save(texts("previous", "version")));
+        store = prefs.collectionPath(file.id());
+        QVERIFY(prefs.isStoragePath(store));
+    }
+    QVERIFY(QFile::copy(path, old));
+    auto pair = texts("Standard\nExpress", "Standard\nExpress");
+    pair.rows[0].route = pair.rows[1].route = "Delivery";
+    pair.rows[1].ordinal = 3;
+    pair.skipped = {{2, mapp::har::Reason::excluded}};
+    {
+        mapp::Project file(QFile(path).filesystemFileName());
+        const auto key = file.save(pair).value();
+        QCOMPARE(file.save_note({key,
+                                 1,
+                                 3,
+                                 {mapp::SavedProfile::lines_v1, false, false, 1, 1},
+                                 "Shipping options",
+                                 "Review team",
+                                 "checkout",
+                                 "Check the identical options in both deliveries."}),
+                 1);
+    }
+    const auto database = contents(path);
+    QPointer<QWidget> dialog;
+    QTableWidget* items = nullptr;
+    QComboBox *names = nullptr, *kind = nullptr, *source = nullptr;
+    QPlainTextEdit* preview = nullptr;
+    auto button = [&](QString id) { return dialog->findChild<QPushButton*>(id); };
+    auto open = [&](Workspace& w) {
+        focus(w);
+        QTest::keyClick(history(w), Qt::Key_G, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        dialog = QApplication::activeModalWidget();
+        QCOMPARE(dialog->objectName(), "collections");
+        QTRY_VERIFY(dialog->isActiveWindow());
+        items = dialog->findChild<QTableWidget*>("collectionItems");
+        names = dialog->findChild<QComboBox*>("collectionNames");
+        kind = dialog->findChild<QComboBox*>("collectionKind");
+        source = dialog->findChild<QComboBox*>("collectionObservation");
+        preview = dialog->findChild<QPlainTextEdit*>("collectionPreview");
+        QVERIFY(items && names && source && kind && preview);
+    };
+    auto name = [&](QString action, QString value) {
+        button(action)->click();
+        QTRY_VERIFY(qobject_cast<QInputDialog*>(QApplication::activeModalWidget()));
+        auto* prompt = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+        QTRY_VERIFY(prompt->isActiveWindow());
+        prompt->setTextValue(value);
+        prompt->accept();
+        QTRY_VERIFY(dialog->isActiveWindow());
+    };
+    auto reference = [&](int row) { return items->item(row, 3)->text(); };
+    {
+        Workspace w(prefs);
+        QVERIFY(w.openProject(path));
+        open(w);
+        QCOMPARE(names->count(), 0);
+        QVERIFY(!button("addReference")->isEnabled());
+        name("newCollection", "Delivery review");
+        QCOMPARE(names->count(), 1);
+        QCOMPARE(source->count(), 2);
+        auto* add = button("addReference");
+        QTest::keyClick(add, Qt::Key_Space);
+        QCOMPARE(reference(0), "Row #1");
+        QCOMPARE(preview->toPlainText(), "Standard\nExpress");
+        QTest::keyClick(source, Qt::Key_End);
+        add->click();
+        QCOMPARE(reference(1), "Row #3");
+        QCOMPARE(preview->toPlainText(), "Standard\nExpress");
+        kind->setCurrentText("Comparison");
+        add->click();
+        QCOMPARE(reference(2), "Result #1");
+        QCOMPARE(items->item(2, 1)->text(), "Comparison");
+        QVERIFY(preview->toPlainText().contains("lines v1"));
+        kind->setCurrentText("Note");
+        add->click();
+        QVERIFY(preview->toPlainText().contains("identical options"));
+        QCOMPARE(items->currentRow(), 3);
+        QTRY_VERIFY(items->hasFocus());
+        QTest::keyClick(items, Qt::Key_Up, Qt::ControlModifier);
+        QCOMPARE(items->currentRow(), 2);
+        QCOMPARE(items->item(2, 1)->text(), "Note");
+        QTest::keyClick(items, Qt::Key_Down, Qt::ControlModifier);
+        QCOMPARE(items->currentRow(), 3);
+        items->setCurrentCell(1, 0);
+        button("collectionUp")->click();
+        QCOMPARE(reference(0), "Row #3");
+        QCOMPARE(reference(1), "Row #1");
+        items->setCurrentCell(3, 0);
+        if (auto folder = qEnvironmentVariable("MAPP_SHOTS"); !folder.isEmpty()) {
+            QCoreApplication::processEvents();
+            QVERIFY(dialog->grab().save(folder + "/collections.png"));
+        }
+        name("newCollection", "Other");
+        name("renameCollection", "Delivery review");
+        QCOMPARE(names->currentText(), "Other");
+        name("renameCollection", "Sample");
+        QCOMPARE(names->currentText(), "Sample");
+        kind->setCurrentText("Observation");
+        add->click();
+        QCOMPARE(items->rowCount(), 1);
+        QCOMPARE(reference(0), "Row #3");
+        QTest::keyClick(dialog, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog);
+    }
+    const auto saved = contents(store);
+    QVERIFY(saved.contains("Delivery review"));
+    for (auto privateText : {"Standard", "Shipping options", "identical options", "Review team"})
+        QVERIFY(!saved.contains(privateText));
+    {
+        Workspace w(prefs);
+        QVERIFY(w.openProject(old));
+        open(w);
+        QCOMPARE(items->rowCount(), 4);
+        for (int i = 0; i < items->rowCount(); ++i) {
+            items->setCurrentCell(i, 0);
+            QVERIFY(dialog->findChild<QLabel*>("collectionDescription")
+                        ->text()
+                        .contains("unavailable"));
+            QVERIFY(preview->toPlainText().isEmpty());
+            QVERIFY(!button("openCollectionResult")->isEnabled());
+        }
+        QCOMPARE(contents(store), saved);
+        QVERIFY(w.createProject(root.filePath("another.db")));
+        QTRY_VERIFY(!dialog);
+        open(w);
+        QCOMPARE(names->count(), 0);
+        QVERIFY(!QFile::exists(prefs.collectionPath(model(w).revision().project)));
+    }
+    {
+        Workspace w(prefs);
+        QVERIFY(w.openProject(path));
+        open(w);
+        QCOMPARE(names->count(), 2);
+        QCOMPARE(items->rowCount(), 4);
+        QCOMPARE(reference(0), "Row #3");
+        QCOMPARE(reference(1), "Row #1");
+        QCOMPARE(reference(2), "Result #1");
+        QCOMPARE(items->item(2, 1)->text(), "Comparison");
+        QCOMPARE(items->item(3, 1)->text(), "Note");
+        button("removeReference")->click();
+        QCOMPARE(items->rowCount(), 3);
+        QCOMPARE(reference(0), "Row #1");
+        names->setCurrentText("Sample");
+        QCOMPARE(items->rowCount(), 1);
+        QCOMPARE(reference(0), "Row #3");
+        QCOMPARE(preview->toPlainText(), "Standard\nExpress");
+        names->setCurrentText("Delivery review");
+        items->setCurrentCell(1, 0);
+        button("openCollectionResult")->click();
+        QTRY_VERIFY(!dialog);
+        QCOMPARE(model(w).revision().number, 2);
+        QVERIFY(state(w).contains("A   #1"));
+        QVERIFY(state(w).contains("B   #3"));
+        QCOMPARE(contents(path), database);
+        open(w);
+        QCOMPARE(items->rowCount(), 3);
+        names->setCurrentText("Sample");
+        button("deleteCollection")->click();
+        auto* confirm = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        QVERIFY(confirm);
+        QCOMPARE(confirm->defaultButton(), confirm->button(QMessageBox::Cancel));
+        confirm->reject();
+        QCOMPARE(names->count(), 2);
+        button("deleteCollection")->click();
+        confirm = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        QVERIFY(confirm);
+        confirm->button(QMessageBox::Yes)->click();
+        QCOMPARE(names->count(), 1);
+        QCOMPARE(names->currentText(), "Delivery review");
+        QCOMPARE(items->rowCount(), 3);
+        QCOMPARE(contents(path), database);
+        const auto concurrent = contents(store) + "\n";
+        writeFile(store, concurrent);
+        button("removeReference")->click();
+        QCOMPARE(contents(store), concurrent);
+        QCOMPARE(items->rowCount(), 3);
+        QVERIFY(dialog->findChild<QLabel*>("collectionStatus")->text().contains("Cannot save"));
+        dialog->close();
+        QTRY_VERIFY(!dialog);
+    }
+    {
+        mapp::Project file(QFile(path).filesystemFileName());
+        const auto original = contents(store);
+        QCOMPARE(file.load(*file.latest()).rows, pair.rows);
+        QCOMPARE(file.note(1).name, "Shipping options");
+        Workspace w(prefs);
+        QTimer::singleShot(30, &w, [] {
+            auto* prompt = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            QVERIFY(prompt);
+            for (auto* action : prompt->buttons())
+                if (action->text() == "Open read-only") {
+                    action->click();
+                    return;
+                }
+            prompt->reject();
+        });
+        QVERIFY(w.openProject(path));
+        open(w);
+        QCOMPARE(items->rowCount(), 3);
+        for (auto id : {"newCollection", "renameCollection", "deleteCollection", "addReference",
+                        "collectionUp", "collectionDown", "removeReference"})
+            QVERIFY(!button(id)->isEnabled());
+        QCOMPARE(contents(store), original);
+    }
+    {
+        const auto malformed =
+            QByteArray(saved).replace("[\"observation\",2,3]", "[\"observation\"]");
+        QVERIFY(malformed != saved);
+        writeFile(store, malformed);
+        Workspace w(prefs);
+        QVERIFY(w.openProject(path));
+        open(w);
+        QCOMPARE(names->count(), 0);
+        QVERIFY(!button("newCollection")->isEnabled());
+        QVERIFY(dialog->findChild<QLabel*>("collectionStatus")->text().contains("Cannot read"));
+        QCOMPARE(contents(store), malformed);
+    }
 }
 
 void ProjectTest::notebook() {
@@ -2191,6 +2428,7 @@ void ProjectTest::storageRetention() {
         QCOMPARE(cell("Project database", 1), QString::number(QFileInfo(file).size()) + " B");
         QVERIFY(cell("Project database", 2).contains(QFileInfo(file).canonicalFilePath()));
         QCOMPARE(cell("Search cache", 1), "0 B");
+        QCOMPARE(cell("Collections", 2), prefs.collectionPath(original.project));
         QCOMPARE(cell("Project workspace", 2), prefs.workspacePath(original.project));
         QCOMPARE(cell("Keyboard shortcuts", 2), prefs.shortcutPath());
         QCOMPARE(cell("Managed backups", 1), "0 B");

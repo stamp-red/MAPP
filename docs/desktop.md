@@ -154,6 +154,20 @@ In an open search hit, use the Copy shortcut to review just the selected text. N
 
 Run `build/ui/apps/desktop/test_projects reviewedCopy` to exercise the previews with a synthetic project and an isolated Qt offscreen clipboard. Set `MAPP_SHOTS` to an existing temporary directory to capture `reviewed-copy.png`.
 
+## Collections
+
+Open a project and choose **Project → Collections** (Ctrl+Shift+G). Choose **New…** and enter a unique name. Each edit saves locally. Escape closes the dialog and keeps saved changes.
+
+1. Choose **Observation** and a source row from the committed History view. The chooser starts on the selected row and follows the current filters and loaded pages. Choose **Add to collection**. Two rows with identical text keep their separate source numbers.
+2. Choose **Comparison** or **Note** and select a saved notebook result. These two references lead to the same pinned revision. The comparison preview identifies the saved profile and A/B pair. The note preview shows the written annotation. **Open comparison** opens the saved result in a new tab.
+3. Use the arrow keys to select a reference. Ctrl+Up and Ctrl+Down move it in the collection. **Remove reference** removes one entry. Deleting the collection asks for confirmation. Neither operation changes the source records, notebook or other collections.
+
+An unavailable source keeps its place in the list. Reopen the original project to inspect it. Read-only windows can browse collections. If another window edits the file, close and reopen Collections to refresh it.
+
+MAPP stores up to 128 collection names and 4,096 references per project under `preferences.json.collections/`. The local file holds plain-text names, the project ID, reference kinds, revision numbers and row or result numbers. Copies of the database with the same project ID share that file on this installation. Database backups exclude it. Keep separate project IDs for independent histories.
+
+Run `build/ui/apps/desktop/test_projects collections` to verify the synthetic round trip, missing references, isolation and read-only access. Set `MAPP_SHOTS` to an existing temporary directory to capture `collections.png`.
+
 ## Project notebook
 
 The notebook stores named snapshots of completed comparisons in the open project. It needs a committed source revision. Opening a session example alone leaves it unsaved.
@@ -349,7 +363,7 @@ The desktop test holds a background import while switching from A to B. It relea
 
 ## Storage and retention
 
-Open a project and choose **Project → Storage and retention**. The table shows file sizes in bytes at the time you open it. The SQLite database includes approved revisions, notes and history. SQLite working files can change during use. Shared preferences, workspace layouts, keyboard shortcuts, saved searches and project retention files live in the local configuration folder. The search cache lives in memory. MAPP creates no automatic backups. Independent copies, original archives and exports remain in the folders you chose. The inventory never scans those folders. Read-only sessions can inspect storage and leave the policy unchanged.
+Open a project and choose **Project → Storage and retention**. The table shows file sizes in bytes at the time you open it. The SQLite database includes approved revisions, notes and history. SQLite working files can change during use. Shared preferences, workspace layouts, keyboard shortcuts, saved searches, collections and project retention files live in the local configuration folder. The search cache lives in memory. MAPP creates no automatic backups. Independent copies, original archives and exports remain in the folders you chose. The inventory never scans those folders. Read-only sessions can inspect storage and leave the policy unchanged.
 
 Enter a maximum of 1–100,000 rows for future desktop HAR imports or choose **Keep all** (zero), the default. **Preview change** uses the unfiltered rows of the current HAR source. It counts the rows that would be kept and evicted and lists up to twelve affected source ordinals. Editing the limit requires a fresh preview. Cancel leaves the policy alone.
 
@@ -363,7 +377,7 @@ Run `build/ui/apps/desktop/test_projects storageRetention inaccessibleRetention`
 
 Open the project for editing and choose **Project → Delete local project**. Check the full path and project ID. **Cancel** is the default. Escape or Cancel before confirmation leaves the project and its settings untouched. To proceed, acknowledge that MAPP cannot undo the deletion and choose **Delete project**. Close other views of this project first. Read-only windows cannot delete a project.
 
-The command removes the local layout, retention policy, saved searches and project preference overrides for this ID. Copies with the same ID share these settings on this installation. The selected database goes last, including its revisions, history and notebook. Closing the view releases its in-memory search index. MAPP keeps no recent-project list. User preferences, keyboard shortcuts, unrelated projects, original inputs, exports and independent copies **including backups** remain. MAPP does not search for copies or guarantee physical erasure.
+The command removes the local layout, retention policy, saved searches, collections and project preference overrides for this ID. Copies with the same ID share these settings on this installation. The selected database goes last, including its revisions, history and notebook. Closing the view releases its in-memory search index. MAPP keeps no recent-project list. User preferences, keyboard shortcuts, unrelated projects, original inputs, exports and independent copies **including backups** remain. MAPP does not search for copies or guarantee physical erasure.
 
 If cleanup stops, the dialog reports the step and any completed removals. Check access, close other views and choose **Retry**. Cancel stops further work and cannot undo completed steps. Changed or unrecognized files require a new review. Leave SQLite recovery files and writer locks in place. If the final database removal fails after closing, reopen the original file for editing, verify its path and repeat the confirmation.
 

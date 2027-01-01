@@ -222,6 +222,8 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     add(projects, "write.snapshot", "Save comparison snapshot…", "Ctrl+Alt+N",
         [this] { saveNote(); });
     add(projects, "project.notebook", "Open notebook", "Ctrl+Shift+B", [this] { notebook(); });
+    add(projects, "project.collections", "Collections…", "Ctrl+Shift+G",
+        [this] { showCollections(); });
     add(projects, "project.new_tab", "New comparison tab", "Ctrl+Alt+T",
         [this] { projectTabs->add(); });
     add(projects, "project.next_tab", "Next comparison tab", "Ctrl+Tab",
