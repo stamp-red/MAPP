@@ -188,6 +188,18 @@ if(BUILD_TESTING)
     add_test(NAME proxy_listener COMMAND test_proxy_listener)
 
     find_package(Python3 3.9 COMPONENTS Interpreter REQUIRED)
+    add_executable(test_compatibility tests/compatibility.cpp)
+    target_link_libraries(test_compatibility PRIVATE mapp_project mapp_evidence)
+    if(MSVC)
+        target_link_libraries(test_compatibility PRIVATE winsqlite3)
+    else()
+        target_link_libraries(test_compatibility PRIVATE SQLite::SQLite3)
+    endif()
+    add_test(NAME compatibility_library COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/compatibility.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/compatibility-v1"
+        $<TARGET_FILE:mapp> $<TARGET_FILE:test_compatibility>)
+
     add_test(NAME event_fixture COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/events-v1/checkout.py" --check)
     set_tests_properties(event_fixture PROPERTIES FIXTURES_SETUP event_input)

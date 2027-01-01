@@ -896,7 +896,7 @@ A feature earns a place in the default workflow by making a real task faster, cl
 | [MAP-013] Large | 100,000 synthetic metadata entries, approximately 100 MiB on disk, with a fixed generator seed | Measure responsiveness, memory and cancellation. [Reproduction steps](fixtures/har-v1/README.md) |
 | Ambiguous | Long runs of repeated labels, reordered groups and profiles that merge labels | Verify limits and truthful fallback behavior. |
 | [MAP-039] Privacy | Unique fictional markers in omitted fields, filenames, notes and separate projects | Check storage, logs, indexes, previews, exports and recovery artifacts. [Synthetic marker test](fixtures/har-v1/README.md#privacy-marker-corpus) |
-| [MAP-076] Compatibility | One small project and bundle per supported format version | Verify migrations, read-only fallback and canonical output. |
+| [MAP-076] Compatibility | One small project and bundle per supported format version | Verify migrations, read-only fallback and canonical output. [Fixtures and replay](fixtures/compatibility-v1/README.md) |
 
 ### Proposed performance budgets
 
