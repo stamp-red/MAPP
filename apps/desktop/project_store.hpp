@@ -11,6 +11,8 @@ namespace desktop {
 // is an empty store. Never replace an unreadable or concurrently edited file.
 inline constexpr int maxProjectStoreBytes = 1024 * 1024;
 std::optional<QByteArray> readProjectStore(const QString& path);
+// Compare the previous bytes under the lock. Empty replacement removes the file.
+bool replaceProjectStore(const QString& path, const QByteArray& original, const QByteArray& bytes);
 
 // One history per open writable project window. Entries contain only local
 // definitions, never a project handle, source bytes or pointers into a dialog.

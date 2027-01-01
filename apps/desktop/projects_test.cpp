@@ -1,5 +1,6 @@
 #include "backup.hpp"
 #include "collections.hpp"
+#include "export_receipts.hpp"
 #include "mapp/frame.hpp"
 #include "mapp/import_revision.hpp"
 #include "mapp/project.hpp"
@@ -174,6 +175,7 @@ class ProjectTest : public QObject {
     void deleteProject();
     void deletionGuards();
     void exportPreview();
+    void exportReceipts();
     void diagnostics();
     void revisionBackup();
     void interruptedBackup();
@@ -438,6 +440,9 @@ void ProjectTest::deleteProject() {
     const auto policy = prefs.retentionPath(id);
     const auto searches = prefs.searchPath(id);
     const auto reviews = prefs.reviewPath(id);
+    const auto receipts = prefs.receiptPath(id);
+    QVERIFY(ExportReceipts(prefs, id).record(1, true, contents(exported)));
+    QVERIFY(QFile::exists(receipts));
     QVERIFY(QDir().mkpath(QFileInfo(reviews).absolutePath()));
     writeFile(reviews, R"({"version":1,"project":")" + QByteArray::fromStdString(id) +
                            R"(","resolved":[[1,2]]})");
@@ -517,6 +522,7 @@ void ProjectTest::deleteProject() {
     QVERIFY(!QFile::exists(searches));
     QVERIFY(!QFile::exists(collectionFile));
     QVERIFY(!QFile::exists(reviews));
+    QVERIFY(!QFile::exists(receipts));
     configBusy.unlock();
     remove->click();
     QTRY_VERIFY(!QApplication::activeModalWidget());
@@ -2536,7 +2542,10 @@ void ProjectTest::exportPreview() {
     const auto reserved = settings + ".reviews/" + file;
     blocked(reserved);
     QVERIFY(!QFile::exists(reserved));
+    QVERIFY(QDir().mkpath(settings + ".receipts"));
+    blocked(settings + ".receipts/" + file);
     blocked(path);
+    QVERIFY(!QFile::exists(prefs.receiptPath(model(w).revision().project)));
 
     destination->setText(QDir::root().filePath("Exports/" + file));
     prepare->click();
@@ -2639,6 +2648,179 @@ void ProjectTest::exportPreview() {
     open();
     w.showSource(texts("new", "source"), {"other", 2}, "Replacement");
     QTRY_VERIFY(!QApplication::activeModalWidget());
+}
+
+void ProjectTest::exportReceipts() {
+    applyTheme();
+    QTemporaryDir root, recipient;
+    QVERIFY(root.isValid() && recipient.isValid());
+    const auto path = root.filePath("local.db");
+    const auto bundle = recipient.filePath("private-delivery.mappbundle");
+    const auto summary = recipient.filePath("private-summary.txt");
+    Preferences prefs(root.filePath("preferences.json"));
+    QVERIFY(prefs.edit("appearance.theme", Scope::user, "", std::string("dark")).isEmpty());
+    {
+        mapp::Project db(QFile(path).filesystemFileName());
+        QVERIFY(db.save(texts("first private value", "second private value")));
+    }
+    Workspace w(prefs);
+    QAction* show = nullptr;
+    for (auto* item : w.findChildren<QAction*>())
+        if (item->text() == "Export receipts…")
+            show = item;
+    QVERIFY(show && !show->isEnabled());
+    QVERIFY(w.openProject(path));
+    const auto id = model(w).revision().project;
+    const auto local = prefs.receiptPath(id);
+    QVERIFY(prefs.isStoragePath(local));
+    focus(w);
+    QTest::keyClick(history(w), Qt::Key_A, Qt::AltModifier);
+    QTest::keyClick(history(w), Qt::Key_Down);
+    QTest::keyClick(history(w), Qt::Key_B, Qt::AltModifier);
+    auto publish = [&](QString target, bool blocked = false) {
+        focus(w);
+        QTest::keyClick(history(w), Qt::Key_E, Qt::ControlModifier);
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        auto* dialog = QApplication::activeModalWidget();
+        QCOMPARE(dialog->objectName(), "exportPreview");
+        dialog->findChild<QComboBox*>("exportMode")
+            ->setCurrentIndex(target.endsWith(".txt") ? 1 : 0);
+        dialog->findChild<QCheckBox*>("exportA")->click();
+        dialog->findChild<QCheckBox*>("exportB")->click();
+        dialog->findChild<QLineEdit*>("exportPath")->setText(target);
+        dialog->findChild<QPushButton*>("previewExport")->click();
+        dialog->findChild<QCheckBox*>("approveExport")->click();
+        dialog->findChild<QPushButton*>("saveExport")->click();
+        if (blocked) {
+            QVERIFY(dialog->isVisible());
+            QVERIFY(dialog->findChild<QLabel*>("exportExplanation")
+                        ->text()
+                        .startsWith("No file saved"));
+            QVERIFY(!QFile::exists(target));
+            QTest::keyClick(dialog, Qt::Key_Escape);
+        }
+        QTRY_VERIFY(!QApplication::activeModalWidget());
+    };
+    publish(bundle);
+    const auto exported = contents(bundle);
+    QVERIFY(exported.contains("first private value"));
+    const auto first = contents(local);
+    QVERIFY(!first.isEmpty());
+    const auto source = QJsonDocument::fromJson(first).object();
+    const auto row = source["receipts"].toArray().first().toArray();
+    QCOMPARE(row.size(), 5);
+    auto invalid = row;
+    invalid[1] = "Access ended"; // The log cannot supply external status claims.
+    auto altered = source;
+    altered["receipts"] = QJsonArray{invalid};
+    writeFile(local, QJsonDocument(altered).toJson(QJsonDocument::Compact));
+    QVERIFY(!ExportReceipts(prefs, id).available());
+    QJsonArray full;
+    for (int i = 0; i < 4096; ++i)
+        full.append(row);
+    altered["receipts"] = full;
+    const auto atCapacity = QJsonDocument(altered).toJson(QJsonDocument::Compact);
+    writeFile(local, atCapacity);
+    QVERIFY(ExportReceipts(prefs, id).available());
+    publish(recipient.filePath("over-limit.txt"), true);
+    QCOMPARE(contents(local), atCapacity);
+    writeFile(local, first);
+    publish(summary);
+    const auto summaryText = contents(summary);
+    QVERIFY(!summaryText.isEmpty());
+    const auto both = contents(local);
+    QVERIFY(!both.contains("private") && !both.contains(recipient.path().toUtf8()));
+    QVERIFY(!exported.contains(QByteArray::fromStdString(id)));
+    QLockFile lock(local + ".lock");
+    QVERIFY(lock.tryLock());
+    const auto late = recipient.filePath("late.txt");
+    publish(late);
+    QCOMPARE(contents(late), summaryText);
+    QVERIFY(w.statusBar()->currentMessage().contains("File saved, but"));
+    QCOMPARE(contents(local), both);
+    lock.unlock();
+    writeFile(local, "{}");
+    publish(recipient.filePath("blocked.txt"), true);
+    QCOMPARE(contents(local), "{}");
+    writeFile(local, both);
+
+    QPointer<QWidget> dialog;
+    QTreeWidget* list = nullptr;
+    QPushButton* remove = nullptr;
+    QCheckBox* confirm = nullptr;
+    auto open = [&](int count) {
+        focus(w);
+        show->trigger();
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        dialog = QApplication::activeModalWidget();
+        QCOMPARE(dialog->objectName(), "exportReceipts");
+        list = dialog->findChild<QTreeWidget*>();
+        remove = dialog->findChild<QPushButton*>("removeReceipt");
+        confirm = dialog->findChild<QCheckBox*>("confirmReceipt");
+        QVERIFY(list && remove && confirm && !remove->isEnabled());
+        QCOMPARE(list->topLevelItemCount(), count);
+    };
+    open(2);
+    QCOMPARE(list->currentItem()->text(1), "Summary");
+    QTest::keyClick(confirm, Qt::Key_Space);
+    QVERIFY(remove->isEnabled());
+    QVERIFY(w.createProject(root.filePath("other.db")));
+    QTRY_VERIFY(!dialog);
+    const auto other = prefs.receiptPath(model(w).revision().project);
+    writeFile(other, both); // Copied receipts with a different owner must not be shown.
+    open(0);
+    QVERIFY(dialog->findChild<QLabel*>("receiptState")->text().contains("Cannot read"));
+    QVERIFY(w.openProject(path));
+    QTRY_VERIFY(!dialog);
+    open(2);
+    QTest::keyClick(confirm, Qt::Key_Space);
+    QTest::keyClick(list, Qt::Key_Down);
+    QVERIFY(!confirm->isChecked() && !remove->isEnabled());
+    QCOMPARE(list->currentItem()->text(1), "Bundle");
+    QCOMPARE(list->currentItem()->text(2), "r1");
+    QCOMPARE(list->currentItem()->text(3), QString::number(exported.size()));
+    const auto sha = QCryptographicHash::hash(exported, QCryptographicHash::Sha256).toHex();
+    QVERIFY(dialog->findChild<QLabel*>("receiptDigest")->text().endsWith(QString::fromLatin1(sha)));
+    QStringList labels;
+    for (auto* label : dialog->findChildren<QLabel*>())
+        if (label->isVisible())
+            labels.append(label->text());
+    for (const auto* fact :
+         {"Exported", "Access ended", "Disposal reported", "Whereabouts unknown"})
+        QVERIFY(labels.contains(fact));
+    QVERIFY(labels.join(' ').contains("Unknown. MAPP collects no recipient reports."));
+    QVERIFY(confirm->text().contains("External copies may remain"));
+    if (const auto folder = qEnvironmentVariable("MAPP_SHOTS"); !folder.isEmpty()) {
+        list->setFocus();
+        QTest::qWait(60);
+        QVERIFY(dialog->grab().save(folder + "/export-receipts.png"));
+    }
+    QTest::keyClick(confirm, Qt::Key_Space);
+    writeFile(local, first); // Stale confirmations cannot erase a different row.
+    QTest::keyClick(remove, Qt::Key_Space);
+    QCOMPARE(contents(local), first);
+    QVERIFY(!remove->isEnabled());
+    QTest::keyClick(dialog, Qt::Key_Escape);
+    QTRY_VERIFY(!dialog);
+    writeFile(local, both);
+    open(2);
+    for (int i = 1; i >= 0; --i) {
+        QTest::keyClick(confirm, Qt::Key_Space);
+        QTest::keyClick(remove, Qt::Key_Space);
+        QCOMPARE(list->topLevelItemCount(), i);
+        QVERIFY(!remove->isEnabled());
+        if (i)
+            QCOMPARE(contents(local), first);
+    }
+    QVERIFY(dialog->findChild<QLabel*>("receiptState")->text().contains("may still exist"));
+    QVERIFY(!QFile::exists(local));
+    QCOMPARE(contents(other), both);
+    QCOMPARE(contents(bundle), exported);
+    QCOMPARE(contents(summary), summaryText);
+    QTest::keyClick(dialog, Qt::Key_Escape);
+    QTRY_VERIFY(!dialog);
+    open(0);
+    QVERIFY(!confirm->isEnabled());
 }
 
 void ProjectTest::diagnostics() {
@@ -3137,6 +3319,7 @@ void ProjectTest::storageRetention() {
         QVERIFY(cell("Project database", 2).contains(QFileInfo(file).canonicalFilePath()));
         QCOMPARE(cell("Search cache", 1), "0 B");
         QCOMPARE(cell("Note reviews", 2), prefs.reviewPath(original.project));
+        QCOMPARE(cell("Export receipts", 2), prefs.receiptPath(original.project));
         QCOMPARE(cell("Collections", 2), prefs.collectionPath(original.project));
         QCOMPARE(cell("Project workspace", 2), prefs.workspacePath(original.project));
         QCOMPARE(cell("Keyboard shortcuts", 2), prefs.shortcutPath());
@@ -3722,6 +3905,17 @@ void ProjectTest::secondWriter() {
         QVERIFY(storage->findChild<QLabel*>("retentionImpact")->text().contains("Read-only"));
         QTest::keyClick(storage, Qt::Key_Escape);
         QVERIFY(!QFile::exists(prefs.retentionPath(first.project)));
+        QVERIFY(ExportReceipts(prefs, first.project).record(1, true, "Fictional receipt test"));
+        for (auto* command : viewer.findChildren<QAction*>())
+            if (command->text() == "Export receipts…")
+                command->trigger();
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        auto* receipts = QApplication::activeModalWidget();
+        QCOMPARE(receipts->objectName(), "exportReceipts");
+        QCOMPARE(receipts->findChild<QTreeWidget*>()->topLevelItemCount(), 1);
+        QVERIFY(!receipts->findChild<QCheckBox*>("confirmReceipt")->isEnabled());
+        QVERIFY(!receipts->findChild<QPushButton*>("removeReceipt")->isEnabled());
+        QTest::keyClick(receipts, Qt::Key_Escape);
         auto writable = [&](bool allowed) {
             int found = 0;
             for (auto* command : viewer.findChildren<QAction*>())

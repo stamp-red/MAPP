@@ -54,6 +54,7 @@ class Workspace final : public QMainWindow {
     ImportFailure importFailure = ImportFailure::none;
     void reviewDiagnostics();
     void reviewExport();
+    void showReceipts();
     QLabel* visible;
     void settingsDialog();
     void showPreferences();

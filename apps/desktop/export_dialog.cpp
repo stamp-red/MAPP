@@ -1,3 +1,4 @@
+#include "export_receipts.hpp"
 #include "local_output.hpp"
 #include "mapp/export_review.hpp"
 #include "workspace.hpp"
@@ -154,6 +155,8 @@ class RecipientView final : public QWidget {
 class ExportDialog final : public QDialog {
     const Preferences& preferences;
     const std::filesystem::path project;
+    const mapp::Revision sourceRevision;
+    bool recorded = false;
     // Keep the immutable records underlying the selected string views alive.
     const std::shared_ptr<const Snapshot> owner;
     const Record& left;
@@ -228,8 +231,17 @@ class ExportDialog final : public QDialog {
             invalidate();
             return;
         }
-        if (!saveNewOutput(preferences, reviewedPath, QByteArray::fromStdString(*bytes),
-                           extension(), project)) {
+        ExportReceipts receipts(preferences, sourceRevision.project);
+        if (!receipts.hasRoom()) {
+            invalidate();
+            explanation->setText(
+                receipts.available()
+                    ? "No file saved. Remove an old receipt under Project → Export receipts first."
+                    : "No file saved. Check the local receipt file under Storage and retention.");
+            return;
+        }
+        const auto output = QByteArray::fromStdString(*bytes);
+        if (!saveNewOutput(preferences, reviewedPath, output, extension(), project)) {
             invalidate();
             explanation->setText("Cannot save. Use a new " + extension() +
                                  " path outside MAPP settings in a writable local folder "
@@ -237,15 +249,22 @@ class ExportDialog final : public QDialog {
             destination->setFocus();
             return;
         }
+        // The external file already exists. Never undo publication or suggest
+        // repeating it if the independent local settings write fails.
+        recorded = receipts.record(sourceRevision.number, choice() == ExportMode::summary, output);
         accept();
     }
 
   public:
+    bool receiptSaved() const {
+        return recorded;
+    }
+
     ExportDialog(Workspace& parent, const Preferences& prefs, const std::filesystem::path& path,
                  std::shared_ptr<const Snapshot> source, const Record& a, const Record& b,
                  const std::vector<mapp::ComparisonNote>& notes, const mapp::Revision& revision)
-        : QDialog(&parent), preferences(prefs), project(path), owner(std::move(source)), left(a),
-          right(b) {
+        : QDialog(&parent), preferences(prefs), project(path), sourceRevision(revision),
+          owner(std::move(source)), left(a), right(b) {
         setAttribute(Qt::WA_DeleteOnClose);
         setObjectName("exportPreview");
         setWindowTitle("Review export");
@@ -305,6 +324,10 @@ class ExportDialog final : public QDialog {
         explanation->setWordWrap(true);
         layout->addWidget(explanation);
         layout->addWidget(recipient, 1);
+        auto* privacy = new QLabel("Local receipt  ·  Time, format, revision, size and SHA-256 "
+                                   "stay in settings. No path or text.");
+        privacy->setWordWrap(true);
+        layout->addWidget(privacy);
         auto* footer = new QHBoxLayout;
         footer->addWidget(approve);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
@@ -348,8 +371,14 @@ void Workspace::reviewExport() {
         auto* dialog = new ExportDialog(*this, preferences, projectPath, rows.sharedSnapshot(), *a,
                                         *b, project->notes(), rows.revision());
         connect(this, &Workspace::sourceChanging, dialog, &QDialog::reject);
-        connect(dialog, &QDialog::accepted, this,
-                [this] { statusBar()->showMessage("Reviewed export saved locally.", 5000); });
+        connect(dialog, &QDialog::accepted, this, [this, dialog] {
+            if (dialog->receiptSaved())
+                statusBar()->showMessage(
+                    "Reviewed export saved locally. See Project → Export receipts.", 5000);
+            else
+                statusBar()->showMessage("File saved, but the local receipt could not be recorded. "
+                                         "Check storage and locks.");
+        });
         restoreFocusOnClose(dialog);
         dialog->open();
     } catch (const mapp::ProjectError&) {

@@ -1,3 +1,4 @@
+#include "export_receipts.hpp"
 #include "workspace.hpp"
 #include <QApplication>
 #include <QCheckBox>
@@ -66,7 +67,7 @@ std::optional<Stamp> stamp(QFile& file, const QByteArray& bytes) {
 }
 
 struct LocalFile {
-    enum Kind { layout, retention, searches, collections, reviews };
+    enum Kind { layout, retention, searches, collections, reviews, receipts };
     Kind kind;
     QString label, path;
     std::optional<Stamp> original;
@@ -93,6 +94,9 @@ struct LocalFile {
             const auto pair = data.array();
             if (pair.size() != 2 || pair[0].toInt() != 1 || pair[1].toInt(-1) < 0 ||
                 pair[1].toInt() > 100000)
+                return {};
+        } else if (kind == receipts) {
+            if (!ExportReceipts::decode(bytes, QFileInfo(path).baseName()))
                 return {};
         } else if (object["version"].toInt() != 1) {
             return {};
@@ -150,6 +154,7 @@ void Workspace::deleteProject() {
         {LocalFile::retention, "Retention", preferences.retentionPath(owner), {}},
         {LocalFile::searches, "Saved searches", preferences.searchPath(owner), {}},
         {LocalFile::collections, "Collections", preferences.collectionPath(owner), {}},
+        {LocalFile::receipts, "Export receipts", preferences.receiptPath(owner), {}},
         {LocalFile::reviews, "Note reviews", preferences.reviewPath(owner), {}}};
     for (auto& file : files)
         file.original = file.inspect();
@@ -187,8 +192,8 @@ void Workspace::deleteProject() {
         "This database, including history, revisions and notes. The open view and "
         "its search index will close.");
     row(1, "Reset",
-        "Local settings, layout, retention, collections, note reviews and saved searches shared by "
-        "copies with this project ID.");
+        "Local settings, layout, retention, collections, note reviews, export receipts and saved "
+        "searches shared by copies with this project ID.");
     row(2, "Keep",
         "Original imports, independent exports, other projects and all backup "
         "copies stay where you saved them.");
