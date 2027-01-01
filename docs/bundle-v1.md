@@ -53,4 +53,33 @@ Review both sequences and any commentary specifically for this recipient. Local 
 
 The reader's exit status describes reproduction. A matching result returns 0 even when the comparison concludes `different`. A conflicting result returns 1. Invalid input or an unsupported manifest returns 2, missing members or exceeded budgets return 3, and storage failures return 4. Only successful reproduction prints the computed answer.
 
-This prototype checks a stable local directory. It does not unpack archives, verify authorship, authenticate commentary, or detect changes that leave the comparison unchanged. Deterministic production serialization, content digests and the full verifier have [separate roadmap tasks](../ROADMAP.md#portable-evidence-format).
+This prototype checks a stable local directory. It does not unpack archives, verify authorship, authenticate commentary, or detect changes that leave the comparison unchanged. The standalone reader still takes a directory. The [full verifier](../ROADMAP.md#portable-evidence-format) is a separate task.
+
+## Canonical frame
+
+The [`mapp_evidence` serializer](../libs/evidence/include/mapp/bundle.hpp) accepts two complete approved sequences and optional reviewed commentary. It supports Bundle v1 with the exact Lines v1 profile above. It recomputes the result from these inputs. A missing side, invalid UTF-8, empty declared commentary, exceeded limit or unsupported version or options yields an error with no partial output. A present empty sequence is valid.
+
+`mapp::evidence::serialize` returns the directory members together in one uncompressed byte string. The frame starts with this inventory, shown schematically for a comparison without commentary.
+
+```text
+mapp-frame 1
+entries 4
+entry manifest.txt <length> <digest>
+entry left.txt <length> <digest>
+entry right.txt <length> <digest>
+entry result.txt <length> <digest>
+
+```
+
+1. Write ASCII with one space between fields, no BOM, one LF after each line and one extra LF after the last entry. Counts and byte lengths are unsigned decimal with no leading zeroes except `0`. Reviewed commentary changes the count to `5` and adds `entry commentary.txt <length> <digest>` last.
+2. Each digest is the 64 lowercase hexadecimal digits of SHA-256 over that member alone, including any terminators. A digest covers the exact bytes even when two line ending choices produce the same comparison. These digests help detect accidental changes. They establish neither authorship nor independent agreement with the result.
+3. Append the members in inventory order immediately after the blank line. The lengths delimit the payloads. There are no separators, padding, local paths, timestamps or trailing bytes. Preserve the approved UTF-8 content exactly, including embedded zeroes, line endings and Unicode composition. The returned offsets count bytes from zero at the start of the frame.
+4. The inventory, including its blank line, is limited to 1,024 bytes. Apply the directory limits of 4,096 bytes per member and 256 lines per sequence. At most five members fit within the 21,504-byte frame budget.
+
+Run the [independent byte check](../tests/bundle_serialization.py) from the repository root. It builds the expected frame from the public fixture using Python's standard library, compares two working directories and changes one retained value.
+
+```sh
+cmake --preset core-debug
+cmake --build --preset core-debug --target test_bundle_serialization mapp_bundle_reference
+ctest --preset core-debug -R '^bundle_(serialization|reference)$' --no-tests=error
+```

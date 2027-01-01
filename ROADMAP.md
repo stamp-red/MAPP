@@ -862,7 +862,7 @@ The codes above apply to a comparison with an explicit agreement criterion. A bo
 
 A `.mappbundle` is a proposed self-contained package. The minimum reproducible bundle has a manifest, permitted input excerpts sufficient for the declared comparison, versioned rules, an expected result and a human-readable explanation. For a global alignment, a few nearby lines may be insufficient. Include the complete approved sequences or narrow the claim.
 
-- [ ] [MAP-051] Specify deterministic ordering, encoding, size limits and supported format versions. Include content digests for detecting accidental changes.
+- [x] [MAP-051] Specify deterministic ordering, encoding, size limits and supported format versions. Include content digests for detecting accidental changes. [Canonical frame](docs/bundle-v1.md#canonical-frame)
 - [ ] [MAP-052] Use local bundle-relative IDs. Exclude absolute paths, workstation names, unrelated project identifiers and unreviewed annotations.
 - [ ] [MAP-053] Validate file counts, expanded sizes, names and duplicates before opening content. Render text as inert data.
 - [ ] [MAP-058] Distinguish structural validity, content integrity, recomputation and author identity in the verifier. Matching a saved digest alone cannot establish authorship.
