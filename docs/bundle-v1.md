@@ -113,3 +113,21 @@ cmake --preset core-debug
 cmake --build --preset core-debug --target test_bundle_frame
 ctest --preset core-debug -R '^bundle_frame$' --no-tests=error
 ```
+
+## Inspect newer bundles
+
+The envelope version identifies how to locate the files. The manifest version identifies how to interpret them. For example, a fictional `mappbundle 2` manifest might add a `display-label` field while keeping the files in a familiar `mapp-frame 1` envelope. In that case a recipient can read the original text. The meaning of the new field and the stored conclusion remain unverified.
+
+Use [`inspect_frame`](../libs/evidence/include/mapp/frame.hpp) for a read-only preview. Apply the same read limit as for [validation](#validate-before-display). The result determines which operations a reader can offer.
+
+| Result | Available actions |
+| --- | --- |
+| `ValidatedFrame` | Read the v1 members and pass them to subsequent verification checks. |
+| `NewerBundle` | Show `reason()` alongside the original members. Disable verification, recomputation and saving. The HTML preview includes the warning automatically. |
+| `FrameError` | Explain the error without showing content. |
+
+Inspection requires the v1 envelope, all its limits and the same ordered member roles and references. A newer manifest starts with a decimal version greater than one without leading zeroes. It may append unique fields after the commentary declaration. Each field uses a lowercase ASCII name containing letters, digits, hyphens or underscores, a space, a nonempty UTF-8 value without ASCII control characters, then LF. A repeated name or a change to an existing role stops inspection.
+
+`NewerBundle::original_bytes()` retains every byte, including unknown fields. The preview has no conversion to a v1 input and no write operation. Strict `validate_frame` still rejects newer bundles, and neither reader accepts extra fields on v1.
+
+The [frame test](../tests/bundle_frame.cpp) builds a synthetic v2 manifest, updates its inventory and checks that the preview retains the original frame after the caller releases its buffer. Run the same `bundle_frame` test as above.

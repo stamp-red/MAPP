@@ -2,6 +2,7 @@
 
 #include <iostream>
 #include <stdexcept>
+#include <type_traits>
 
 namespace {
 using namespace mapp::evidence;
@@ -26,6 +27,63 @@ void reject(const std::string& bytes, FrameError reason) {
     const auto result = validate_frame(bytes);
     const auto* error = std::get_if<FrameError>(&result);
     require(error && *error == reason, "Expected frame rejection with no partial display");
+    const auto inspection = inspect_frame(bytes);
+    const auto* view_error = std::get_if<FrameError>(&inspection);
+    require(view_error && *view_error == reason, "Inspection relaxed frame checks");
+}
+
+// Keep the v1 envelope and recalculate the manifest row for a fictional new schema.
+std::string with_manifest(std::string_view version, std::string_view extra) {
+    auto bundle = fixture({"standard", "express", "Reviewed"});
+    const auto& entry = bundle.members.front();
+    const auto old = bundle.bytes.substr(entry.offset, entry.size);
+    auto manifest = change(old, "mappbundle 1", "mappbundle " + std::string(version));
+    manifest += extra;
+    bundle.bytes.replace(entry.offset, entry.size, manifest);
+    return change(bundle.bytes, std::to_string(entry.size) + " " + entry.sha256,
+                  std::to_string(manifest.size()) + " " + content_digest(manifest).value());
+}
+
+void newer() {
+    static_assert(!std::is_convertible_v<NewerBundle, ValidatedFrame>);
+    constexpr auto unknown = "display-label <pickup> & café\n"sv;
+    auto bytes = with_manifest("2", unknown);
+    const auto original = bytes;
+    const auto inspection = inspect_frame(bytes);
+    require(!std::get_if<ValidatedFrame>(&inspection), "Newer bundle offered for v1 operations");
+    const auto& preview = std::get<NewerBundle>(inspection);
+    require(std::get<FrameError>(validate_frame(bytes)) == FrameError::unsupported_version,
+            "Strict validation accepted a newer manifest");
+    require(bytes == original, "Inspection modified the input");
+    bytes.clear();
+    require(preview.version() == 2 && preview.original_bytes() == original,
+            "Lost the original frame after releasing the input");
+    require(preview.member("manifest.txt").value().ends_with(unknown), "Unknown field discarded");
+    require(preview.member("left.txt") == "standard" && preview.member("right.txt") == "express",
+            "Supported text missing");
+    require(!preview.member("other.txt") && !preview.render_html("other.txt"),
+            "Unexpected member in read-only preview");
+    const auto reason = preview.reason();
+    require(reason.starts_with("Read-only") && reason.find("v2") != reason.npos &&
+                reason.find("disabled") != reason.npos,
+            "Missing reason for disabled operations");
+    const auto html = preview.render_html("manifest.txt").value();
+    require(html.starts_with("<p>" + reason + "</p>") &&
+                html.find("&lt;pickup&gt; &amp; café") != html.npos,
+            "Missing compatibility warning or literal field text");
+    require(preview.original_bytes() == original, "Preview changed the original bytes");
+
+    require(std::holds_alternative<ValidatedFrame>(inspect_frame(with_manifest("1", ""))),
+            "Current bundle lost v1 operations");
+    reject(with_manifest("1", unknown), FrameError::invalid_manifest);
+    for (auto version : {"0", "02", "2x", "+2", "99999999999999999999"})
+        reject(with_manifest(version, unknown), FrameError::invalid_manifest);
+    for (auto extra : {"left extra.txt\n", "a one\na two\n", "bad\n", "a missing LF", "b \r\n"})
+        reject(with_manifest("2", extra), FrameError::invalid_manifest);
+    reject(with_manifest("2", std::string(max_member_bytes, 'x')), FrameError::size_limit);
+    reject(change(original, "entry right.txt", "entry left.txt"), FrameError::duplicate_name);
+    reject(change(original, "left left.txt", "left fake.txt"), FrameError::invalid_manifest);
+    reject(change(original, "mapp-frame 1", "mapp-frame 2"), FrameError::unsupported_version);
 }
 
 void inventory() {
@@ -99,6 +157,7 @@ void valid() {
 int main() try {
     inventory();
     valid();
+    newer();
     const auto sample = "\n</code></pre><b>café &amp; tea</b>\r\n<folder name=\"A&B\">\0"sv;
     auto bundle = fixture({"a", "b", sample});
     auto frame = std::get<ValidatedFrame>(validate_frame(bundle.bytes));

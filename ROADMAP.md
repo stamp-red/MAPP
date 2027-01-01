@@ -866,7 +866,7 @@ A `.mappbundle` is a proposed self-contained package. The minimum reproducible b
 - [x] [MAP-052] Use local bundle-relative IDs. Exclude absolute paths, workstation names, unrelated project identifiers and unreviewed annotations. [Bundle-local references](docs/bundle-v1.md#bundle-local-references)
 - [x] [MAP-053] Validate file counts, expanded sizes, names and duplicates before opening content. Render text as inert data. [Validate before display](docs/bundle-v1.md#validate-before-display)
 - [ ] [MAP-058] Distinguish structural validity, content integrity, recomputation and author identity in the verifier. Matching a saved digest alone cannot establish authorship.
-- [ ] [MAP-054] Support read-only inspection when possible for newer versions. Never discard unknown fields and save over the original.
+- [x] [MAP-054] Support read-only inspection when possible for newer versions. Never discard unknown fields and save over the original. [Inspect newer bundles](docs/bundle-v1.md#inspect-newer-bundles)
 
 ### Privacy and recovery
 
