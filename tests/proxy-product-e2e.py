@@ -204,6 +204,36 @@ class ProductProxy:
         self.close()
 
 
+def report_proxy_response_timeout(product, origin, scheme, method, path, started):
+    """Record bounded synthetic state after a failed response, never a credential or body."""
+    report = {
+        "scheme": scheme, "method": method, "path": path,
+        "elapsed_ms": round((time.monotonic() - started) * 1000),
+        "proxy_exited": product.process.poll() is not None,
+        "origin_http_accepts": origin.accepted_connections("http"),
+        "origin_https_accepts": origin.accepted_connections("https"),
+    }
+    for label, command, event in (("status", "STATUS", "status"),
+                                  ("intercept", "INTERCEPT LIST", "intercept"),
+                                  ("history", "HISTORY", "history")):
+        try:
+            value = product.command(command, event)
+        except (AssertionError, BrokenPipeError, OSError) as error:
+            report[label] = {"error": type(error).__name__}
+            continue
+        if label == "status":
+            report[label] = {key: value.get(key) for key in
+                             ("state", "interception_enabled", "active",
+                              "pending_intercepts", "capture_enabled", "generation")}
+        elif label == "intercept":
+            report[label] = {"queued_count": len(value.get("queued", []))}
+        else:
+            report[label] = {key: value.get(key) for key in
+                             ("admitted", "retained", "visible")}
+    print("MAPP_PROXY_RESPONSE_TIMEOUT " + json.dumps(report, sort_keys=True),
+          file=sys.stderr, flush=True)
+
+
 def strict_client_context(public_ca: Path) -> ssl.SSLContext:
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.load_verify_locations(cafile=str(public_ca))
@@ -787,9 +817,15 @@ class ProductProxyHistoryTests(unittest.TestCase):
                             ("GET", "/large-binary", b"", 200, payload),
                             ("GET", "/encoded-binary", b"", 200, None)):
                         if scheme == "http":
-                            actual_status, headers, actual_body = fixture.request_via_proxy_once(
-                                origin, scheme, product.port, method, path, body=request_body,
-                                proxy_headers=(("Proxy-Authorization", "Bearer " + TOKEN),))
+                            started = time.monotonic()
+                            try:
+                                actual_status, headers, actual_body = fixture.request_via_proxy_once(
+                                    origin, scheme, product.port, method, path, body=request_body,
+                                    proxy_headers=(("Proxy-Authorization", "Bearer " + TOKEN),))
+                            except TimeoutError:
+                                report_proxy_response_timeout(product, origin, scheme, method,
+                                                              path, started)
+                                raise
                             if path == "/encoded-binary":
                                 self.assertIn(("Content-Encoding", "gzip"), headers)
                         else:
@@ -1337,9 +1373,15 @@ class ProductScopeTests(unittest.TestCase):
                 for path, expected_status, expected_body in (
                         ("/ok", 200, b"OK"),
                         ("/missing", 404, b"NOT FOUND")):
-                    status, _, body = fixture.request_via_proxy_once(
-                        origin, "http", product.port, "GET", path,
-                        proxy_headers=(("Proxy-Authorization", "Bearer " + TOKEN),))
+                    started = time.monotonic()
+                    try:
+                        status, _, body = fixture.request_via_proxy_once(
+                            origin, "http", product.port, "GET", path,
+                            proxy_headers=(("Proxy-Authorization", "Bearer " + TOKEN),))
+                    except TimeoutError:
+                        report_proxy_response_timeout(product, origin, "http", "GET", path,
+                                                      started)
+                        raise
                     self.assertEqual((status, body), (expected_status, expected_body))
                 status, headers, encoded = fixture.request_via_proxy_once(
                     origin, "http", product.port, "GET", "/encoded-binary",
