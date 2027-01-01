@@ -4326,18 +4326,21 @@ void ProjectTest::recovery() {
     QVERIFY(approvedOnly(contents(pathB), Id::approved_b));
     QVERIFY(!approvedOnly(contents(pathA) + bytes(Id::contamination), Id::approved_a));
     QProcess child;
+    const auto report = dir.filePath("recovery-child.txt");
     auto env = QProcessEnvironment::systemEnvironment();
     env.insert("MAPP_TEST_REOPEN", dir.path());
     child.setProcessEnvironment(env);
-    child.start(QCoreApplication::applicationFilePath(), {"recovery"});
+    child.start(QCoreApplication::applicationFilePath(), {"recovery", "-o", report + ",txt"});
     QVERIFY(child.waitForFinished());
-    auto output = child.readAllStandardOutput();
+    QFile logged(report);
+    QVERIFY(logged.open(QIODevice::ReadOnly));
+    auto output = logged.readAll();
     for (size_t i = 0; i < markers.size(); ++i)
         QVERIFY(!output.contains(bytes(static_cast<Id>(i))));
-    QVERIFY(output.contains("Restart"));
-    QVERIFY(output.contains(first.project.c_str()));
     QCOMPARE(child.exitStatus(), QProcess::NormalExit);
     QCOMPARE(child.exitCode(), 0);
+    QVERIFY(output.contains("Restart"));
+    QVERIFY(output.contains(first.project.c_str()));
     qInfo().noquote() << output;
 }
 

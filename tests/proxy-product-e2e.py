@@ -204,6 +204,63 @@ class ProductProxy:
         self.close()
 
 
+def report_proxy_response_timeout(product, origin, scheme, method, path, started, relay=None):
+    """Record bounded synthetic state after a failed response, never a credential or body."""
+    report = {
+        "scheme": scheme, "method": method, "path": path,
+        "elapsed_ms": round((time.monotonic() - started) * 1000),
+        "proxy_exited": product.process.poll() is not None,
+        "origin_http_accepts": origin.accepted_connections("http"),
+        "origin_https_accepts": origin.accepted_connections("https"),
+        "origin_transcript_rows": len(origin.transcript.snapshot()),
+    }
+    if relay is not None:
+        report["relay"] = {"accepted": relay.accepted_connections(),
+                           "dial_attempts": relay.dial_attempts(),
+                           "transcript_rows": len(relay.transcript.snapshot())}
+    for label, command, event in (("status", "STATUS", "status"),
+                                  ("intercept", "INTERCEPT LIST", "intercept"),
+                                  ("history", "HISTORY", "history")):
+        try:
+            value = product.command(command, event)
+        except (AssertionError, BrokenPipeError, OSError) as error:
+            report[label] = {"error": type(error).__name__}
+            continue
+        if label == "status":
+            report[label] = {key: value.get(key) for key in
+                             ("state", "interception_enabled", "active",
+                              "pending_intercepts", "capture_enabled", "generation",
+                              "capture_failures", "capture_admission_failures",
+                              "last_upstream_error", "response_header_writes_started",
+                              "response_header_writes_completed",
+                              "response_header_writes_failed")}
+        elif label == "intercept":
+            report[label] = {"queued_count": len(value.get("queued", [])),
+                             "available": value.get("available")}
+        else:
+            report[label] = {key: value.get(key) for key in
+                             ("admitted", "retained", "visible")}
+            rows = value.get("rows", [])
+            if rows:
+                latest = rows[-1]
+                report[label]["latest"] = {
+                    "outcome": latest.get("outcome"),
+                    "has_transmitted_request": bool(latest.get("transmitted_request")),
+                    "has_received_response": bool(latest.get("received_response")),
+                    "has_delivered_response": bool(latest.get("delivered_response")),
+                }
+    print("MAPP_PROXY_RESPONSE_TIMEOUT " + json.dumps(report, sort_keys=True),
+          file=sys.stderr, flush=True)
+
+
+def observed_getresponse(connection, product, origin, scheme, method, path, started):
+    try:
+        return connection.getresponse()
+    except TimeoutError:
+        report_proxy_response_timeout(product, origin, scheme, method, path, started)
+        raise
+
+
 def strict_client_context(public_ca: Path) -> ssl.SSLContext:
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.load_verify_locations(cafile=str(public_ca))
@@ -787,9 +844,15 @@ class ProductProxyHistoryTests(unittest.TestCase):
                             ("GET", "/large-binary", b"", 200, payload),
                             ("GET", "/encoded-binary", b"", 200, None)):
                         if scheme == "http":
-                            actual_status, headers, actual_body = fixture.request_via_proxy_once(
-                                origin, scheme, product.port, method, path, body=request_body,
-                                proxy_headers=(("Proxy-Authorization", "Bearer " + TOKEN),))
+                            started = time.monotonic()
+                            try:
+                                actual_status, headers, actual_body = fixture.request_via_proxy_once(
+                                    origin, scheme, product.port, method, path, body=request_body,
+                                    proxy_headers=(("Proxy-Authorization", "Bearer " + TOKEN),))
+                            except TimeoutError:
+                                report_proxy_response_timeout(product, origin, scheme, method,
+                                                              path, started)
+                                raise
                             if path == "/encoded-binary":
                                 self.assertIn(("Content-Encoding", "gzip"), headers)
                         else:
@@ -876,12 +939,14 @@ class ProductProxyHistoryTests(unittest.TestCase):
                 connection = http.client.HTTPConnection(
                     fixture.HOST, product.port, timeout=fixture.SOCKET_TIMEOUT)
                 try:
+                    started = time.monotonic()
                     connection.request("GET", f"http://{authority}/events", headers={
                         "Host": authority,
                         "Proxy-Authorization": "Bearer " + TOKEN,
                         "Connection": "close",
                     })
-                    response = connection.getresponse()
+                    response = observed_getresponse(
+                        connection, product, origin, "http", "GET", "/events", started)
                     self.assertEqual(response.status, 200)
                     self.assertTrue(origin.first_event_sent.wait(fixture.SOCKET_TIMEOUT))
                     self.assertEqual(response.read(len(first_event)), first_event)
@@ -923,12 +988,14 @@ class ProductProxyHistoryTests(unittest.TestCase):
                 connection = http.client.HTTPConnection(
                     fixture.HOST, product.port, timeout=fixture.SOCKET_TIMEOUT)
                 try:
+                    started = time.monotonic()
                     connection.request("GET", f"http://{authority}/disconnect", headers={
                         "Host": authority,
                         "Proxy-Authorization": "Bearer " + TOKEN,
                         "Connection": "close",
                     })
-                    response = connection.getresponse()
+                    response = observed_getresponse(
+                        connection, product, origin, "http", "GET", "/disconnect", started)
                     self.assertEqual(response.status, 200)
                     with self.assertRaises(http.client.IncompleteRead) as interrupted:
                         response.read()
@@ -972,12 +1039,14 @@ class ProductProxyHistoryTests(unittest.TestCase):
                                                         timeout=fixture.SOCKET_TIMEOUT)
                 target = f"http://{fixture.HOST}:{origin.port('http')}/disconnect"
                 try:
+                    started = time.monotonic()
                     connection.request("GET", target, headers={
                         "Host": f"{fixture.HOST}:{origin.port('http')}",
                         "Proxy-Authorization": "Bearer " + TOKEN,
                         "Connection": "close",
                     })
-                    response = connection.getresponse()
+                    response = observed_getresponse(
+                        connection, product, origin, "http", "GET", "/disconnect", started)
                     self.assertEqual(response.status, 200)
                     with self.assertRaises(http.client.IncompleteRead) as interrupted:
                         response.read()
@@ -1337,9 +1406,15 @@ class ProductScopeTests(unittest.TestCase):
                 for path, expected_status, expected_body in (
                         ("/ok", 200, b"OK"),
                         ("/missing", 404, b"NOT FOUND")):
-                    status, _, body = fixture.request_via_proxy_once(
-                        origin, "http", product.port, "GET", path,
-                        proxy_headers=(("Proxy-Authorization", "Bearer " + TOKEN),))
+                    started = time.monotonic()
+                    try:
+                        status, _, body = fixture.request_via_proxy_once(
+                            origin, "http", product.port, "GET", path,
+                            proxy_headers=(("Proxy-Authorization", "Bearer " + TOKEN),))
+                    except TimeoutError:
+                        report_proxy_response_timeout(product, origin, "http", "GET", path,
+                                                      started)
+                        raise
                     self.assertEqual((status, body), (expected_status, expected_body))
                 status, headers, encoded = fixture.request_via_proxy_once(
                     origin, "http", product.port, "GET", "/encoded-binary",
@@ -2631,25 +2706,36 @@ class ProductUpstreamTests(unittest.TestCase):
                             root, project, "upstream-auth", username, password) as erase_upstream:
                         with ProductProxy(project, token_file, origin, scope_file=scope_file,
                                           upstream_file=policy) as product:
+                            def checked_request(path):
+                                started = time.monotonic()
+                                try:
+                                    return authorized_http_request(origin, product.port, path)
+                                except TimeoutError:
+                                    report_proxy_response_timeout(
+                                        product, origin, "http", "GET", path, started, relay)
+                                    raise
+
                             self.assertTrue(product.command("STATUS", "status")[
                                 "upstream_configured"])
                             self.assertEqual(fixture.request_via_proxy_once(
                                 origin, "http", product.port, "GET", "/ok")[0], 407)
                             self.assertEqual(relay.accepted_connections(), 0)
                             self.assertEqual(origin.accepted_connections("http"), 0)
-                            self.assertEqual(authorized_http_request(
-                                origin, product.port, "/cookie")[0], 403)
+                            self.assertEqual(checked_request("/cookie")[0], 403)
                             self.assertEqual(relay.accepted_connections(), 0)
                             self.assertEqual(origin.accepted_connections("http"), 0)
-                            self.assertEqual(authorized_http_request(
-                                origin, product.port, "/binary")[::2],
+                            self.assertEqual(checked_request("/binary")[::2],
                                 (200, b"\x00\xffOK"))
-                            self.assertEqual(authorized_http_request(
-                                origin, product.port, "/ok")[::2], (200, b"OK"))
+                            self.assertEqual(checked_request("/ok")[::2], (200, b"OK"))
                             wait_for_idle(product)
                             self.assertEqual(relay.accepted_connections(), 2)
                             self.assertEqual(relay.dial_attempts(), 2)
                             self.assertEqual(origin.accepted_connections("http"), 2)
+                            delivery = product.command("STATUS", "status")
+                            self.assertEqual((delivery["response_header_writes_started"],
+                                              delivery["response_header_writes_completed"],
+                                              delivery["response_header_writes_failed"]),
+                                             (2, 2, 0))
                             self.assertEqual([attempt.target_port for attempt in
                                               relay.transcript.snapshot()], [port, port])
                             self.assertTrue(all(attempt.auth_ok and attempt.connected and
@@ -2670,8 +2756,7 @@ class ProductUpstreamTests(unittest.TestCase):
                             product.command("STOP", "stopped")
                             restarted = product.command("START", "ready")
                             self.assertEqual(restarted["state"], "running")
-                            self.assertEqual(authorized_http_request(
-                                origin, product.port, "/missing")[::2],
+                            self.assertEqual(checked_request("/missing")[::2],
                                 (404, b"NOT FOUND"))
                             wait_for_idle(product)
                             self.assertEqual(relay.dial_attempts(), 3)
