@@ -410,7 +410,7 @@ Record the reference version, test data, platforms, expected result and observed
 - [ ] [MAP-147] **M4** · Provide offline print styling, headings, pagination and a plain-text alternative for a reviewed report.
 - [ ] [MAP-148] **M5** · Connect aggregate report measures to a read-only row-level explanation with filters for unpaired, ambiguous and confirmed records.
 - [ ] [MAP-149] **M5** · Include report definitions, row associations, assumptions and attainable examples in portable evidence.
-- [ ] [MAP-171] **M4** · Give recipients portable tabular and structured exports with visible selection scope, omissions and a documented schema.
+- [x] [MAP-171] **M4** · Give recipients portable tabular and structured exports with visible selection scope, omissions and a documented schema. [Observation exports](docs/observations-v1.md)
 - [ ] [MAP-172] **M5** · Produce a printable change summary with evidence links and uncertainty notes for developers and reviewers.
 
 ### Command line and continuous integration

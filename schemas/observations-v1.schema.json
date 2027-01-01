@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MAPP selected observations v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "profile", "scope", "omitted", "left", "right"],
+  "properties": {
+    "version": { "type": "integer", "const": 1 },
+    "profile": { "const": "lines-v1" },
+    "scope": { "const": "selected-pair" },
+    "omitted": { "const": ["project-metadata", "other-records", "commentary", "result"] },
+    "left": { "$ref": "#/$defs/sequence" },
+    "right": { "$ref": "#/$defs/sequence" }
+  },
+  "$defs": {
+    "sequence": {
+      "type": "array",
+      "maxItems": 256,
+      "items": { "$ref": "lines-result-v1.schema.json#/$defs/input/items" }
+    }
+  }
+}
