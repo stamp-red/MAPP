@@ -238,7 +238,8 @@ def inspection_connect(proxy_port: int, origin_port: int) -> tuple[socket.socket
 
 
 def inspected_request(proxy_port: int, origin_port: int, public_ca: Path,
-                      method: str, path: str, body: bytes = b"") -> tuple[int, bytes]:
+                      method: str, path: str, body: bytes = b"",
+                      include_headers: bool = False) -> tuple:
     authority = f"localhost:{origin_port}"
     connection, status = inspection_connect(proxy_port, origin_port)
     with connection:
@@ -251,7 +252,9 @@ def inspected_request(proxy_port: int, origin_port: int, public_ca: Path,
             tls.sendall(wire + body)
             response = http.client.HTTPResponse(tls)
             response.begin()
-            result = response.status, response.read()
+            result_body = response.read()
+            result = ((response.status, tuple(response.getheaders()), result_body)
+                      if include_headers else (response.status, result_body))
             response.close()
             return result
 
@@ -1534,6 +1537,397 @@ class ProductInterceptionTests(unittest.TestCase):
             return
         raise AssertionError(f"dropped client received a proxy response: {result!r}")
 
+    @staticmethod
+    def encoded(value: bytes) -> str:
+        return base64.b64encode(value).decode("ascii") if value else "~"
+
+    @staticmethod
+    def ready_view(product: ProductProxy, item: dict) -> dict:
+        deadline = time.monotonic() + fixture.SOCKET_TIMEOUT
+        while time.monotonic() < deadline:
+            view = product.command(
+                f"INTERCEPT VIEW {item['id']} {item['revision']}", "intercept-view")
+            if view["body_ready"]:
+                return view
+            time.sleep(0.01)
+        raise AssertionError("paused body was not prepared")
+
+    def test_edit_request_header_binary_body_and_preserve_source(self):
+        with product_directory() as root, fixture.OriginFixture("edit-request-A") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            scope = private_scope_file(root, (
+                f"edit-request intercept request include 127.0.0.1 {origin.port('http')} /upload POST * *",
+            ))
+            project = root / "project.db"
+            source_body = b"owned-source\x00\xff"
+            edited_body = b"owned-edited\xff\x00-more"
+            with ProductProxy(project, token_file, origin,
+                              scope_file=scope) as product:
+                product.command("INTERCEPT ON", "intercept-action")
+                with ThreadPoolExecutor(max_workers=1) as clients:
+                    client = clients.submit(fixture.request_via_proxy_once,
+                                            origin, "http", product.port, "POST", "/upload",
+                                            (("X-Fictional", "source"),
+                                             ("Digest", "sha-256=fictional-source")), source_body,
+                                            (("Proxy-Authorization", "Bearer " + TOKEN),))
+                    item = self.item_for(wait_for_intercepts(product, 1), "/upload")
+                    self.assertEqual(item["revision"], 1)
+                    self.assertEqual(origin.accepted_connections("http"), 0)
+                    initial = product.command(
+                        f"INTERCEPT VIEW {item['id']} 1", "intercept-view")
+                    self.assertFalse(initial["source_wire_available"])
+                    self.assertEqual(initial["source_kind"], "parsed-normalized")
+                    self.assertFalse(initial["body_ready"])
+                    product.command(f"INTERCEPT PREPARE {item['id']} 1", "intercept-edit")
+                    before = self.ready_view(product, item)
+                    self.assertEqual(base64.b64decode(before["source_body_b64"]), source_body)
+                    self.assertEqual(base64.b64decode(before["staged_body_b64"]), source_body)
+                    self.assertEqual(product.command(
+                        f"INTERCEPT EDIT {item['id']} 1 HEADER X-Fictional "
+                        f"{self.encoded(b'edited')}", "intercept-edit")["revision"], 2)
+                    self.assertEqual(product.command(
+                        f"INTERCEPT EDIT {item['id']} 2 BODY {self.encoded(edited_body)}",
+                        "intercept-edit")["revision"], 3)
+                    self.assertEqual(product.command(
+                        f"INTERCEPT EDIT {item['id']} 2 BODY {self.encoded(b'stale')}",
+                        "error")["reason"], "intercept-stale-revision")
+                    self.assertEqual(product.command(
+                        f"INTERCEPT EDIT {item['id']} 3 HEADER Host "
+                        f"{self.encoded(b'other.invalid')}", "error")["reason"],
+                        "intercept-invalid-edit")
+                    injected_value = self.encoded(b"line\r\nX-Bad: value")
+                    self.assertEqual(product.command(
+                        f"INTERCEPT EDIT {item['id']} 3 HEADER X-Injection "
+                        f"{injected_value}", "error")["reason"],
+                        "intercept-invalid-edit")
+                    invalid_raw = self.encoded(
+                        b"POST /upload HTTP/1.1\r\nHost: bad.invalid\r\n\r\n")
+                    self.assertEqual(product.command(
+                        f"INTERCEPT EDIT {item['id']} 3 RAW "
+                        f"{invalid_raw}",
+                        "error")["reason"], "intercept-invalid-edit")
+                    after = product.command(
+                        f"INTERCEPT VIEW {item['id']} 3", "intercept-view")
+                    self.assertTrue(after["header_changed"])
+                    self.assertTrue(after["body_changed"])
+                    self.assertEqual(base64.b64decode(after["source_body_b64"]), source_body)
+                    self.assertEqual(base64.b64decode(after["staged_body_b64"]), edited_body)
+                    staged_header = base64.b64decode(after["staged_header_b64"])
+                    self.assertIn(b"X-Fictional: edited\r\n", staged_header)
+                    raw_edited = staged_header.replace(
+                        b"X-Fictional: edited\r\n", b"X-Fictional: raw-edited\r\n")
+                    self.assertEqual(product.command(
+                        f"INTERCEPT EDIT {item['id']} 3 RAW {self.encoded(raw_edited)}",
+                        "intercept-edit")["revision"], 4)
+                    self.assertEqual(product.command(
+                        f"INTERCEPT EDIT {item['id']} 4 REVERT",
+                        "intercept-edit")["revision"], 5)
+                    reverted = product.command(
+                        f"INTERCEPT VIEW {item['id']} 5", "intercept-view")
+                    self.assertFalse(reverted["header_changed"] or reverted["body_changed"])
+                    self.assertEqual(product.command(
+                        f"INTERCEPT EDIT {item['id']} 5 HEADER X-Fictional "
+                        f"{self.encoded(b'edited')}", "intercept-edit")["revision"], 6)
+                    self.assertEqual(product.command(
+                        f"INTERCEPT EDIT {item['id']} 6 BODY {self.encoded(edited_body)}",
+                        "intercept-edit")["revision"], 7)
+                    self.assertEqual(product.command(
+                        f"INTERCEPT FORWARD {item['id']}", "intercept-action")["affected"], 1)
+                    self.assertEqual(client.result(timeout=fixture.SOCKET_TIMEOUT)[::2],
+                                     (201, b"UPLOADED"))
+                wait_for_idle(product)
+                received = origin.transcript.snapshot()
+                self.assertEqual(len(received), 1)
+                self.assertEqual(received[0].body, edited_body)
+                fields = {name.lower(): value for name, value in received[0].headers}
+                self.assertEqual(fields["x-fictional"], "edited")
+                self.assertEqual(fields["content-length"], str(len(edited_body)))
+                self.assertNotIn("digest", fields)
+                row = product.command("HISTORY", "history")["rows"][0]
+                original_fields = {field["name"].lower(): field["value"]
+                                   for field in row["original_request"]["headers"]}
+                transmitted_fields = {field["name"].lower(): field["value"]
+                                      for field in row["transmitted_request"]["headers"]}
+                self.assertEqual((original_fields["x-fictional"],
+                                  transmitted_fields["x-fictional"]),
+                                 ("[redacted]", "[redacted]"))
+                self.assertNotIn("digest", transmitted_fields)
+                self.assertEqual(row["original_request"]["body"]["observed_bytes"],
+                                 len(source_body))
+                self.assertEqual(row["original_request"]["body"]["known_total"],
+                                 len(source_body))
+                self.assertEqual(row["transmitted_request"]["body"]["observed_bytes"],
+                                 len(edited_body))
+                self.assertEqual(row["transmitted_request"]["body"]["known_total"],
+                                 len(edited_body))
+                self.assertEqual(row["outcome"], "complete")
+                product.command("STOP", "stopped")
+                revision = product.command("FREEZE", "frozen")["revision"]
+            reopened = subprocess.run(
+                [MAPP, "proxy", "reopen", "--project", str(project),
+                 "--revision", str(revision)], text=True, capture_output=True,
+                timeout=fixture.SOCKET_TIMEOUT)
+            self.assertEqual(reopened.returncode, 0, reopened.stderr)
+            saved = json.loads(reopened.stdout)["rows"][0]
+            self.assertEqual(saved["original_request"]["body"]["known_total"],
+                             len(source_body))
+            self.assertEqual(saved["transmitted_request"]["body"]["known_total"],
+                             len(edited_body))
+            self.assertEqual(saved["transmitted_request"]["body"]["retained_bytes"], 0)
+
+    def test_edit_verified_https_response_status_header_and_body(self):
+        with product_directory() as root, \
+                fixture.OriginFixture("edit-https-A", "inspection_origin_valid") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            public_ca = root / "public-local-ca.crt"
+            origin_ca = fixture.inspection_origin_roles()["inspection_origin_valid"]["trust_certificate"]
+            scope = private_scope_file(root, (
+                f"edit-https intercept response include localhost {origin.port('https')} /ok GET 200 text/plain",
+            ))
+            project = root / "project.db"
+            with ProductProxy(project, token_file, origin,
+                              root / "installation-ca", public_ca, origin_ca,
+                              scope) as product:
+                product.command("INTERCEPT ON", "intercept-action")
+                with ThreadPoolExecutor(max_workers=1) as clients:
+                    client = clients.submit(inspected_request, product.port,
+                                            origin.port("https"), public_ca, "GET", "/ok",
+                                            b"", True)
+                    item = self.item_for(wait_for_intercepts(product, 1), "/ok")
+                    self.assertEqual((item["phase"], item["status"]), ("response", 200))
+                    product.command(f"INTERCEPT PREPARE {item['id']} 1", "intercept-edit")
+                    before = self.ready_view(product, item)
+                    self.assertEqual(base64.b64decode(before["source_body_b64"]), b"OK")
+                    self.assertEqual(product.command(
+                        f"INTERCEPT EDIT {item['id']} 1 STATUS 202",
+                        "intercept-edit")["revision"], 2)
+                    self.assertEqual(product.command(
+                        f"INTERCEPT EDIT {item['id']} 2 HEADER X-Fictional "
+                        f"{self.encoded(b'changed')}", "intercept-edit")["revision"], 3)
+                    changed = b"synthetic-response\x00\xff"
+                    self.assertEqual(product.command(
+                        f"INTERCEPT EDIT {item['id']} 3 BODY {self.encoded(changed)}",
+                        "intercept-edit")["revision"], 4)
+                    after = product.command(f"INTERCEPT VIEW {item['id']} 4", "intercept-view")
+                    self.assertTrue(after["header_changed"] and after["body_changed"])
+                    self.assertEqual(base64.b64decode(after["source_body_b64"]), b"OK")
+                    self.assertEqual(base64.b64decode(after["staged_body_b64"]), changed)
+                    product.command(f"INTERCEPT FORWARD {item['id']}", "intercept-action")
+                    delivered_status, delivered_headers, delivered_body = client.result(
+                        timeout=fixture.SOCKET_TIMEOUT)
+                    self.assertEqual((delivered_status, delivered_body), (202, changed))
+                    client_fields = {name.lower(): value for name, value in delivered_headers}
+                    self.assertEqual(client_fields["x-fictional"], "changed")
+                    self.assertEqual(client_fields["content-length"], str(len(changed)))
+                wait_for_idle(product)
+                self.assertEqual(origin.server_names(), ("localhost",))
+                self.assertEqual(origin.transcript.snapshot()[0].transport, "https")
+                status = product.command("STATUS", "status")
+                self.assertEqual((status["origin_tls_verification_failures"],
+                                  status["client_tls_handshake_failures"]), (0, 0))
+                row = product.command("HISTORY", "history")["rows"][0]
+                delivered_fields = {field["name"].lower(): field["value"]
+                                    for field in row["delivered_response"]["headers"]}
+                self.assertEqual(delivered_fields["x-fictional"], "[redacted]")
+                self.assertEqual((row["received_response"]["status"],
+                                  row["delivered_response"]["status"]), (200, 202))
+                self.assertEqual(row["received_response"]["body"]["known_total"], 2)
+                self.assertEqual(row["delivered_response"]["body"]["known_total"],
+                                 len(changed))
+                product.command("STOP", "stopped")
+                revision = product.command("FREEZE", "frozen")["revision"]
+            reopened = subprocess.run(
+                [MAPP, "proxy", "reopen", "--project", str(project),
+                 "--revision", str(revision)], text=True, capture_output=True,
+                timeout=fixture.SOCKET_TIMEOUT)
+            self.assertEqual(reopened.returncode, 0, reopened.stderr)
+            saved = json.loads(reopened.stdout)["rows"][0]
+            self.assertEqual((saved["received_response"]["status"],
+                              saved["delivered_response"]["status"]), (200, 202))
+            self.assertEqual(saved["received_response"]["body"]["known_total"], 2)
+            self.assertEqual(saved["delivered_response"]["body"]["known_total"],
+                             len(changed))
+            self.assertEqual(saved["delivered_response"]["body"]["retained_bytes"], 0)
+
+    def test_preparing_slow_body_blocks_forward_until_complete(self):
+        with product_directory() as root, fixture.OriginFixture("edit-slow-A") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            scope = private_scope_file(root, (
+                f"edit-slow intercept request include 127.0.0.1 {origin.port('http')} /upload POST * *",
+            ))
+            with ProductProxy(root / "project.db", token_file, origin,
+                              scope_file=scope) as product:
+                product.command("INTERCEPT ON", "intercept-action")
+                authority = f"127.0.0.1:{origin.port('http')}"
+                with socket.create_connection((fixture.HOST, product.port),
+                                              timeout=fixture.SOCKET_TIMEOUT) as client:
+                    client.settimeout(fixture.SOCKET_TIMEOUT)
+                    client.sendall((f"POST http://{authority}/upload HTTP/1.1\r\n"
+                                    f"Host: {authority}\r\n"
+                                    f"Proxy-Authorization: Bearer {TOKEN}\r\n"
+                                    "Content-Length: 10\r\nConnection: close\r\n\r\n"
+                                    "ab").encode("ascii"))
+                    item = self.item_for(wait_for_intercepts(product, 1), "/upload")
+                    preparing = product.command(
+                        f"INTERCEPT PREPARE {item['id']} 1", "intercept-edit")
+                    self.assertFalse(preparing["body_ready"])
+                    self.assertEqual(product.command(
+                        f"INTERCEPT FORWARD {item['id']}", "error")["reason"],
+                        "intercept-body-preparing")
+                    self.assertEqual(origin.accepted_connections("http"), 0)
+                    client.sendall(b"cdefghij")
+                    ready = self.ready_view(product, item)
+                    self.assertEqual(base64.b64decode(ready["source_body_b64"]),
+                                     b"abcdefghij")
+                    product.command(f"INTERCEPT FORWARD {item['id']}", "intercept-action")
+                    response = http.client.HTTPResponse(client)
+                    response.begin()
+                    self.assertEqual((response.status, response.read()), (201, b"UPLOADED"))
+                    response.close()
+                wait_for_idle(product)
+                self.assertEqual(origin.transcript.snapshot()[0].body, b"abcdefghij")
+
+    def test_edit_limit_does_not_limit_unchanged_large_forwarding(self):
+        with product_directory() as root, fixture.OriginFixture("edit-limit-A") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            scope = private_scope_file(root, (
+                f"edit-limit intercept request include 127.0.0.1 {origin.port('http')} /large-upload POST * *",
+            ))
+            payload = bytes(range(256)) * 4096 + b"X"
+            with ProductProxy(root / "project.db", token_file, origin,
+                              scope_file=scope) as product:
+                product.command("INTERCEPT ON", "intercept-action")
+                authority = f"127.0.0.1:{origin.port('http')}"
+                with socket.create_connection((fixture.HOST, product.port),
+                                              timeout=fixture.SOCKET_TIMEOUT) as client:
+                    client.settimeout(fixture.SOCKET_TIMEOUT)
+                    client.sendall((f"POST http://{authority}/large-upload HTTP/1.1\r\n"
+                                    f"Host: {authority}\r\n"
+                                    f"Proxy-Authorization: Bearer {TOKEN}\r\n"
+                                    f"Content-Length: {len(payload)}\r\n"
+                                    "Connection: close\r\n\r\n").encode("ascii"))
+                    item = self.item_for(wait_for_intercepts(product, 1), "/large-upload")
+                    self.assertEqual(product.command(
+                        f"INTERCEPT PREPARE {item['id']} 1", "error")["reason"],
+                        "intercept-resource-limit")
+                    self.assertEqual(origin.accepted_connections("http"), 0)
+                    product.command(f"INTERCEPT FORWARD {item['id']}", "intercept-action")
+                    client.sendall(payload)
+                    response = http.client.HTTPResponse(client)
+                    response.begin()
+                    self.assertEqual((response.status, response.read()), (201, b"UPLOADED"))
+                    response.close()
+                wait_for_idle(product)
+                self.assertEqual(origin.transcript.snapshot()[0].body, payload)
+
+    def test_replaced_encoded_response_has_identity_framing(self):
+        with product_directory() as root, fixture.OriginFixture("edit-encoded-A") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            scope = private_scope_file(root, (
+                f"edit-encoded intercept response include 127.0.0.1 {origin.port('http')} /encoded-binary GET 200 application/octet-stream",
+            ))
+            replacement = b"fictional-identity\x00\xff"
+            with ProductProxy(root / "project.db", token_file, origin,
+                              scope_file=scope) as product:
+                product.command("INTERCEPT ON", "intercept-action")
+                with ThreadPoolExecutor(max_workers=1) as clients:
+                    client = clients.submit(authorized_http_request, origin, product.port,
+                                            "/encoded-binary")
+                    item = self.item_for(wait_for_intercepts(product, 1),
+                                         "/encoded-binary")
+                    product.command(f"INTERCEPT PREPARE {item['id']} 1", "intercept-edit")
+                    before = self.ready_view(product, item)
+                    self.assertTrue(base64.b64decode(before["source_body_b64"]).startswith(
+                        b"\x1f\x8b"))
+                    product.command(
+                        f"INTERCEPT EDIT {item['id']} 1 BODY {self.encoded(replacement)}",
+                        "intercept-edit")
+                    product.command(f"INTERCEPT FORWARD {item['id']}", "intercept-action")
+                    status, headers, body = client.result(timeout=fixture.SOCKET_TIMEOUT)
+                    self.assertEqual((status, body), (200, replacement))
+                    delivered_fields = {name.lower(): value for name, value in headers}
+                    self.assertNotIn("content-encoding", delivered_fields)
+                    self.assertEqual(delivered_fields["content-length"],
+                                     str(len(replacement)))
+                wait_for_idle(product)
+                row = product.command("HISTORY", "history")["rows"][0]
+                self.assertEqual(row["received_response"]["body"]["observed_bytes"],
+                                 len(base64.b64decode(before["source_body_b64"])))
+                self.assertEqual(row["delivered_response"]["body"]["observed_bytes"],
+                                 len(replacement))
+
+    def test_head_response_cannot_be_changed_to_body_status(self):
+        with product_directory() as root, fixture.OriginFixture("edit-head-A") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            scope = private_scope_file(root, (
+                f"edit-head intercept response include 127.0.0.1 {origin.port('http')} /ok HEAD 200 text/plain",
+            ))
+            with ProductProxy(root / "project.db", token_file, origin,
+                              scope_file=scope) as product:
+                product.command("INTERCEPT ON", "intercept-action")
+                with ThreadPoolExecutor(max_workers=1) as clients:
+                    client = clients.submit(fixture.request_via_proxy_once,
+                                            origin, "http", product.port, "HEAD", "/ok",
+                                            (), b"",
+                                            (("Proxy-Authorization", "Bearer " + TOKEN),))
+                    item = self.item_for(wait_for_intercepts(product, 1), "/ok")
+                    self.assertEqual(product.command(
+                        f"INTERCEPT EDIT {item['id']} 1 STATUS 202", "error")["reason"],
+                        "intercept-invalid-edit")
+                    staged = base64.b64decode(product.command(
+                        f"INTERCEPT VIEW {item['id']} 1", "intercept-view")
+                        ["staged_header_b64"])
+                    changed = staged.replace(b"HTTP/1.1 200 OK", b"HTTP/1.1 202 Accepted")
+                    self.assertNotEqual(changed, staged)
+                    self.assertEqual(product.command(
+                        f"INTERCEPT EDIT {item['id']} 1 RAW {self.encoded(changed)}",
+                        "error")["reason"], "intercept-invalid-edit")
+                    product.command(f"INTERCEPT FORWARD {item['id']}", "intercept-action")
+                    self.assertEqual(client.result(timeout=fixture.SOCKET_TIMEOUT)[::2],
+                                     (200, b""))
+                wait_for_idle(product)
+                row = product.command("HISTORY", "history")["rows"][0]
+                self.assertEqual((row["received_response"]["status"],
+                                  row["delivered_response"]["status"]), (200, 200))
+
+    def test_truncated_origin_during_preparation_is_incomplete(self):
+        with product_directory() as root, fixture.OriginFixture("edit-truncated-A") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            scope = private_scope_file(root, (
+                f"edit-truncated intercept response include 127.0.0.1 {origin.port('http')} /disconnect GET 200 *",
+            ))
+            with ProductProxy(root / "project.db", token_file, origin,
+                              scope_file=scope) as product:
+                product.command("INTERCEPT ON", "intercept-action")
+                with ThreadPoolExecutor(max_workers=1) as clients:
+                    client = clients.submit(authorized_http_request, origin,
+                                            product.port, "/disconnect")
+                    item = self.item_for(wait_for_intercepts(product, 1), "/disconnect")
+                    product.command(f"INTERCEPT PREPARE {item['id']} 1", "intercept-edit")
+                    self.assertEqual(wait_for_intercepts(product, 0)["queued"], [])
+                    self.dropped_client(client)
+                wait_for_idle(product)
+                row = product.command("HISTORY", "history")["rows"][0]
+                self.assertEqual(row["outcome"], "incomplete")
+                self.assertEqual(row["received_response"]["status"], 200)
+                self.assertEqual(row["received_response"]["body"]["observed_bytes"], 4)
+                self.assertEqual(row["received_response"]["body"]["known_total"], 12)
+                self.assertIsNone(row["delivered_response"])
+
     def test_selected_request_actions_bulk_forward_and_private_queue(self):
         with product_directory() as root, fixture.OriginFixture("intercept-requests-A") as origin:
             token_file = root / "bearer-token.txt"
@@ -2612,7 +3006,7 @@ class ProductUpstreamTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: proxy-product-e2e.py <mapp executable>")
+    if len(sys.argv) < 2:
+        raise SystemExit("usage: proxy-product-e2e.py [unittest selectors] <mapp executable>")
     MAPP = sys.argv.pop()
     unittest.main()

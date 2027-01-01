@@ -15,6 +15,56 @@ to 512 ASCII characters, and non-ASCII wire bytes use percent escapes.
 `INTERCEPT LIST` shows those descriptions, not body bytes, credentials or raw
 headers. The usual capture policy still omits body content from saved history.
 
+## Scoped editing (MAP-186)
+
+The local CLI exposes an explicit, transient editor for a selected paused
+message. Queue items include a revision. `INTERCEPT VIEW ID REV` returns the
+parsed and normalized source and current staged headers as Base64, plus a
+change flag and first differing byte position. It marks source wire octets
+unavailable because the HTTP parser does not retain them. This explicit view
+may contain application credentials and must be kept on a private operator
+console; the queue list and saved history retain their redacted projections.
+The view also reports the remaining pause lifetime. A stale ID or revision
+cannot read or mutate another queued item.
+
+`INTERCEPT EDIT ID REV HEADER NAME VALUE_B64` sets one end-to-end field;
+`REMOVE NAME` removes one; `STATUS CODE` changes a final response code;
+`RAW HEADER_B64` replaces the complete parsed HTTP/1.1 header;
+`REVERT` restores the normalized source header and any prepared source body.
+Each accepted edit advances the revision, so subsequent commands use the
+returned value. `~` represents an empty Base64 value. The raw editor is a
+header editor; binary body bytes use the separate `BODY BODY_B64` action.
+`INTERCEPT VIEW` exposes source and staged bodies and their first differing
+byte only after explicit preparation. These transient bytes are never stored
+in project history, diagnostics, or evidence exports. Saved paired history
+records separate original/transmitted and received/delivered metadata with
+body lengths and omission ranges, not exact body bytes.
+
+For body editing, issue `INTERCEPT PREPARE ID REV`, then poll `VIEW` until
+`body_ready` is true. Preparation reads only a known, nonchunked body of at
+most 1 MiB into the private paused session. It never forwards while waiting;
+`FORWARD` reports `intercept-body-preparing` until complete. Unknown length,
+chunked, trailer-bearing, SSE, HEAD and no-body response formats cannot be
+prepared. They remain eligible for header-only edits and ordinary incremental
+forwarding. `BODY BODY_B64` replaces a prepared body, rebuilds Content-Length,
+and removes stale Content-Encoding and common integrity fields. An encoded
+source remains visible in the transient source view. The edited output uses
+identity encoding. A failed edit does not advance the revision or forward.
+
+Method, target, Host, proxy credentials, connection controls, transfer
+framing, trailers, Expect, Content-Encoding and Content-Range cannot be changed
+through the header editors. Invalid field bytes, ambiguous framing, oversized
+headers and body edits outside the bounded format are rejected. Final
+response status edits exclude informational, no-body and partial-content
+status codes, and cannot change an originally bodyless, ranged or HEAD
+response status. Route
+and project authorization still precede the pause. Timeout, OFF, DROP and
+shutdown close a paused item, including one preparing a body. No editor
+operation authorizes a new destination or weakens origin certificate checks.
+An origin read failure during response preparation records an incomplete
+transfer with its observed byte count; a paused-item cancellation remains a
+separate outcome.
+
 `INTERCEPT FORWARD ID` and `INTERCEPT DROP ID` resolve one item while the rest
 remain paused. The `ALL` forms resolve the current queue in one serialized
 operation. Explicit DROP closes the client without inventing an origin
@@ -36,8 +86,8 @@ These outcomes are distinct from a successful forward and from capture body
 limits. A paused client's disconnect can be recognized by the bounded pause
 timeout rather than immediately; the item cannot survive that bound.
 
-This milestone covers the local HTTP/1.1 product path, including verified
-HTTPS inspection for a configured test client. Message editing, desktop
-controls, HTTP/2, WebSocket interception, and the installed authenticated
-self-hosted Linux service are later roadmap tasks. The cross-platform test
-results for this change are recorded in its PR and review package.
+The local HTTP/1.1 product path includes verified HTTPS inspection for a
+configured test client. Native desktop controls, HTTP/2, WebSocket
+interception, and the installed authenticated self-hosted Linux service remain
+separate roadmap tasks. The cross-platform test results are recorded in the
+corresponding PR and review package.
