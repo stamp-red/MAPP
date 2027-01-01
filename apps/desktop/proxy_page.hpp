@@ -59,11 +59,13 @@ class ProxyPage final : public QWidget {
     qint64 selectedId = 0;
     qint64 selectedRevision = 0;
     qint64 selectedConnection = 0;
-    qint64 jumpConnection = 0;
+    qint64 selectedExchange = 0;
+    qint64 jumpExchange = 0;
     QString selectedTarget;
 
     QTabWidget* views = nullptr;
     QLabel *state = nullptr, *queueCount = nullptr, *message = nullptr;
+    QLabel *interceptState = nullptr;
     QLabel *editState = nullptr, *sourceKind = nullptr, *historyLimit = nullptr;
     QLabel *historyDetails = nullptr;
     QTableWidget *queued = nullptr, *history = nullptr;

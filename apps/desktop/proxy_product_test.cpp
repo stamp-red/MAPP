@@ -5,6 +5,8 @@
 #include <QApplication>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
@@ -63,11 +65,12 @@ Set-Acl -LiteralPath $env:MAPP_TEST_PRIVATE_PATH -AclObject $acl
 #endif
 }
 
-QByteArray request(quint16 originPort, QString path, QByteArray extra = {}) {
+QByteArray request(quint16 originPort, QString path, QByteArray extra = {},
+                   bool keepAlive = false) {
     const auto authority = QByteArray("127.0.0.1:") + QByteArray::number(originPort);
     return "GET http://" + authority + path.toUtf8() + " HTTP/1.1\r\nHost: " + authority +
            "\r\nProxy-Authorization: Bearer " + QByteArray(token) + "\r\n" + extra +
-           "Connection: close\r\n\r\n";
+           "Connection: " + QByteArray(keepAlive ? "keep-alive" : "close") + "\r\n\r\n";
 }
 
 void press(QPushButton* button) {
@@ -112,7 +115,42 @@ class DesktopProxyProductTest final : public QObject {
     Q_OBJECT
   private slots:
     void ownedClientKeyboardHistoryAndLifecycle();
+    void shortPausedViewLifetime();
 };
+
+void DesktopProxyProductTest::shortPausedViewLifetime() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    Preferences prefs(root.filePath("settings.json"));
+    Workspace workspace(prefs);
+    workspace.findChild<QTabWidget*>("mainWorkspaceTabs")->setCurrentIndex(1);
+    auto* controller = workspace.findChild<ProxyPage*>("proxyWorkspace");
+    QVERIFY(controller);
+    const auto header = QString::fromLatin1(QByteArray("fictional-header\r\n").toBase64());
+    QJsonObject view{{"source_header_b64", header}, {"staged_header_b64", header},
+                     {"revision", 1}, {"body_ready", false}, {"ttl_ms", 5}};
+    auto* raw = controller->findChild<QPlainTextEdit*>("proxySourceHeader");
+    controller->applyView(view);
+    QVERIFY(!raw->toPlainText().isEmpty());
+    QTRY_VERIFY_WITH_TIMEOUT(raw->toPlainText().isEmpty(), 600);
+    QVERIFY(controller->findChild<QPlainTextEdit*>("proxyStagedBody")->isReadOnly());
+    view["ttl_ms"] = 0;
+    controller->applyView(view);
+    QVERIFY(raw->toPlainText().isEmpty());
+
+    QJsonObject exchange{{"id", 1}, {"connection_id", 7}, {"scheme", "http"},
+                         {"protocol", "HTTP/1.1"}, {"destination", "127.0.0.1:1234"},
+                         {"started_ms", 123456}, {"duration_ms", 12.75},
+                         {"original_request", QJsonObject{{"method", "GET"},
+                                                          {"target", "/fractional"}}},
+                         {"outcome", "complete"}};
+    controller->applyHistory(QJsonObject{{"rows", QJsonArray{exchange}}, {"visible", 1}});
+    auto* history = controller->findChild<QTableWidget*>("proxyHttpHistory");
+    QCOMPARE(history->item(0, 7)->text(), "12.75");
+    history->setCurrentCell(0, 0);
+    QVERIFY(controller->findChild<QLabel*>("proxyHistoryDetails")->text().contains(
+        "duration 12.75 ms"));
+}
 
 void DesktopProxyProductTest::ownedClientKeyboardHistoryAndLifecycle() {
     QTemporaryDir root;
@@ -165,9 +203,10 @@ void DesktopProxyProductTest::ownedClientKeyboardHistoryAndLifecycle() {
     page->findChild<QLineEdit*>("proxyScopeFile")->setText(scope);
     auto* state = page->findChild<QLabel*>("proxyState");
     auto* count = page->findChild<QLabel*>("proxyQueueCount");
+    auto* armed = page->findChild<QLabel*>("proxyInterceptState");
     auto* queue = page->findChild<QTableWidget*>("proxyQueued");
     auto* history = page->findChild<QTableWidget*>("proxyHttpHistory");
-    QVERIFY(state && count && queue && history);
+    QVERIFY(state && count && armed && queue && history);
     auto* start = page->findChild<QPushButton*>("proxyStart");
     auto* stop = page->findChild<QPushButton*>("proxyStop");
     QVERIFY(start && stop);
@@ -180,10 +219,16 @@ void DesktopProxyProductTest::ownedClientKeyboardHistoryAndLifecycle() {
     QVERIFY(port > 0);
     QCOMPARE(tabs->currentIndex(), 1);
     QCOMPARE(count->text(), "0 queued");
+    QCOMPARE(armed->text(), "Interception off");
 
     press(page->findChild<QPushButton*>("proxyInterceptOn"));
-    QTRY_VERIFY_WITH_TIMEOUT(page->findChild<QLabel*>("proxyMessage")->text().contains(
-                                 "Interception enabled"), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(armed->text().contains("armed"), 5000);
+    QTest::qWait(1100); // STATUS refresh must preserve the persistent indication.
+    QVERIFY(armed->text().contains("armed"));
+    press(page->findChild<QPushButton*>("proxyInterceptOff"));
+    QTRY_COMPARE_WITH_TIMEOUT(armed->text(), QString("Interception off"), 5000);
+    press(page->findChild<QPushButton*>("proxyInterceptOn"));
+    QTRY_VERIFY_WITH_TIMEOUT(armed->text().contains("armed"), 5000);
     QTcpSocket client;
     client.connectToHost(QHostAddress::LocalHost, port);
     QTRY_COMPARE(client.state(), QAbstractSocket::ConnectedState);
@@ -277,6 +322,42 @@ void DesktopProxyProductTest::ownedClientKeyboardHistoryAndLifecycle() {
             QVERIFY(!comparison->model()->index(row, column).data().toString().contains(
                 QChar::ReplacementCharacter));
 
+    // Two captured exchanges can share a keep-alive client connection. Jump
+    // to the exact queued exchange, rather than its earlier connection peer.
+    views->setCurrentIndex(0);
+    QTcpSocket reused;
+    reused.connectToHost(QHostAddress::LocalHost, port);
+    QTRY_COMPARE(reused.state(), QAbstractSocket::ConnectedState);
+    const auto reusedFirst = request(origin.port(), "/same-client-first", {}, true);
+    QCOMPARE(reused.write(reusedFirst), qint64(reusedFirst.size()));
+    reused.flush();
+    QTRY_COMPARE_WITH_TIMEOUT(queue->rowCount(), 1, 10000);
+    const auto reusedConnection = queue->item(0, 0)->data(Qt::UserRole + 2).toLongLong();
+    const auto firstExchange = queue->item(0, 0)->data(Qt::UserRole + 3).toLongLong();
+    QVERIFY(reusedConnection > 0 && firstExchange > 0);
+    press(page->findChild<QPushButton*>("proxyForward"));
+    QByteArray reusedAnswer;
+    QTRY_VERIFY_WITH_TIMEOUT((reusedAnswer += reused.readAll()).contains("OWNED-OK"), 10000);
+    QTRY_COMPARE(reused.state(), QAbstractSocket::ConnectedState);
+    QTRY_VERIFY_WITH_TIMEOUT(history->rowCount() == 3, 5000);
+    views->setCurrentIndex(0);
+    const auto reusedSecond = request(origin.port(), "/same-client-second");
+    QCOMPARE(reused.write(reusedSecond), qint64(reusedSecond.size()));
+    reused.flush();
+    QTRY_COMPARE_WITH_TIMEOUT(queue->rowCount(), 1, 10000);
+    QCOMPARE(queue->item(0, 0)->data(Qt::UserRole + 2).toLongLong(), reusedConnection);
+    const auto secondExchange = queue->item(0, 0)->data(Qt::UserRole + 3).toLongLong();
+    QVERIFY(secondExchange > 0 && secondExchange != firstExchange);
+    press(page->findChild<QPushButton*>("proxyForward"));
+    reusedAnswer.clear();
+    QTRY_VERIFY_WITH_TIMEOUT((reusedAnswer += reused.readAll()).contains("OWNED-OK"), 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(history->currentRow() >= 0 &&
+        history->item(history->currentRow(), 0)->data(Qt::UserRole).toJsonObject()
+            .value("id").toInteger() == secondExchange, 10000);
+    QVERIFY(page->findChild<QLabel*>("proxyHistoryDetails")->text().contains(
+        "/same-client-second"));
+    QTRY_COMPARE_WITH_TIMEOUT(origin.received.size(), 3, 5000);
+
     views->setCurrentIndex(0);
     QTcpSocket cancelled;
     cancelled.connectToHost(QHostAddress::LocalHost, port);
@@ -292,7 +373,8 @@ void DesktopProxyProductTest::ownedClientKeyboardHistoryAndLifecycle() {
     press(stop);
     QTRY_COMPARE_WITH_TIMEOUT(state->text(), QString("Stopped"), 10000);
     QCOMPARE(count->text(), "0 queued");
-    QCOMPARE(origin.connections, 1);
+    QCOMPARE(armed->text(), "Interception off");
+    QCOMPARE(origin.connections, 3);
     QVERIFY(raw->toPlainText().isEmpty());
     QTcpSocket closed;
     closed.connectToHost(QHostAddress::LocalHost, port);
@@ -335,28 +417,49 @@ void DesktopProxyProductTest::ownedClientKeyboardHistoryAndLifecycle() {
     const auto failedPort = address.match(state->text()).captured(1).toUShort();
     QVERIFY(failedPort > 0);
     press(page->findChild<QPushButton*>("proxyInterceptOn"));
+    QTRY_VERIFY_WITH_TIMEOUT(armed->text().contains("armed"), 5000);
     QTcpSocket failedClient;
     failedClient.connectToHost(QHostAddress::LocalHost, failedPort);
     QTRY_COMPARE(failedClient.state(), QAbstractSocket::ConnectedState);
-    const auto pending = request(origin.port(), "/owned-failure");
+    const auto pending = request(origin.port(), "/owned-failure",
+                                 "Content-Length: 0\r\n");
     QCOMPARE(failedClient.write(pending), qint64(pending.size()));
     failedClient.flush();
     QTRY_COMPARE_WITH_TIMEOUT(queue->rowCount(), 1, 10000);
     QTRY_VERIFY_WITH_TIMEOUT(!raw->toPlainText().isEmpty(), 5000);
+    auto* staged = page->findChild<QPlainTextEdit*>("proxyStagedBody");
+    QVERIFY(staged->isReadOnly());
+    press(page->findChild<QPushButton*>("proxyPrepare"));
+    QTRY_VERIFY_WITH_TIMEOUT(!staged->isReadOnly(), 5000);
+    views->setCurrentIndex(3);
+    QVERIFY(staged->isReadOnly());
+    QVERIFY(staged->toPlainText().isEmpty());
+    views->setCurrentIndex(0);
+    press(page->findChild<QPushButton*>("proxyApplyBody"));
+    QVERIFY(page->findChild<QLabel*>("proxyMessage")->text().contains(
+        "Prepare a bounded body"));
+    QCOMPARE(queue->item(0, 0)->data(Qt::UserRole + 1).toLongLong(), qint64(1));
+    press(page->findChild<QPushButton*>("proxyInspect"));
+    QTRY_VERIFY_WITH_TIMEOUT(!staged->isReadOnly(), 5000);
     page->findChild<QLineEdit*>("proxyFieldName")->setText("X-Fictional");
     page->findChild<QLineEdit*>("proxyFieldValue")->setText("typed-secret-marker");
     controller->rawExpiry->start(1);
     QTRY_VERIFY_WITH_TIMEOUT(raw->toPlainText().isEmpty(), 3000);
+    QVERIFY(staged->isReadOnly());
     QCOMPARE(page->findChild<QLineEdit*>("proxyFieldName")->text(), "");
     QCOMPARE(page->findChild<QLineEdit*>("proxyFieldValue")->text(), "");
-    auto* staged = page->findChild<QPlainTextEdit*>("proxyStagedHeader");
     staged->undo();
     QVERIFY(staged->toPlainText().isEmpty());
+    press(page->findChild<QPushButton*>("proxyApplyBody"));
+    QVERIFY(page->findChild<QLabel*>("proxyMessage")->text().contains(
+        "Prepare a bounded body"));
+    QCOMPARE(queue->item(0, 0)->data(Qt::UserRole + 1).toLongLong(), qint64(1));
     controller->child.kill();
     QTRY_COMPARE_WITH_TIMEOUT(state->text(), QString("Failed"), 5000);
     QCOMPARE(count->text(), "0 queued");
+    QVERIFY(armed->text().contains("unavailable"));
     QVERIFY(raw->toPlainText().isEmpty());
-    QCOMPARE(origin.connections, 1);
+    QCOMPARE(origin.connections, 3);
     QVERIFY(workspace.createProject(root.filePath("third-project.db")));
     mapp::Project afterFailure(QFile(root.filePath("second-project.db")).filesystemFileName(),
                                mapp::Project::Open::existing);

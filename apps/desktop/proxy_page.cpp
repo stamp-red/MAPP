@@ -25,6 +25,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 
 namespace desktop {
@@ -93,6 +94,15 @@ QString printableBody(const QJsonObject& message) {
         .arg(body.value("availability").toString("unknown"))
         .arg(body.value("observed_bytes").toInteger())
         .arg(body.value("retained_bytes").toInteger());
+}
+
+QString durationText(const QJsonValue& value) {
+    if (!value.isDouble())
+        return "—";
+    const auto milliseconds = value.toDouble();
+    if (!std::isfinite(milliseconds) || milliseconds < 0)
+        return "—";
+    return QString::number(milliseconds, 'f', 2);
 }
 
 QStringList messageLines(const QJsonObject& message, bool response) {
@@ -168,6 +178,8 @@ ProxyPage::ProxyPage(Workspace& owner) : QWidget(&owner), workspace(owner) {
     message = plainLabel("Open a project, then configure an owned loopback origin and a private client token file.",
                          "proxyMessage");
     outer->addWidget(message);
+    interceptState = plainLabel("Interception off", "proxyInterceptState");
+    outer->addWidget(interceptState);
     views = new QTabWidget;
     views->setObjectName("proxyViews");
     outer->addWidget(views, 1);
@@ -195,13 +207,14 @@ ProxyPage::ProxyPage(Workspace& owner) : QWidget(&owner), workspace(owner) {
     connect(queued, &QTableWidget::itemSelectionChanged, this, [this] {
         const auto row = queued->currentRow();
         clearRaw();
-        selectedId = selectedRevision = selectedConnection = 0;
+        selectedId = selectedRevision = selectedConnection = selectedExchange = 0;
         selectedTarget.clear();
         if (row < 0)
             return;
         selectedId = queued->item(row, 0)->data(Qt::UserRole).toLongLong();
         selectedRevision = queued->item(row, 0)->data(Qt::UserRole + 1).toLongLong();
         selectedConnection = queued->item(row, 0)->data(Qt::UserRole + 2).toLongLong();
+        selectedExchange = queued->item(row, 0)->data(Qt::UserRole + 3).toLongLong();
         selectedTarget = queued->item(row, 3)->text();
         inspectSelected();
     });
@@ -240,6 +253,7 @@ ProxyPage::ProxyPage(Workspace& owner) : QWidget(&owner), workspace(owner) {
     stagedBody = new QPlainTextEdit;
     stagedBody->setObjectName("proxyStagedBody");
     stagedBody->setUndoRedoEnabled(false);
+    stagedBody->setReadOnly(true);
     sourceBody->setMinimumHeight(70);
     stagedBody->setMinimumHeight(70);
     sourceColumn->addWidget(sourceBody);
@@ -579,6 +593,7 @@ void ProxyPage::clearRaw() {
     stagedHeader->clear();
     sourceBody->clear();
     stagedBody->clear();
+    stagedBody->setReadOnly(true);
     fieldName->setText({});
     fieldValue->setText({});
     responseStatus->setText({});
@@ -592,7 +607,7 @@ void ProxyPage::clearLive(QString reason, bool preserveHistory) {
     awaiting.reset();
     output.clear();
     clearRaw();
-    selectedId = selectedRevision = selectedConnection = jumpConnection = 0;
+    selectedId = selectedRevision = selectedConnection = selectedExchange = jumpExchange = 0;
     selectedTarget.clear();
     queued->setRowCount(0);
     if (!preserveHistory) {
@@ -603,6 +618,8 @@ void ProxyPage::clearLive(QString reason, bool preserveHistory) {
     }
     queueCount->setText("0 queued");
     state->setText(reason.isEmpty() ? "Stopped" : "Failed");
+    interceptState->setText(reason.isEmpty() ? "Interception off"
+                                            : "Interception unavailable · listener failed");
     startButton->setEnabled(true);
     stopButton->setEnabled(false);
     if (!reason.isEmpty())
@@ -764,10 +781,18 @@ void ProxyPage::applyStatus(const QJsonObject& value) {
         child.kill();
         return;
     }
+    if (!value.value("interception_enabled").isBool()) {
+        setMessage("Proxy returned an invalid interception state; closing the session.");
+        child.kill();
+        return;
+    }
     state->setText(QString("%1  ·  127.0.0.1:%2  ·  %3 active")
                        .arg(current, QString::number(value.value("port").toInteger()),
                             QString::number(value.value("active").toInteger())));
     queueCount->setText(QString("%1 queued").arg(value.value("pending_intercepts").toInteger()));
+    interceptState->setText(current == "running" && value.value("interception_enabled").toBool()
+                                ? "Interception armed for scoped traffic"
+                                : "Interception off");
     startButton->setEnabled(false);
     stopButton->setEnabled(true);
 }
@@ -784,6 +809,7 @@ void ProxyPage::applyQueue(const QJsonObject& value) {
             const auto id = item.value("id").toInteger();
             const auto revision = item.value("revision").toInteger();
             const auto connection = item.value("connection_id").toInteger();
+            const auto exchange = item.value("exchange_id").toInteger();
             if (id == selected)
                 selectedRow = row;
             const QStringList columns{QString::number(id), item.value("phase").toString(),
@@ -797,6 +823,7 @@ void ProxyPage::applyQueue(const QJsonObject& value) {
             queued->item(row, 0)->setData(Qt::UserRole, id);
             queued->item(row, 0)->setData(Qt::UserRole + 1, revision);
             queued->item(row, 0)->setData(Qt::UserRole + 2, connection);
+            queued->item(row, 0)->setData(Qt::UserRole + 3, exchange);
         }
         if (selectedRow < 0 && !rows.isEmpty())
             selectedRow = 0;
@@ -813,11 +840,12 @@ void ProxyPage::applyQueue(const QJsonObject& value) {
             selectedId = id;
             selectedRevision = revision;
             selectedConnection = item->data(Qt::UserRole + 2).toLongLong();
+            selectedExchange = item->data(Qt::UserRole + 3).toLongLong();
             selectedTarget = queued->item(selectedRow, 3)->text();
             inspectSelected();
         }
     } else if (selected) {
-        selectedId = selectedRevision = selectedConnection = 0;
+        selectedId = selectedRevision = selectedConnection = selectedExchange = 0;
         selectedTarget.clear();
         clearRaw();
     }
@@ -845,9 +873,9 @@ void ProxyPage::applyHistory(const QJsonObject& value) {
             const auto original = exchange.value("original_request").toObject();
             const auto response = exchange.value("delivered_response").toObject();
             const auto target = original.value("target").toString();
-            if (jumpConnection && exchange.value("connection_id").toInteger() == jumpConnection)
+            if (jumpExchange && id == jumpExchange)
                 focus = row;
-            else if (!jumpConnection && selected == id)
+            else if (!jumpExchange && selected == id)
                 focus = row;
             const QStringList columns{QString::number(id), original.value("method").toString(),
                                       exchange.value("destination").toString(), target,
@@ -855,9 +883,7 @@ void ProxyPage::applyHistory(const QJsonObject& value) {
                                                                 : QString::number(response.value("status").toInteger()),
                                       exchange.value("outcome").toString(),
                                       exchange.value("protocol").toString(),
-                                      exchange.value("duration_ms").isNull()
-                                          ? QString("—")
-                                          : QString::number(exchange.value("duration_ms").toInteger())};
+                                      durationText(exchange.value("duration_ms"))};
             for (int column = 0; column < columns.size(); ++column) {
                 auto* cell = new QTableWidgetItem(columns.at(column));
                 cell->setToolTip(columns.at(column));
@@ -869,10 +895,10 @@ void ProxyPage::applyHistory(const QJsonObject& value) {
     if (focus >= 0) {
         history->setCurrentCell(focus, 0);
         showHistoryComparison(focus);
-        if (jumpConnection) {
+        if (jumpExchange) {
             views->setCurrentIndex(1);
             history->setFocus();
-            jumpConnection = 0;
+            jumpExchange = 0;
         }
     }
 }
@@ -897,9 +923,7 @@ void ProxyPage::showHistoryComparison(int row) {
                                          : QString::number(deliveredResponse.value("status").toInteger()),
                                      value.value("outcome").toString(),
                                      QString::number(value.value("started_ms").toInteger()),
-                                     value.value("duration_ms").isNull()
-                                         ? QString("—")
-                                         : QString::number(value.value("duration_ms").toInteger())));
+                                     durationText(value.value("duration_ms"))));
     const QString metadata = QString("%1  %2  ·  %3  ·  connection %4")
                                  .arg(value.value("scheme").toString(),
                                       value.value("protocol").toString(),
@@ -997,8 +1021,12 @@ void ProxyPage::applyView(const QJsonObject& value) {
         stagedBody->clear();
         stagedBody->setReadOnly(true);
     }
-    const auto ttl = value.value("ttl_ms").toInteger(30000);
-    rawExpiry->start(int(std::clamp<qint64>(ttl, 1000, 30000)));
+    const auto ttl = value.value("ttl_ms").toInteger(0);
+    if (ttl <= 0) {
+        clearRaw();
+        return;
+    }
+    rawExpiry->start(int(std::min<qint64>(ttl, 30000)));
 }
 
 void ProxyPage::applyEdit(const QJsonObject& value) {
@@ -1047,7 +1075,8 @@ void ProxyPage::editStatus() {
 }
 
 void ProxyPage::editBody() {
-    if (selectedId <= 0 || selectedRevision <= 0 || stagedBody->isReadOnly()) {
+    if (selectedId <= 0 || selectedRevision <= 0 || stagedBody->isReadOnly() ||
+        !rawExpiry->isActive()) {
         setMessage("Prepare a bounded body for the selected paused message first.");
         return;
     }
@@ -1116,7 +1145,7 @@ void ProxyPage::decide(bool forward) {
         return;
     }
     const auto id = selectedId;
-    jumpConnection = selectedConnection;
+    jumpExchange = selectedExchange;
     send(QString("INTERCEPT %1 %2").arg(forward ? "FORWARD" : "DROP").arg(id),
          "intercept-action", [this, id, forward](const QJsonObject& value) {
              if (value.value("affected").toInteger() != 1) {
@@ -1124,7 +1153,7 @@ void ProxyPage::decide(bool forward) {
                  return;
              }
              if (selectedId == id) {
-                 selectedId = selectedRevision = selectedConnection = 0;
+                 selectedId = selectedRevision = selectedConnection = selectedExchange = 0;
                  clearRaw();
              }
              setMessage(forward ? "Selected message forwarded." : "Selected message dropped.");
@@ -1135,10 +1164,10 @@ void ProxyPage::decide(bool forward) {
 }
 
 void ProxyPage::jumpToHistory() {
-    if (selectedConnection > 0)
-        jumpConnection = selectedConnection;
-    if (jumpConnection <= 0) {
-        setMessage("Select an exchange or forward a selected message first.");
+    if (selectedExchange > 0)
+        jumpExchange = selectedExchange;
+    if (jumpExchange <= 0) {
+        setMessage("This paused message has no captured pair to open in history.");
         return;
     }
     send("HISTORY DESKTOP", "history", [this](const QJsonObject& value) { applyHistory(value); });

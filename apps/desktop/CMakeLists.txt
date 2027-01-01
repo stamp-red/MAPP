@@ -58,6 +58,14 @@ if(BUILD_TESTING)
     add_dependencies(test_desktop_proxy_product mapp_desktop)
     add_test(NAME desktop_proxy_product_e2e COMMAND test_desktop_proxy_product)
     set_tests_properties(desktop_proxy_product_e2e PROPERTIES LABELS desktop TIMEOUT 90)
+    if(MAPP_DESKTOP_SMOKE)
+        add_test(NAME desktop_proxy_installed_e2e COMMAND "${CMAKE_COMMAND}"
+            "-DMAPP_BINARY_DIR=${CMAKE_BINARY_DIR}"
+            "-DMAPP_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/map187-installed-acceptance"
+            "-DMAPP_TEST_BINARY=$<TARGET_FILE:test_desktop_proxy_product>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/installed_proxy_test.cmake")
+        set_tests_properties(desktop_proxy_installed_e2e PROPERTIES LABELS desktop TIMEOUT 120)
+    endif()
     add_executable(test_isolation isolation_test.cpp)
     target_link_libraries(test_isolation PRIVATE desktop_ui Qt6::Test)
     add_test(NAME desktop_isolation COMMAND test_isolation)

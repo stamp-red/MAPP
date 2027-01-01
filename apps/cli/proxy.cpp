@@ -1242,6 +1242,12 @@ void write_intercept_snapshot(const proxy::InterceptSnapshot& snapshot) {
                   << ",\"revision\":" << item.revision
                   << ",\"generation\":" << item.generation
                   << ",\"connection_id\":" << item.connection_id
+                  << ",\"exchange_id\":";
+        if (item.exchange_id)
+            std::cout << item.exchange_id;
+        else
+            std::cout << "null";
+        std::cout
                   << ",\"phase\":";
         quote(std::cout, item.phase == proxy::ScopePhase::request ? "request" : "response");
         std::cout << ",\"destination\":";
