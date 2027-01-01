@@ -510,7 +510,7 @@ Project::Project(const std::filesystem::path& file, Open mode, std::span<const s
     Statement query(db, "SELECT id FROM project");
     require(query.next());
     storage->id = query.string(0);
-    require(id().size() == 32 && !query.next());
+    require(valid_project_id(id()) && !query.next());
     for (const auto& other : active)
         if (id() == other)
             throw ProjectInUse{};

@@ -1,4 +1,4 @@
-# Installed Linux service and local administration (MAP-205–206)
+# Installed Linux service and project control (MAP-205–207)
 
 The `mapp-proxy-service` Debian package installs `/usr/sbin/mapp_proxyd`
 and `/usr/lib/systemd/system/mapp-proxyd.service`. It creates a dedicated
@@ -74,9 +74,11 @@ oldest available cursor; an epoch from a prior daemon start also returns
 typed results. The bounded in-memory event ring can discard old projections
 without hiding a gap.
 
-Until MAP-207, MAP-209 and MAP-210 provide project grants, authenticated proxy
-clients and destination policy, every project Start and Stop returns
-`E_POLICY_UNAVAILABLE` without opening a data listener or changing a project.
+Project `Start` and `Stop` first check the current operator grant. They continue
+to return `E_POLICY_UNAVAILABLE` after authorization because MAP-209 and
+MAP-210 have not supplied remote client identity and destination policy. An
+unknown project or revoked operator returns `E_ACCESS_DENIED` before any old
+receipt is considered. Neither outcome opens a data listener.
 The bounded in-memory command receipt key is the peer UID, project ID, session
 generation and command ID. An identical canonical packet returns its prior
 receipt; changed content with that key returns `E_COMMAND_CONFLICT`. Saturation
@@ -101,13 +103,73 @@ and atomic rename. MAP-206 `0.2.0` keeps schema v2. Rehearse an installed
 trust marker hashes, no auto-start, the new admin group and socket permissions,
 authorized service-wide status, outsider denial, fail-closed project commands,
 subscription gaps, bounded stop, crash restart and active removal. These opaque
-markers prove package byte preservation only; MAP-207–208 define actual ACL
-and trust stores.
+markers prove package byte preservation only; MAP-207 defines actual project
+grants and MAP-208 still owns service trust and retention.
+
+## Project control contract v2
+
+The installed `0.3.0` service adds `MAPP/2` on the same restricted Unix
+socket. It retains the six-field request envelope and the existing `MAPP/1`
+service status contract. `CreateProject` uses the all-zero project ID,
+generation `0` and argument `-`. The service creates a private `0600` SQLite
+project file, generates its ID, and persists its owner as the connecting local
+UID and username. No client-supplied file path, project ID or owner name is
+accepted for creation. The result's value field gives the new project ID.
+
+All other v2 commands require a canonical nonzero project ID. `Grant` and
+`Revoke` require its current owner. `Grant` takes `<decimal UID>:reader`,
+`editor`, `operator` or `replay`; each role is independent and the subject
+must currently be a directly listed local `mapp-admin` member. `Revoke` takes
+the decimal UID and removes every project role. Both owner and grantee are
+bound to their local username as well as UID; changed local identity or group
+membership denies access. A successful revoke closes that principal's active
+admin sockets so a connected controller clears any transient raw view.
+`ProjectStatus` takes `-` and requires `reader`;
+it reports the current project listener state. `ReadHistory` takes the last stable
+live row ID, starting with `0`, and returns one projected row ID, generation
+and outcome or `END`. An evicted row range returns `E_HISTORY_GAP` with a
+resumption ID. Project subscription takes `<epoch>:<project cursor>` and
+requires `reader` at opening and before each event delivery. A revoked
+subscriber is disconnected. Old or future cursors have typed gap/future
+results. These project events expose only a change indicator, never content.
+
+`ReadQueuedRaw` takes a positive session generation and
+`<item ID>:<item revision>:<original|staged>:<offset>:<length>`. The service
+checks the current `editor` grant before and after the worker-serialized queue
+read. A successful result has eight newline-terminated ASCII fields
+(`MAPP/2`, `RAW`, command ID, `OK`, project ID, revision, display TTL in
+milliseconds, byte length), immediately followed by exactly that many binary
+bytes. A slice is at most 65536 bytes, and its display TTL is at most 30
+seconds or the shorter remaining pause. The controller must clear the view at
+expiry, on decision, disconnect or revocation. The listener currently retains
+only a normalized staged HTTP header at the pause point. It reports
+`E_RAW_UNAVAILABLE` for original wire octets, which the parser did not retain;
+body bytes are not represented as if they were available. The installed daemon
+has no data listener yet, so no installed paused item exists and an authorized
+raw request returns `E_NOT_PAUSED`. The raw slice response is never copied into
+a receipt, project event, diagnostic or export. Ordinary capture policy still
+controls which separately observed request and response fields enter history.
+
+The private `project-acl.v1` registry binds each generated ID to one file
+identity and records owner/grants durably. The daemon inventories every
+managed `.mapp` file on startup, rejecting a missing, replaced, symlinked or
+duplicated dormant project. A registry-wide OS lease prevents two service
+processes from replacing each other's ACL snapshots. It holds the existing
+SQLite writer and a separate ID-keyed OS lease for each open project; two
+detached readers can coexist.
+An owned, regular stale registry temporary file is removed and directory-synced
+under the registry lease at restart; an unsafe one fails closed. Registry write
+durability uncertainty fails closed for further mutations.
+Project creation and access are local administration only; MAP-208 still owns
+the complete service path, trust and retention policy. MAP-209/210 still gate
+client enrollment and proxy ingress. This version is not a remotely deployed
+proxy service.
 
 Record exact VM image and package hashes, OS, package metadata, installed
 binary dependencies, `systemctl cat/status`, account/group inventory, directory
 and socket modes, listener inventory and journal. Use only owned fictional
-traffic. The native Linux CTests `service_lifecycle` and `service_admin` verify
-process/schema and protocol behavior without systemd; they do not replace the
+traffic. The native Linux CTests `service_lifecycle`, `service_admin`,
+`service_project`, `service_project_acl` and `service_queued_raw` verify
+process/schema, ACL and protocol behavior without systemd; they do not replace the
 clean installed Debian VM test. Windows and macOS continue building the
 existing Qt-free core, with no service package for those platforms yet.

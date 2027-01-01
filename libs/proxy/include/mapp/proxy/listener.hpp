@@ -146,6 +146,7 @@ struct InterceptResult {
 // request/response headers, bodies, or query values are exposed by the queue.
 struct InterceptItem {
     std::uint64_t id = 0;
+    std::uint64_t revision = 1;
     std::uint64_t generation = 0;
     std::uint64_t connection_id = 0;
     ScopePhase phase = ScopePhase::request;
@@ -153,6 +154,27 @@ struct InterceptItem {
     std::string target;
     std::string method;
     std::optional<std::uint16_t> status;
+};
+
+enum class QueuedRawRepresentation { original, staged };
+enum class QueuedRawError {
+    none, not_running, stale_generation, not_found, stale_revision,
+    unavailable, invalid_range, worker_unavailable,
+};
+
+// One transient read of a paused HTTP header. Original wire octets are not
+// retained by Beast's parser, so that representation is explicitly unavailable.
+// Staged bytes are serialized from the same normalized message later sent by
+// the listener. No body or retained history data is returned here.
+struct QueuedRawResult {
+    QueuedRawError error = QueuedRawError::none;
+    std::string bytes;
+    std::uint64_t revision = 0;
+    std::size_t total_size = 0;
+    std::chrono::milliseconds display_ttl{0};
+    QueuedRawResult() = default;
+    QueuedRawResult(QueuedRawError value) : error(value) {}
+    [[nodiscard]] explicit operator bool() const noexcept { return error == QueuedRawError::none; }
 };
 
 struct InterceptSnapshot {
@@ -176,6 +198,12 @@ class Listener {
     [[nodiscard]] StartResult start(const ListenerConfig& config);
     [[nodiscard]] ListenerStatus status() const;
     [[nodiscard]] InterceptSnapshot interceptions() const;
+    [[nodiscard]] QueuedRawResult read_queued_raw(const std::string& project_id,
+                                                   std::uint64_t generation,
+                                                   std::uint64_t item_id,
+                                                   std::uint64_t expected_revision,
+                                                   QueuedRawRepresentation representation,
+                                                   std::size_t offset, std::size_t length) const;
     [[nodiscard]] InterceptResult set_interception(std::uint64_t generation, bool enabled);
     [[nodiscard]] InterceptResult decide_interception(std::uint64_t generation,
                                                        std::uint64_t id,
