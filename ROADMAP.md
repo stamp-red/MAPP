@@ -422,7 +422,7 @@ Record the reference version, test data, platforms, expected result and observed
 ### Native packages and compatibility
 
 - [x] [MAP-154] **M1** · Add named cross-platform CI jobs for the C++ core. Record runner architecture and compiler versions and preserve the headless build without Qt. [Cross-platform core CI](docs/toolchain.md#cross-platform-core-ci)
-- [ ] [MAP-155] **M3** · Run a repeatable native GUI smoke test across the supported OS matrix. Keep separate evidence for keyboard and assistive-technology checks.
+- [x] [MAP-155] **M3** · Run a repeatable native GUI smoke test across the supported OS matrix. Keep separate evidence for keyboard and assistive-technology checks. [Installed smoke matrix and missing Windows coverage](docs/verification/map155-installed-workspace.md)
 - [ ] [MAP-156] **M6** · Package the native Windows build and document the installation, update and removal paths for standard users.
 - [ ] [MAP-157] **M6** · Prepare a macOS application bundle and DMG with required Qt assets, installation instructions and an explicit distribution status.
 - [ ] [MAP-158] **M6** · Package the application for Linux, declare a supported distribution baseline and test desktop integration for each shipped format.

@@ -13,6 +13,8 @@ build/ui/apps/desktop/mapp_desktop
 
 Use a display or prefix the test command with `xvfb-run -a env` on Linux. Without MAPP_LARGE the slow corpus case is skipped. Run `ctest --preset core-debug -R '^har_corpora$' --no-tests=error -V` to regenerate the [pinned fixtures](../fixtures/har-v1/README.md). Set MAPP_SHOTS to an existing directory for synthetic keyboard test screenshots. For double scale set QT_SCALE_FACTOR=2.
 
+For installed executable checks, use the [smoke matrix](verification/map155-installed-workspace.md). It distinguishes native platform runs, offscreen keyboard checks and pending assistive-technology checks.
+
 ## Walk through a delivery change
 
 1. Press Ctrl+K, type delivery and press Enter, or use Ctrl+D. Escape closes the command palette and returns focus. Ctrl+O opens two local text files. You can also pass both paths to the executable. Use only fictional inputs. An unreadable file is missing. A readable zero-byte file is available and empty.
