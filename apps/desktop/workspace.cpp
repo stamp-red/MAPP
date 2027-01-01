@@ -224,6 +224,29 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     add(projects, "project.notebook", "Open notebook", "Ctrl+Shift+B", [this] { notebook(); });
     add(projects, "project.collections", "Collections…", "Ctrl+Shift+G",
         [this] { showCollections(); });
+    for (bool redo : {false, true}) {
+        const QString verb = redo ? "Redo" : "Undo";
+        auto* action =
+            add(projects, redo ? "edit.redo" : "edit.undo", verb, redo ? "Ctrl+Shift+Z" : "Ctrl+Z",
+                [this, redo, verb] {
+                    if (!project || project->read_only())
+                        return;
+                    const auto operation = edits.nextAction(redo);
+                    if (edits.apply(redo))
+                        statusBar()->showMessage(verb + " complete · " + operation);
+                    else
+                        statusBar()->showMessage(
+                            "Cannot apply this edit. Check for changed files or locked settings.");
+                });
+        action->setAutoRepeat(false);
+        auto update = [this, redo, verb, action] {
+            const auto operation = edits.nextAction(redo);
+            action->setEnabled(!operation.isEmpty());
+            action->setText(verb + (operation.isEmpty() ? " project edit" : " " + operation));
+        };
+        connect(&edits, &ProjectEdits::changed, this, update);
+        update();
+    }
     add(projects, "project.new_tab", "New comparison tab", "Ctrl+Alt+T",
         [this] { projectTabs->add(); });
     add(projects, "project.next_tab", "Next comparison tab", "Ctrl+Tab",
@@ -506,6 +529,8 @@ void Workspace::showSource(Snapshot data, mapp::Revision revision, QString name)
     emit sourceChanging();
     importFailure = ImportFailure::none;
     commands.setProjectState(bool(project), project && !project->read_only());
+    edits.setOwner(project && !project->read_only() ? QString::fromStdString(project->id())
+                                                    : QString{});
     if (project)
         setWindowTitle("MAPP   /   " + QString::fromStdString(project->id()) +
                        (project->read_only() ? "   /   Read-only" : ""));

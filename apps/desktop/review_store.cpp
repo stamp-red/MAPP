@@ -33,7 +33,7 @@ bool ReviewStore::resolved(const mapp::ComparisonNote& note) const {
            saved.contains({note.source.number, note.result});
 }
 
-bool ReviewStore::setResolved(const mapp::ComparisonNote& note, bool value) {
+bool ReviewStore::setResolved(const mapp::ComparisonNote& note, bool value, ProjectEdits& edits) {
     if (!writable() || owner != QString::fromStdString(note.source.project) ||
         note.source.number <= 0 || note.result <= 0)
         return false;
@@ -49,7 +49,7 @@ bool ReviewStore::setResolved(const mapp::ComparisonNote& note, bool value) {
     const auto data =
         QJsonDocument(QJsonObject{{"version", 1}, {"project", owner}, {"resolved", rows}})
             .toJson(QJsonDocument::Compact);
-    if (!replaceProjectStore(path, original, data))
+    if (!edits.save(path, original, data, value ? "resolve note" : "reopen note"))
         return false;
     saved = std::move(next);
     original = data;

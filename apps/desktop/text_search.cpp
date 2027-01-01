@@ -263,7 +263,7 @@ class TextSearch final : public QDialog {
 
   public:
     TextSearch(Workspace* owner, const Rows& history, const Record* row, const mapp::Project* db,
-               const QString& storage, SearchFilter filter)
+               const QString& storage, SearchFilter filter, ProjectEdits& edits)
         : QDialog(owner), liveFilter(std::move(filter)), file(db), source(history.sharedSnapshot()),
           revision(file && history.revision().project == file->id() ? history.revision().number
                                                                     : 0),
@@ -294,7 +294,7 @@ class TextSearch final : public QDialog {
             divider->setFrameShape(QFrame::HLine);
             divider->setForegroundRole(QPalette::Mid);
             layout->insertWidget(0, divider);
-            savedBar = new SavedSearchBar(storage, *file);
+            savedBar = new SavedSearchBar(storage, *file, edits);
             savedBar->capture = [this] { return capture(); };
             savedBar->select = [this](const SavedSearch* saved) { choose(saved); };
             layout->insertWidget(0, savedBar);
@@ -349,8 +349,9 @@ void Workspace::searchText() {
         return;
     }
     const auto id = rows.at(history->currentIndex().row());
-    auto* dialog = new TextSearch(this, rows, id ? rows.lookup(*id) : nullptr, project.get(),
-                                  preferences.searchPath(projectId()), {filter->text(), rules});
+    auto* dialog =
+        new TextSearch(this, rows, id ? rows.lookup(*id) : nullptr, project.get(),
+                       preferences.searchPath(projectId()), {filter->text(), rules}, edits);
     restoreFocusOnClose(dialog);
     dialog->open();
     dialog->activateWindow();

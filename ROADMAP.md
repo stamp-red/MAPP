@@ -390,7 +390,7 @@ Record the reference version, test data, platforms, expected result and observed
 - [x] [MAP-133] **M3** · Use a shared command registry for menus, shortcuts and the command palette with contextual availability and conflict resolution. [Keyboard shortcuts](docs/desktop.md#keyboard-shortcuts)
 - [x] [MAP-134] **M4** · Build project-local collections of references to observations, comparison revisions and notes with ordering and clear handling of unavailable sources. [Collections](docs/desktop.md#collections)
 - [x] [MAP-135] **M4** · Provide a notebook review queue with open and resolved states, links to cited occurrences and a separate indication of outdated evidence. [Review notes](docs/desktop.md#review-notes)
-- [ ] [MAP-136] **M4** · Add project-scoped undo and redo for reversible organizational edits with action names in the menu and no changes to immutable observations.
+- [x] [MAP-136] **M4** · Add project-scoped undo and redo for reversible organizational edits with action names in the menu and no changes to immutable observations. [Undo and redo project edits](docs/desktop.md#undo-and-redo-project-edits)
 
 ### Privacy, backups and recovery
 

@@ -371,10 +371,10 @@ void Workspace::showCollections() {
         populate(row);
     };
     connect(names, &QComboBox::currentIndexChanged, dialog, [=] { populate(0); });
-    auto commit = [=](Collections next, const QString& name, int row) {
+    auto commit = [=, this](Collections next, const QString& name, int row, const QString& action) {
         if (!current())
             return;
-        const auto problem = store->replace(std::move(next));
+        const auto problem = store->replace(std::move(next), edits, action);
         if (!problem.isEmpty()) {
             message->setText(problem);
             return;
@@ -403,7 +403,8 @@ void Workspace::showCollections() {
             }
             auto next = store->entries();
             next.insert(name, next.take(prior));
-            commit(std::move(next), name, prior.isEmpty() ? 0 : table->currentRow());
+            commit(std::move(next), name, prior.isEmpty() ? 0 : table->currentRow(),
+                   prior.isEmpty() ? "create collection" : "rename collection");
         });
         prompt->open();
     };
@@ -422,7 +423,7 @@ void Workspace::showCollections() {
             if (result == QMessageBox::Yes) {
                 auto next = store->entries();
                 next.remove(name);
-                commit(std::move(next), {}, 0);
+                commit(std::move(next), {}, 0, "delete collection");
             }
         });
         box->open();
@@ -444,7 +445,7 @@ void Workspace::showCollections() {
         auto next = store->entries();
         const auto name = names->currentText();
         next[name].append(entry);
-        commit(std::move(next), name, table->rowCount());
+        commit(std::move(next), name, table->rowCount(), "add collection reference");
     });
     auto move = [=](int delta) {
         const int sourceRow = table->currentRow();
@@ -456,7 +457,8 @@ void Workspace::showCollections() {
             next[name].removeAt(sourceRow);
         else
             next[name].move(sourceRow, sourceRow + delta);
-        commit(std::move(next), name, sourceRow + delta);
+        commit(std::move(next), name, sourceRow + delta,
+               delta ? "reorder collection" : "remove collection reference");
     };
     connect(up, &QPushButton::clicked, dialog, [=] { move(-1); });
     connect(down, &QPushButton::clicked, dialog, [=] { move(1); });

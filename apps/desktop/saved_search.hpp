@@ -8,6 +8,7 @@
 class QComboBox;
 class QLabel;
 namespace desktop {
+class ProjectEdits;
 struct SearchFilter {
     QString route;
     HistoryRules rules;
@@ -26,7 +27,7 @@ struct SavedSearch {
 
 class SavedSearchBar final : public QWidget {
   public:
-    SavedSearchBar(const QString& path, const mapp::Project& db);
+    SavedSearchBar(const QString& path, const mapp::Project& db, ProjectEdits& history);
     std::function<std::optional<SavedSearch>()> capture;
     std::function<void(const SavedSearch*)> select;
     const SavedSearch* current() const;
@@ -34,13 +35,14 @@ class SavedSearchBar final : public QWidget {
   private:
     using Entries = QMap<QString, SavedSearch>;
     QString path, owner;
+    ProjectEdits& edits;
     QByteArray original;
     Entries entries;
     QComboBox* names;
     QLabel* message;
     bool load();
-    void nameSearch(const SavedSearch&, bool rename);
+    void nameSearch(const SavedSearch&, bool rename, const QString& action);
     void confirmDelete();
-    void commit(Entries next, const QString& name);
+    void commit(Entries next, const QString& name, const QString& action);
 };
 } // namespace desktop

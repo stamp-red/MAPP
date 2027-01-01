@@ -199,7 +199,7 @@ void Workspace::notebook() {
     columns->setSpacing(18);
     layout->addLayout(columns, 1);
     const auto entries = std::make_shared<const std::vector<ComparisonNote>>(std::move(notes));
-    auto* queue = new ReviewQueue(dialog, *project, preferences, context(), entries, latest);
+    auto* queue = new ReviewQueue(dialog, *project, preferences, context(), entries, latest, edits);
     auto* list = queue->list();
     columns->addWidget(queue, 1);
     auto* panel = new QVBoxLayout;
