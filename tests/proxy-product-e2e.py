@@ -1928,6 +1928,37 @@ class ProductInterceptionTests(unittest.TestCase):
                 self.assertEqual(row["received_response"]["body"]["known_total"], 12)
                 self.assertIsNone(row["delivered_response"])
 
+    def test_truncated_client_upload_during_preparation_is_incomplete(self):
+        with product_directory() as root, fixture.OriginFixture("edit-truncated-upload-A") as origin:
+            token_file = root / "bearer-token.txt"
+            token_file.write_text(TOKEN, encoding="ascii")
+            secure_token_file(token_file)
+            scope = private_scope_file(root, (
+                f"edit-upload intercept request include 127.0.0.1 {origin.port('http')} /upload POST * *",
+            ))
+            with ProductProxy(root / "project.db", token_file, origin,
+                              scope_file=scope) as product:
+                product.command("INTERCEPT ON", "intercept-action")
+                authority = f"127.0.0.1:{origin.port('http')}"
+                with socket.create_connection((fixture.HOST, product.port),
+                                              timeout=fixture.SOCKET_TIMEOUT) as client:
+                    client.sendall((f"POST http://{authority}/upload HTTP/1.1\r\n"
+                                    f"Host: {authority}\r\n"
+                                    f"Proxy-Authorization: Bearer {TOKEN}\r\n"
+                                    "Content-Length: 10\r\nConnection: close\r\n\r\n"
+                                    "part").encode("ascii"))
+                    item = self.item_for(wait_for_intercepts(product, 1), "/upload")
+                    product.command(f"INTERCEPT PREPARE {item['id']} 1", "intercept-edit")
+                    client.shutdown(socket.SHUT_WR)
+                    self.assertEqual(wait_for_intercepts(product, 0)["queued"], [])
+                wait_for_idle(product)
+                self.assertEqual(origin.accepted_connections("http"), 0)
+                row = product.command("HISTORY", "history")["rows"][0]
+                self.assertEqual(row["outcome"], "incomplete")
+                self.assertEqual(row["original_request"]["body"]["observed_bytes"], 4)
+                self.assertEqual(row["original_request"]["body"]["known_total"], 10)
+                self.assertIsNone(row["transmitted_request"])
+
     def test_selected_request_actions_bulk_forward_and_private_queue(self):
         with product_directory() as root, fixture.OriginFixture("intercept-requests-A") as origin:
             token_file = root / "bearer-token.txt"

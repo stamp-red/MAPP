@@ -1142,6 +1142,7 @@ void Session::read_prepared_body() {
                     self->request_observed += size;
                     if (error && error != http::error::need_buffer &&
                         !(error == http::error::end_of_stream && self->request_parser->is_done())) {
+                        self->pause_failure_outcome = mapp::LiveOutcome::incomplete;
                         self->close();
                         return;
                     }
@@ -2624,7 +2625,7 @@ void Session::close() {
         capture_transmitted_request(false);
     if (response_header_sent && response) {
         if (response_parser)
-            capture_received_response(*response, false);
+            capture_received_response(*response, body_ready && response_parser->is_done());
         capture_delivered_response(false);
     }
     finish_capture(pause_failure_outcome.value_or(
@@ -3340,17 +3341,17 @@ InterceptEditResult Listener::edit_interception(const std::string& project_id,
             };
             bool accepted = false;
             if (is_request) {
-                Request candidate;
-                candidate.base() = session->request->base();
-                accepted = apply(candidate, *session->request, *session->request_source);
+                auto candidate = std::make_unique<Request>();
+                candidate->base() = session->request->base();
+                accepted = apply(*candidate, *session->request, *session->request_source);
                 if (accepted)
-                    session->request->base() = candidate.base();
+                    session->request.swap(candidate);
             } else {
-                Response candidate;
-                candidate.base() = session->response->base();
-                accepted = apply(candidate, *session->response, *session->response_source);
+                auto candidate = std::make_unique<Response>();
+                candidate->base() = session->response->base();
+                accepted = apply(*candidate, *session->response, *session->response_source);
                 if (accepted) {
-                    session->response->base() = candidate.base();
+                    session->response.swap(candidate);
                     found->second.item.status =
                         static_cast<std::uint16_t>(session->response->result_int());
                 }

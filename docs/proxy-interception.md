@@ -61,9 +61,9 @@ response status. Route
 and project authorization still precede the pause. Timeout, OFF, DROP and
 shutdown close a paused item, including one preparing a body. No editor
 operation authorizes a new destination or weakens origin certificate checks.
-An origin read failure during response preparation records an incomplete
-transfer with its observed byte count; a paused-item cancellation remains a
-separate outcome.
+An origin read failure or truncated client upload during preparation records
+an incomplete transfer with its observed byte count; a paused-item timeout or
+operator cancellation remains a separate outcome.
 
 `INTERCEPT FORWARD ID` and `INTERCEPT DROP ID` resolve one item while the rest
 remain paused. The `ALL` forms resolve the current queue in one serialized
