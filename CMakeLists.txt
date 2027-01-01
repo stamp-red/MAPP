@@ -284,9 +284,8 @@ if(BUILD_TESTING)
         "-DREFERENCE=$<TARGET_FILE:mapp_reference>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference.cmake")
 
     add_executable(mapp_bundle_reference reference/bundle.cpp)
-    add_test(NAME bundle_reference COMMAND ${CMAKE_COMMAND}
-        "-DREADER=$<TARGET_FILE:mapp_bundle_reference>"
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/bundle-reference.cmake")
+    add_test(NAME bundle_reference COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/bundle_reference.py" "$<TARGET_FILE:mapp_bundle_reference>")
 
     add_executable(test_alignment tests/alignment.cpp)
     target_link_libraries(test_alignment PRIVATE mapp_compare)

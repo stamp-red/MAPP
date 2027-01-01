@@ -30,7 +30,7 @@ insertions 0
 The ordered line values differ.
 ```
 
-In a separate copy, omit `right.txt` and run the reader on that directory. Expect exit 3, empty stdout and `Incomplete bundle, missing right.txt` on stderr. A zero-byte file would instead supply a present, empty sequence. The [automated test](../tests/bundle-reference.cmake) exercises every missing member, including declared commentary, and checks changed inputs, a wrong stored count, unsupported rules, empty files, line endings, Unicode and limits.
+In a separate copy, omit `right.txt` and run the reader on that directory. Expect exit 3, empty stdout and `Incomplete bundle, missing right.txt` on stderr. A zero-byte file would instead supply a present, empty sequence. The [automated test](../tests/bundle_reference.py) exercises every missing member, including declared commentary, and checks changed inputs, a wrong stored count, unsupported rules, empty files, line endings, Unicode and limits.
 
 ## Directory schema
 
