@@ -1,0 +1,32 @@
+; Directory entries for one complete Lines v1 comparison.
+; Each production consumes the whole named file, including the final LF
+; on the two metadata files. See docs/bundle-v1.md for semantic checks.
+
+; manifest.txt
+manifest = %s"mappbundle 1" LF
+           %s"profile lines-v1" LF
+           %s"options endings=lf-or-crlf,order=sequence,repeats=keep,values=exact" LF
+           %s"left left.txt" LF
+           %s"right right.txt" LF
+           %s"result result.txt" LF
+           %s"commentary " (%s"none" / %s"reviewed commentary.txt") LF
+
+; left.txt and right.txt independently
+observation = *4096OCTET
+
+; commentary.txt only when declared reviewed
+commentary = 1*4096OCTET
+
+; result.txt
+result = %s"completion exact" LF
+         %s"conclusion " (%s"agree" / %s"different") LF
+         %s"left " count LF
+         %s"right " count LF
+         %s"retained " count LF
+         %s"deletions " count LF
+         %s"insertions " count LF
+         %s"The ordered line values " (%s"agree." / %s"differ.") LF
+count = %x30 / (%x31-39 *2DIGIT)
+DIGIT = %x30-39
+LF = %x0A
+OCTET = %x00-FF
