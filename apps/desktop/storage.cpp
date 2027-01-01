@@ -1,3 +1,4 @@
+#include "focus_delegate.hpp"
 #include "workspace.hpp"
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -8,12 +9,14 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QListWidget>
 #include <QLockFile>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QSpinBox>
 #include <QStatusBar>
 #include <QTableWidget>
+#include <QTextEdit>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cstdint>
@@ -177,6 +180,82 @@ std::optional<int> Workspace::importLimit() const {
     return readLimit(preferences.retentionPath(projectId()));
 }
 
+QPushButton* Workspace::storageGuideButton(QDialog* parent) {
+    auto* button = new QPushButton("Storage &guide…");
+    button->setObjectName("openStorageGuide");
+    button->setFocusPolicy(Qt::StrongFocus);
+    button->setAutoDefault(false);
+    connect(button, &QPushButton::clicked, parent, [=] {
+        auto* guide = new QDialog(parent);
+        guide->setObjectName("storageGuide");
+        guide->setWindowTitle("Storage and deletion");
+        guide->setAttribute(Qt::WA_DeleteOnClose);
+        auto* layout = new QVBoxLayout(guide);
+        layout->setContentsMargins(18, 18, 18, 14);
+        layout->setSpacing(14);
+        auto* header = new QHBoxLayout;
+        auto* title = new QLabel("Storage and deletion");
+        auto font = title->font();
+        font.setPointSizeF(font.pointSizeF() * 1.4);
+        font.setBold(true);
+        title->setFont(font);
+        header->addWidget(title, 1);
+        header->addWidget(new QLabel("Desktop guide   /   Offline"));
+        layout->addLayout(header);
+
+        auto* content = new QHBoxLayout;
+        auto* topics = new QListWidget;
+        topics->setAccessibleName("Storage topics");
+        topics->setItemDelegate(new FocusDelegate(topics));
+        content->addWidget(topics);
+        auto* reader = new QTextEdit;
+        reader->setReadOnly(true);
+        reader->setTabChangesFocus(true);
+        reader->document()->setDocumentMargin(16);
+        content->addWidget(reader, 1);
+        layout->addLayout(content, 1);
+
+        // Only the bundled guide supplies Markdown. No project data or user paths enter it.
+        QFile source(":/help/storage.md");
+        if (source.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            const auto sections = QString::fromUtf8(source.readAll()).split("\n## ");
+            for (const auto& topic : sections.mid(1)) {
+                auto* item = new QListWidgetItem(topic.section('\n', 0, 0), topics);
+                item->setData(Qt::UserRole, "## " + topic.trimmed());
+                item->setSizeHint(QSize(topics->fontMetrics().horizontalAdvance(item->text()) + 26,
+                                        topics->fontMetrics().height() + 18));
+            }
+        }
+        if (!topics->count())
+            reader->setPlainText("The storage guide is unavailable in this build.");
+        topics->setFixedWidth(topics->sizeHintForColumn(0) + 24);
+        connect(topics, &QListWidget::currentItemChanged, reader, [reader](QListWidgetItem* item) {
+            if (!item)
+                return;
+            reader->setAccessibleName(item->text());
+            reader->document()->setMarkdown(item->data(Qt::UserRole).toString(),
+                                            QTextDocument::MarkdownNoHTML);
+            reader->moveCursor(QTextCursor::Start);
+        });
+        topics->setCurrentRow(0);
+        auto* close = new QDialogButtonBox(QDialogButtonBox::Close);
+        connect(close, &QDialogButtonBox::rejected, guide, &QDialog::reject);
+        layout->addWidget(close);
+        connect(guide, &QDialog::finished, button, [button, parent] {
+            if (parent->isVisible()) {
+                parent->activateWindow();
+                button->setFocus();
+            }
+        });
+        connect(parent, &QDialog::finished, guide, &QDialog::reject);
+        guide->resize(840, 480);
+        topics->setFocus();
+        guide->open();
+        guide->activateWindow();
+    });
+    return button;
+}
+
 void Workspace::showStorage() {
     if (!project) {
         statusBar()->showMessage("Open a project to see its storage and retention.");
@@ -230,6 +309,7 @@ void Workspace::showStorage() {
     message->setWordWrap(true);
     layout->addWidget(message);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Apply | QDialogButtonBox::Cancel);
+    buttons->addButton(storageGuideButton(dialog), QDialogButtonBox::HelpRole);
     layout->addWidget(buttons);
     auto* apply = buttons->button(QDialogButtonBox::Apply);
     apply->setEnabled(false);

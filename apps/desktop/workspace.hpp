@@ -68,6 +68,7 @@ class Workspace final : public QMainWindow {
     std::unique_ptr<mapp::Project> project;
     std::filesystem::path projectPath;
     ProjectEdits edits;
+    static QPushButton* storageGuideButton(QDialog* parent);
     void showStorage();
     void deleteProject();
     void backupDialog(bool restoring);

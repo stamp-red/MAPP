@@ -594,6 +594,15 @@ void PreferencesTest::search() {
         QCOMPARE(keys->currentData().toString(), visibleRows);
         edit->setText("70");
         QVERIFY(keys->currentText().contains("70 (Project)"));
+        auto* guide = d.findChild<QPushButton*>("openStorageGuide");
+        QVERIFY(guide && guide->isEnabled());
+        QTest::keyClick(guide, Qt::Key_Space);
+        auto* reader = QApplication::activeModalWidget();
+        QVERIFY(reader && reader->objectName() == "storageGuide");
+        QTest::keyClick(reader, Qt::Key_Escape);
+        QTRY_COMPARE(QApplication::activeModalWidget(), &d);
+        QVERIFY(keys->currentText().contains("70 (Project)"));
+        QCOMPARE(contents(path), before);
         QTest::keyClick(modified, Qt::Key_Space);
         QCOMPARE(keys->count(), 1);
         QCOMPARE(keys->currentData().toString(), visibleRows);

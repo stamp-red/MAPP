@@ -972,6 +972,7 @@ void Workspace::settingsDialog() {
     auto* message = label(preferences.warning(), "warning");
     form->addRow(message);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Apply | QDialogButtonBox::Cancel);
+    buttons->addButton(storageGuideButton(&dialog), QDialogButtonBox::HelpRole);
     auto* apply = buttons->button(QDialogButtonBox::Apply);
     apply->setObjectName("settingsApply");
     auto* reset = buttons->addButton("Reset setting (preview)", QDialogButtonBox::ActionRole);

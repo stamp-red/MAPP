@@ -464,6 +464,10 @@ The desktop test holds a background import while switching from A to B. It relea
 
 ## Storage and retention
 
+Open **Storage guide** in this dialog or in **History → Preferences**. The [storage and deletion guide](storage.md) ships inside the desktop executable. Select a topic with Up or Down, Tab to the text to scroll and press Escape to return. The guide works offline.
+
+Run `QT_QPA_PLATFORM=offscreen build/ui/apps/desktop/test_projects storageGuide` to follow the cleanup example in a fresh temporary profile. The test checks the inventory and confirms that original texts, diagnostics and the backup survive project deletion. It uses local files on one host. It does not exercise a synchronization provider or physical erasure.
+
 Open a project and choose **Project → Storage and retention**. The table shows file sizes in bytes at the time you open it. The SQLite database includes approved revisions, notes and history. SQLite working files can change during use. Shared preferences, workspace layouts, keyboard shortcuts, saved searches, collections, note review states, export receipts and project retention files live in the local configuration folder. The search cache lives in memory. MAPP creates no automatic backups. Independent copies, original archives and exports remain in the folders you chose. The inventory never scans those folders. Read-only sessions can inspect storage and leave the policy unchanged.
 
 Enter a maximum of 1–100,000 rows for future desktop HAR imports or choose **Keep all** (zero), the default. **Preview change** uses the unfiltered rows of the current HAR source. It counts the rows that would be kept and evicted and lists up to twelve affected source ordinals. Editing the limit requires a fresh preview. Cancel leaves the policy alone.
