@@ -981,6 +981,12 @@ void write_exchange(const LiveExchange& row) {
     quote(std::cout, row.start.scheme == LiveScheme::https ? "https" : "http");
     std::cout << ",\"protocol\":";
     quote(std::cout, row.start.protocol);
+    std::cout << ",\"client_stream_id\":" << row.start.client_stream_id
+              << ",\"origin_protocol\":";
+    quote(std::cout, live_hop_protocol_name(row.start.origin_protocol));
+    std::cout << ",\"origin_stream_id\":" << row.start.origin_stream_id
+              << ",\"normalization\":";
+    quote(std::cout, live_normalization_name(row.start.normalization));
     std::cout << ",\"destination\":";
     quote(std::cout, row.start.destination);
     std::cout << ",\"source\":";
@@ -1115,6 +1121,12 @@ void write_desktop_snapshot(const LiveSnapshot& all) {
         quote(std::cout, row.start.scheme == LiveScheme::https ? "https" : "http");
         std::cout << ",\"protocol\":";
         quote(std::cout, desktop_text(row.start.protocol, 32, limited));
+        std::cout << ",\"client_stream_id\":" << row.start.client_stream_id
+                  << ",\"origin_protocol\":";
+        quote(std::cout, live_hop_protocol_name(row.start.origin_protocol));
+        std::cout << ",\"origin_stream_id\":" << row.start.origin_stream_id
+                  << ",\"normalization\":";
+        quote(std::cout, live_normalization_name(row.start.normalization));
         std::cout << ",\"destination\":";
         quote(std::cout, desktop_text(row.start.destination, 128, limited));
         std::cout << ",\"started_ms\":"

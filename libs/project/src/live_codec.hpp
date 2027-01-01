@@ -129,8 +129,35 @@ inline void sanitize(LiveExchange& row) {
           std::all_of(row.start.project_id.begin(), row.start.project_id.end(),
                       [](unsigned char c) { return std::isdigit(c) || (c >= 'a' && c <= 'f'); }));
     check(row.start.generation > 0 && row.start.connection_id > 0);
+    // MXL1/2 permitted other safe protocol labels. Keep those rows readable;
+    // only newly recorded HTTP/2 stream IDs require the exact HTTP/2 label.
     check(safe_text(row.start.source_label, 64) &&
           safe_text(row.start.protocol, 32) && safe_text(row.start.destination, 512));
+    const bool client_h2 = row.start.protocol == "HTTP/2";
+    check(row.start.origin_protocol <= LiveHopProtocol::http_2 &&
+          row.start.normalization <= LiveNormalization::h2_to_h1);
+    if (row.start.origin_protocol == LiveHopProtocol::unknown) {
+        // MXL1/2 could store any safe protocol label and no per-hop evidence.
+        check(row.start.client_stream_id == 0 && row.start.origin_stream_id == 0 &&
+              row.start.normalization == LiveNormalization::unknown);
+    } else {
+        check(row.start.protocol == "HTTP/1.1" || client_h2);
+        check(client_h2 ? row.start.client_stream_id > 0 &&
+                              row.start.client_stream_id <=
+                                  static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()) &&
+                              row.start.client_stream_id % 2 == 1
+                        : row.start.client_stream_id == 0);
+        const bool origin_h2 = row.start.origin_protocol == LiveHopProtocol::http_2;
+        check(origin_h2 ? row.start.origin_stream_id > 0 &&
+                              row.start.origin_stream_id <=
+                                  static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()) &&
+                              row.start.origin_stream_id % 2 == 1
+                        : row.start.origin_stream_id == 0);
+        const auto expected = client_h2 == origin_h2 ? LiveNormalization::none
+                              : client_h2 ? LiveNormalization::h2_to_h1
+                                          : LiveNormalization::h1_to_h2;
+        check(row.start.normalization == expected);
+    }
     check(row.start.destination.find('?') == std::string::npos &&
           row.start.destination.find('#') == std::string::npos &&
           row.start.destination.find('@') == std::string::npos &&
@@ -268,7 +295,7 @@ inline std::vector<unsigned char> encode(const LiveExchange& source) {
     auto row = source;
     sanitize(row);
     Encoder output;
-    for (unsigned char byte : std::string_view{"MXL2"})
+    for (unsigned char byte : std::string_view{"MXL3"})
         output.u8(byte);
     output.u64(row.id);
     output.text(row.start.project_id);
@@ -295,6 +322,10 @@ inline std::vector<unsigned char> encode(const LiveExchange& source) {
     if (row.duration_ms)
         output.u64(std::bit_cast<std::uint64_t>(*row.duration_ms));
     output.u8(row.response_capture_excluded ? 1 : 0);
+    output.u64(row.start.client_stream_id);
+    output.u64(row.start.origin_stream_id);
+    output.u8(static_cast<std::uint8_t>(row.start.origin_protocol));
+    output.u8(static_cast<std::uint8_t>(row.start.normalization));
     check(output.bytes.size() <= 256 * 1024);
     return output.bytes;
 }
@@ -303,7 +334,7 @@ inline LiveExchange decode(std::span<const unsigned char> bytes) {
     Decoder input(bytes);
     check(input.u8() == 'M' && input.u8() == 'X' && input.u8() == 'L');
     const auto version = input.u8();
-    check(version == '1' || version == '2');
+    check(version == '1' || version == '2' || version == '3');
     LiveExchange row;
     row.id = input.u64();
     row.start.project_id = input.text();
@@ -311,6 +342,10 @@ inline LiveExchange decode(std::span<const unsigned char> bytes) {
     row.start.connection_id = input.u64();
     row.start.source_label = input.text();
     row.start.protocol = input.text();
+    if (version != '3' && row.start.protocol != "HTTP/1.1") {
+        row.start.origin_protocol = LiveHopProtocol::unknown;
+        row.start.normalization = LiveNormalization::unknown;
+    }
     row.start.scheme = static_cast<LiveScheme>(input.u8());
     row.start.destination = input.text();
     const auto started = std::bit_cast<std::int64_t>(input.u64());
@@ -326,10 +361,20 @@ inline LiveExchange decode(std::span<const unsigned char> bytes) {
     row.outcome = static_cast<LiveOutcome>(input.u8());
     if (input.u8())
         row.duration_ms = std::bit_cast<double>(input.u64());
-    if (version == '2') {
+    if (version == '2' || version == '3') {
         const auto excluded = input.u8();
         check(excluded <= 1);
         row.response_capture_excluded = excluded == 1;
+    }
+    if (version == '3') {
+        const auto client_stream = input.u64();
+        const auto origin_stream = input.u64();
+        check(client_stream <= std::numeric_limits<std::uint32_t>::max() &&
+              origin_stream <= std::numeric_limits<std::uint32_t>::max());
+        row.start.client_stream_id = static_cast<std::uint32_t>(client_stream);
+        row.start.origin_stream_id = static_cast<std::uint32_t>(origin_stream);
+        row.start.origin_protocol = static_cast<LiveHopProtocol>(input.u8());
+        row.start.normalization = static_cast<LiveNormalization>(input.u8());
     }
     check(input.offset == bytes.size());
     const auto original = row;

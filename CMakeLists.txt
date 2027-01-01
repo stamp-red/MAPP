@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(MAPP VERSION 0.1.0 LANGUAGES CXX)
+project(MAPP VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -60,6 +60,8 @@ include(cmake/BoostBeast.cmake)
 mapp_add_boost_beast_headers()
 include(cmake/OpenSSL.cmake)
 mapp_add_openssl()
+include(cmake/Nghttp2.cmake)
+mapp_add_nghttp2()
 
 add_library(mapp_evidence STATIC libs/evidence/src/bundle.cpp libs/evidence/src/projection.cpp)
 target_sources(mapp_evidence PRIVATE libs/evidence/src/observations.cpp)
@@ -79,6 +81,7 @@ add_library(mapp_proxy STATIC libs/proxy/src/listener.cpp libs/proxy/src/access.
 target_include_directories(mapp_proxy PUBLIC libs/proxy/include)
 target_link_libraries(mapp_proxy PRIVATE mapp_boost_beast)
 target_link_libraries(mapp_proxy PUBLIC mapp_model OpenSSL::SSL OpenSSL::Crypto)
+target_link_libraries(mapp_proxy PRIVATE nghttp2_static)
 add_dependencies(mapp_proxy mapp_openssl_build)
 if(MSVC)
     target_compile_options(mapp_proxy PRIVATE /bigobj)

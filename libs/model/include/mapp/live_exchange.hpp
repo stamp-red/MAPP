@@ -58,13 +58,42 @@ struct LiveResponse {
 
 enum class LiveOutcome { in_flight, complete, dropped, cancelled, incomplete, failed };
 enum class LiveScheme { http, https };
+enum class LiveHopProtocol { unknown, http_1_1, http_2 };
+enum class LiveNormalization { unknown, none, h1_to_h2, h2_to_h1 };
+
+constexpr const char* live_hop_protocol_name(LiveHopProtocol protocol) noexcept {
+    switch (protocol) {
+    case LiveHopProtocol::unknown: return "unknown";
+    case LiveHopProtocol::http_1_1: return "HTTP/1.1";
+    case LiveHopProtocol::http_2: return "HTTP/2";
+    }
+    return "unknown";
+}
+
+constexpr const char* live_normalization_name(LiveNormalization kind) noexcept {
+    switch (kind) {
+    case LiveNormalization::unknown: return "unknown";
+    case LiveNormalization::none: return "none";
+    case LiveNormalization::h1_to_h2: return "h1-to-h2";
+    case LiveNormalization::h2_to_h1: return "h2-to-h1";
+    }
+    return "unknown";
+}
 
 struct LiveExchangeStart {
     std::string project_id;
     std::uint64_t generation = 0;
     std::uint64_t connection_id = 0;
+    // Zero for HTTP/1.1 or a legacy row without stream identity. New HTTP/2
+    // client streams have positive odd IDs.
+    std::uint32_t client_stream_id = 0;
     std::string source_label = "proxy";
     std::string protocol = "HTTP/1.1";
+    // The inspected origin TLS handshake selects ALPN before inner request
+    // admission. A stream ID is allocated locally before any origin bytes.
+    LiveHopProtocol origin_protocol = LiveHopProtocol::http_1_1;
+    std::uint32_t origin_stream_id = 0;
+    LiveNormalization normalization = LiveNormalization::none;
     LiveScheme scheme = LiveScheme::http;
     std::string destination;
     std::chrono::sys_time<std::chrono::milliseconds> started_at{};
