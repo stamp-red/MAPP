@@ -636,8 +636,11 @@ void Workspace::openLarge(QString path) {
         statusBar()->showMessage("Could not start Large import.");
     }
 }
-void Workspace::showSource(Snapshot data, mapp::Revision revision, QString name) {
+void Workspace::showSource(Snapshot data, mapp::Revision revision, QString name,
+                           bool preserveWorkspaceTab) {
     showWorkbench();
+    if (!preserveWorkspaceTab)
+        mainTabs->setCurrentIndex(0);
     if (!project || revision.project != project->id())
         projectTabs->suspend();
     emit sourceChanging();

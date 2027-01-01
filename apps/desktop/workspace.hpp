@@ -27,7 +27,8 @@ class Workspace final : public QMainWindow {
     explicit Workspace(Preferences& preferences = Preferences::local(), LargeLoader loader = {});
     ~Workspace() override;
     void showWelcome();
-    void showSource(Snapshot data, mapp::Revision revision, QString name);
+    void showSource(Snapshot data, mapp::Revision revision, QString name,
+                    bool preserveWorkspaceTab = false);
     void openPair(const QString& a, const QString& b);
     void openLarge(QString path);
     bool createProject(const QString& path);

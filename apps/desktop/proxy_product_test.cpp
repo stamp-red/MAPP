@@ -143,6 +143,13 @@ void DesktopProxyProductTest::welcomeProxyNavigation() {
     QCOMPARE(tabs->currentIndex(), 1);
     QVERIFY(proxy->isVisible());
     tabs->setFocus();
+    QTest::keyClick(tabs, Qt::Key_D, Qt::ControlModifier);
+    QTRY_COMPARE(tabs->currentIndex(), 0);
+    QTRY_COMPARE(history->model()->rowCount(), 2);
+    history->setFocus();
+    QTest::keyClick(history, Qt::Key_P, Qt::ControlModifier | Qt::AltModifier);
+    QTRY_COMPARE(tabs->currentIndex(), 1);
+    tabs->setFocus();
     QTest::keyClick(tabs, Qt::Key_H, Qt::ControlModifier);
     QTRY_COMPARE(tabs->currentIndex(), 0);
     QTRY_VERIFY(history->hasFocus());

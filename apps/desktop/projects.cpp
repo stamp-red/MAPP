@@ -154,7 +154,8 @@ bool Workspace::openProject(const QString& path) {
 void Workspace::restore(Snapshot snapshot, const mapp::Revision& revision) {
     showSource(std::move(snapshot), revision,
                revision.number ? QString("Committed r%1").arg(revision.number)
-                               : QString("Empty project"));
+                               : QString("Empty project"),
+               true); // Keep the selected workspace while handing off the project.
     if (project->read_only())
         statusBar()->showMessage("Read-only. Use Recover last commit to refresh this view.");
     else if (!revision.number)
@@ -219,7 +220,7 @@ void Workspace::closeProject() {
     project.reset();
     projectPath.clear();
     setWindowTitle("MAPP   /   Comparison workspace");
-    showSource({}, {"", 0}, "Local workspace");
+    showSource({}, {"", 0}, "Local workspace", true);
     statusBar()->showMessage(saved ? "Project closed. Use Open project to recover its last commit."
                                    : "Project closed. Could not save the workspace layout.");
 }
