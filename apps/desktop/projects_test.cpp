@@ -4,7 +4,8 @@
 #include "mapp/frame.hpp"
 #include "mapp/import_revision.hpp"
 #include "mapp/project.hpp"
-#include "privacy-markers.hpp"
+#include "mapp/verify.hpp"
+#include "privacy-input.hpp"
 #include "workspace.hpp"
 #include <QCheckBox>
 #include <QClipboard>
@@ -12,6 +13,7 @@
 #include <QCryptographicHash>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFutureWatcher>
 #include <QInputDialog>
@@ -71,7 +73,7 @@ void writeFile(const QString& path, const QByteArray& data) {
     QVERIFY(file.open(QIODevice::WriteOnly));
     QCOMPARE(file.write(data), data.size());
 }
-bool approvedOnly(const QByteArray& data, Id allowed) {
+bool approvedOnly(const QByteArray& data, std::optional<Id> allowed) {
     for (size_t i = 0; i < markers.size(); ++i) {
         auto id = static_cast<Id>(i);
         if (data.contains(bytes(id)) != (id == allowed))
@@ -152,6 +154,7 @@ class ProjectTest : public QObject {
     Q_OBJECT
   private slots:
     void recovery();
+    void privacyLifecycle();
     void comparisonTabs();
     void workspaceReset();
     void secondWriter();
@@ -3711,6 +3714,282 @@ void ProjectTest::workspaceReset() {
     reset();
     QVERIFY(contents(store) != future);
     QCOMPARE(model(w).snapshot().rows.back().text, "second");
+}
+
+namespace {
+void importMarkerProject(const QString& path, bool first) {
+    QVERIFY(!QFile::exists(path));
+    mapp::Project file(QFile(path).filesystemFileName());
+    std::istringstream input(source_text(first));
+    const auto report = mapp::import_revision(file, input, review_for_this_input());
+    const auto* saved = std::get_if<mapp::ImportedRevision>(&report);
+    QVERIFY(saved);
+    QCOMPARE(saved->admitted, 2u);
+    QCOMPARE(saved->skipped.size(), 2u);
+}
+
+void searchMarkers(Workspace& w, Id expected) {
+    focus(w);
+    QTest::keyClick(history(w), Qt::Key_F, Qt::ControlModifier | Qt::AltModifier);
+    QPointer<QDialog> dialog = w.findChild<QDialog*>("textSearch");
+    QVERIFY(dialog);
+    QTRY_VERIFY(dialog->isActiveWindow());
+    auto* term = dialog->findChild<QLineEdit*>();
+    auto* scope = dialog->findChild<QComboBox*>();
+    auto* status = dialog->findChild<QLabel*>("searchStatus");
+    auto* list = dialog->findChild<QTreeWidget*>();
+    auto* preview = dialog->findChild<QPlainTextEdit*>("searchSource");
+    QVERIFY(term && scope && status && list && preview);
+    QVERIFY(term->text().isEmpty() && preview->toPlainText().isEmpty());
+    scope->setCurrentIndex(2);
+    QVERIFY(scope->currentText().startsWith("Project"));
+    // A common prefix also finds withheld bodies, omitted metadata and the other project.
+    term->setText("MAPP39_");
+    QTest::keyClick(term, Qt::Key_Return);
+    QTRY_VERIFY(status->text().startsWith("Complete"));
+    QCOMPARE(list->topLevelItemCount(), 1);
+    QCOMPARE(list->topLevelItem(0)->text(2), "1");
+    list->setCurrentItem(list->topLevelItem(0));
+    list->setFocus();
+    QTest::keyClick(list, Qt::Key_Return);
+    QTRY_VERIFY(preview->isVisible());
+    QVERIFY(approvedOnly(preview->toPlainText().toUtf8(), expected));
+    // Never touch the operator's system clipboard.
+    if (QGuiApplication::platformName() == "offscreen") {
+        preview->selectAll();
+        QTest::keySequence(preview, QKeySequence::Copy);
+        QTRY_VERIFY(QApplication::activeModalWidget() != dialog);
+        auto* copy = QApplication::activeModalWidget();
+        QVERIFY(copy && copy->objectName() == "reviewCopy");
+        const auto text = copy->findChild<QPlainTextEdit*>("copyPreview")->toPlainText();
+        QVERIFY(approvedOnly(text.toUtf8(), expected));
+        auto* clipboard = QGuiApplication::clipboard();
+        clipboard->clear();
+        copy->findChild<QPushButton*>("confirmCopy")->click();
+        QVERIFY(clipboard->text() == text);
+        clipboard->clear();
+        QTRY_COMPARE(QApplication::activeModalWidget(), dialog.data());
+    }
+    dialog->reject();
+    QTRY_VERIFY(!dialog);
+}
+
+QWidget* openMarkerDialog(Workspace& w, const QString& actionName, const QString& dialogName) {
+    for (auto* action : w.findChildren<QAction*>())
+        if (action->text() == actionName && action->isEnabled()) {
+            action->trigger();
+            auto* dialog = QApplication::activeModalWidget();
+            if (dialog && dialog->objectName() == dialogName)
+                return dialog;
+        }
+    return nullptr;
+}
+
+void exportMarkers(Workspace& w, const QString& path) {
+    using namespace mapp::evidence;
+    focus(w);
+    QTest::keyClick(history(w), Qt::Key_A, Qt::AltModifier);
+    QTest::keyClick(history(w), Qt::Key_Down);
+    QTest::keyClick(history(w), Qt::Key_B, Qt::AltModifier);
+    QTest::keyClick(history(w), Qt::Key_E, Qt::ControlModifier);
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    auto* dialog = QApplication::activeModalWidget();
+    QCOMPARE(dialog->objectName(), "exportPreview");
+    dialog->findChild<QLineEdit*>("exportPath")->setText(path);
+    for (const auto* side : {"exportA", "exportB"})
+        dialog->findChild<QCheckBox*>(side)->click();
+    dialog->findChild<QPushButton*>("previewExport")->click();
+    auto* parts = dialog->findChild<QTreeWidget*>();
+    auto* visible = dialog->findChild<QPlainTextEdit*>("recipientContents");
+    QCOMPARE(parts->topLevelItemCount(), 5);
+    QByteArray candidate, shown;
+    for (int i = 0; i < parts->topLevelItemCount(); ++i) {
+        auto* item = parts->topLevelItem(i);
+        parts->setCurrentItem(item);
+        candidate += item->data(0, Qt::UserRole).toByteArray();
+        shown += visible->toPlainText().toUtf8();
+    }
+    QVERIFY(approvedOnly(shown, Id::approved_a));
+    QVERIFY(approvedOnly(candidate, Id::approved_a));
+    dialog->findChild<QCheckBox*>("approveExport")->click();
+    dialog->findChild<QPushButton*>("saveExport")->click();
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    const auto actual = contents(path);
+    QVERIFY(actual == candidate);
+    QVERIFY(approvedOnly(actual, Id::approved_a));
+    QCOMPARE(verify_frame(actual.toStdString()).reproduction, Reproduction::matched);
+
+    // A structurally valid, reproducible file can still disclose the wrong project's text.
+    const auto broken =
+        serialize({marker(Id::approved_a).bytes, "After", marker(Id::approved_b).bytes});
+    const auto* leaked = std::get_if<SerializedBundle>(&broken);
+    QVERIFY(leaked);
+    QCOMPARE(verify_frame(leaked->bytes).reproduction, Reproduction::matched);
+    const auto contaminated = QByteArray::fromStdString(leaked->bytes);
+    QVERIFY(contaminated.contains(bytes(Id::approved_a)) &&
+            contaminated.contains(bytes(Id::approved_b)));
+    QVERIFY(!approvedOnly(contaminated, Id::approved_a));
+}
+} // namespace
+
+void ProjectTest::privacyLifecycle() {
+    if (qEnvironmentVariableIsSet("MAPP_TEST_PRIVACY_INTERRUPT")) {
+        // Only a new file in the child's empty test directory can be interrupted.
+        QVERIFY(QDir().isEmpty());
+        importMarkerProject("a.db", true);
+        QVERIFY(!QTest::currentTestFailed());
+        Preferences prefs(QDir().absoluteFilePath("preferences.json"));
+        Workspace writer(prefs);
+        QVERIFY(writer.openProject("a.db"));
+        sqlite3* db = nullptr;
+        QCOMPARE(sqlite3_open_v2("a.db", &db, SQLITE_OPEN_READWRITE, nullptr), SQLITE_OK);
+        const QByteArray sql = "BEGIN IMMEDIATE; UPDATE entry SET content='" +
+                               bytes(Id::contamination) + "' WHERE rev=1 AND ordinal=1";
+        QCOMPARE(sqlite3_exec(db, sql.constData(), nullptr, nullptr, nullptr), SQLITE_OK);
+        QCOMPARE(sqlite3_changes(db), 1);
+        QCOMPARE(sqlite3_db_cacheflush(db), SQLITE_OK);
+        std::_Exit(42); // Skip rollback, workspace save and writer teardown.
+    }
+
+    QTemporaryDir root, sources, external;
+    QVERIFY(root.isValid() && sources.isValid() && external.isValid());
+    const auto a = root.filePath("a.db"), b = root.filePath("b.db");
+    const auto report = external.filePath("diagnostics.txt");
+    const auto exported = external.filePath("delivery.mappbundle");
+    const auto backup = external.filePath("a.mapp-backup");
+    const auto restored = external.filePath("restored.db");
+
+    QProcess writer;
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert("MAPP_TEST_PRIVACY_INTERRUPT", "1");
+    writer.setProcessEnvironment(env);
+    writer.setWorkingDirectory(root.path());
+    writer.start(QCoreApplication::applicationFilePath(), {"privacyLifecycle"});
+    QVERIFY(writer.waitForFinished());
+    QCOMPARE(writer.exitStatus(), QProcess::NormalExit);
+    QCOMPARE(writer.exitCode(), 42);
+    QVERIFY(
+        approvedOnly(writer.readAllStandardOutput() + writer.readAllStandardError(), std::nullopt));
+    QVERIFY(contents(a).contains(bytes(Id::contamination)));
+    QVERIFY(approvedOnly(contents(a + "-journal"), Id::approved_a));
+
+    importMarkerProject(b, false);
+    Preferences prefs(root.filePath("preferences.json"));
+    Workspace w(prefs, [](const QString&, std::stop_token) {
+        return texts(bytes(Id::withheld_a).toStdString(), bytes(Id::comment_a).toStdString());
+    });
+    QVERIFY(w.openProject(a));
+    const auto owner = model(w).revision().project;
+    QCOMPARE(previewId(w), "approved-a");
+    QVERIFY(!QFile::exists(a + "-journal"));
+    searchMarkers(w, Id::approved_a);
+
+    auto* diagnostics = openMarkerDialog(w, "Review diagnostics…", "diagnostics");
+    QVERIFY(diagnostics);
+    const auto preview =
+        diagnostics->findChild<QPlainTextEdit*>("diagnosticPreview")->toPlainText().toUtf8();
+    QVERIFY(preview.contains("invalid        1") && preview.contains("excluded       1"));
+    QVERIFY(approvedOnly(preview, std::nullopt));
+    diagnostics->findChild<QLineEdit*>("diagnosticPath")->setText(report);
+    diagnostics->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    QVERIFY(contents(report) == preview);
+
+    // The pair editor needs two present texts. Use the recovered, approved row and a neutral text.
+    const auto left = sources.filePath(QString::fromLatin1(bytes(Id::source_a)));
+    const auto right = sources.filePath(QString::fromLatin1(bytes(Id::source_b)));
+    writeFile(left, QByteArray::fromStdString(model(w).snapshot().rows.front().text));
+    writeFile(right, "After");
+    w.openPair(left, right);
+    commit(w, QMessageBox::Save);
+    QCOMPARE(model(w).revision().number, 2);
+    QCOMPARE(previewId(w), "approved-a");
+    exportMarkers(w, exported);
+    const auto recipient = contents(exported);
+    QVERIFY(!recipient.isEmpty());
+
+    auto* save = openMarkerDialog(w, "Back up revision…", "revisionBackup");
+    QVERIFY(save);
+    save->findChild<QLineEdit*>("backupDestination")->setText(backup);
+    save->findChild<QCheckBox*>("privateBackup")->click();
+    save->findChild<QPushButton*>("confirmBackup")->click();
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    const auto package = contents(backup);
+    QVERIFY(approvedOnly(package, Id::approved_a));
+    auto* restore = openMarkerDialog(w, "Validate or restore backup…", "revisionBackup");
+    QVERIFY(restore);
+    restore->findChild<QLineEdit*>("backupSource")->setText(backup);
+    restore->findChild<QPushButton*>("validateBackup")->click();
+    restore->findChild<QLineEdit*>("backupDestination")->setText(restored);
+    restore->findChild<QCheckBox*>("privateBackup")->click();
+    restore->findChild<QPushButton*>("confirmBackup")->click();
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    QVERIFY(approvedOnly(contents(restored), Id::approved_a));
+
+    // Queue a completed A result, switch to B before dispatching it and observe the callback.
+    w.openLarge(left);
+    auto* watcher = w.findChild<QFutureWatcherBase*>();
+    QVERIFY(watcher);
+    QSignalSpy finished(watcher, &QFutureWatcherBase::finished);
+    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    const auto* completed = dynamic_cast<QFutureWatcher<std::optional<Snapshot>>*>(watcher);
+    QVERIFY(completed && completed->future().isFinished());
+    QCOMPARE(completed->future().resultCount(), 1);
+    const auto pending = completed->future().result();
+    QVERIFY(pending && pending->rows.size() == 2);
+    QVERIFY(pending->rows.front().text == marker(Id::withheld_a).bytes);
+    QCOMPARE(finished.size(), 0);
+    QVERIFY(w.openProject(b));
+    QCOMPARE(finished.size(), 0);
+    const auto other = model(w).revision().project;
+    QVERIFY(other != owner);
+    QCOMPARE(previewId(w), "approved-b");
+    QSignalSpy resets(&model(w), &QAbstractItemModel::modelReset);
+    QSignalSpy changed(w.findChild<QPlainTextEdit*>("sourcePreview"), &QPlainTextEdit::textChanged);
+    QSignalSpy messages(w.statusBar(), &QStatusBar::messageChanged);
+    QTRY_COMPARE(finished.size(), 1);
+    QCOMPARE(resets.size(), 0);
+    QCOMPARE(changed.size(), 0);
+    QCOMPARE(messages.size(), 0);
+    QCOMPARE(previewId(w), "approved-b");
+    searchMarkers(w, Id::approved_b);
+    QVERIFY(approvedOnly(contents(a), Id::approved_a));
+    QVERIFY(w.openProject(restored));
+    QVERIFY(model(w).revision().project != owner && model(w).revision().project != other);
+    QCOMPARE(previewId(w), "approved-a");
+    searchMarkers(w, Id::approved_a);
+
+    QVERIFY(w.openProject(a));
+    auto* remove = openMarkerDialog(w, "Delete local project…", "deleteProject");
+    QVERIFY(remove);
+    remove->findChild<QCheckBox*>("confirmDeletion")->click();
+    remove->findChild<QPushButton*>("deleteNow")->click();
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    QCOMPARE(previewId(w), "empty");
+    QVERIFY(!QFile::exists(a) && !QFile::exists(prefs.workspacePath(owner)));
+    QVERIFY(w.openProject(b));
+    QCOMPARE(model(w).revision().project, other);
+    searchMarkers(w, Id::approved_b);
+    w.closeProject();
+
+    QVERIFY(approvedOnly(contents(b), Id::approved_b));
+    QDirIterator files(root.path(), QDir::Hidden | QDir::Files, QDirIterator::Subdirectories);
+    while (files.hasNext()) {
+        QFile file(files.next());
+        QVERIFY(approvedOnly(file.fileName().toUtf8(), std::nullopt));
+        if (file.fileName() == b)
+            continue;
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(approvedOnly(file.readAll(), std::nullopt));
+        QCOMPARE(file.error(), QFile::NoError);
+    }
+    const QStringList expectedFiles{"a.mapp-backup", "delivery.mappbundle", "diagnostics.txt",
+                                    "restored.db"};
+    QCOMPARE(QDir(external.path()).entryList(QDir::Hidden | QDir::Files, QDir::Name),
+             expectedFiles);
+    QVERIFY(contents(left) == bytes(Id::approved_a) && contents(right) == "After");
+    QVERIFY(contents(report) == preview && contents(exported) == recipient);
+    QVERIFY(contents(backup) == package && approvedOnly(contents(restored), Id::approved_a));
 }
 
 void ProjectTest::recovery() {

@@ -1,5 +1,5 @@
-#include "privacy-markers.hpp"
 #include "mapp/import_revision.hpp"
+#include "privacy-input.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -20,6 +20,8 @@ namespace {
 namespace fs = std::filesystem;
 namespace fixture = mapp::fixtures::privacy;
 using fixture::Id;
+using fixture::review_for_this_input;
+using fixture::source_text;
 using Markers = std::set<Id>;
 
 struct Failure : std::runtime_error {
@@ -144,29 +146,6 @@ struct OwnedDirectory {
     OwnedDirectory& operator=(const OwnedDirectory&) = delete;
 };
 
-// These source values are explicit; the expected-location sets below do not use parsed output.
-std::string source_text(bool a) {
-    const auto note = a ? Id::note_a : Id::note_b;
-    const auto comment = a ? Id::comment_a : Id::comment_b;
-    const auto key = a ? Id::unsupported_key_a : Id::unsupported_key_b;
-    const auto approved = a ? Id::approved_a : Id::approved_b;
-    const auto withheld = a ? Id::withheld_a : Id::withheld_b;
-    const auto invalid = a ? Id::invalid_a : Id::invalid_b;
-    const auto excluded = a ? Id::excluded_a : Id::excluded_b;
-    std::ostringstream out;
-    out << R"({"log":{"version":"1.2","comment":")" << bytes(comment) << R"(","entries":[)"
-        << R"({"time":1,"_note":")" << bytes(note) << R"(",")" << bytes(key)
-        << R"(":"ignored","request":{"method":"GET"},"response":{"status":200,"content":{"mimeType":"text/plain","text":")"
-        << bytes(approved) << R"("}}},)"
-        << R"({"time":2,"request":{"method":"GET"},"response":{"status":200,"content":{"mimeType":"text/plain","text":")"
-        << bytes(withheld) << R"("}}},)"
-        << R"({"time":3,"request":{"method":"GET"},"response":{"status":700,"content":{"mimeType":"text/plain","text":")"
-        << bytes(invalid) << R"("}}},)"
-        << R"({"time":4,"request":{"method":"GET"},"response":{"status":200,"content":{"mimeType":"text/plain","text":")"
-        << bytes(excluded) << R"("}}}]}})";
-    return out.str();
-}
-
 // The location table is independent of the importer's projection and the SQLite writer.
 Markers source_markers(bool a) {
     if (a)
@@ -174,16 +153,6 @@ Markers source_markers(bool a) {
                 Id::invalid_a, Id::withheld_a, Id::approved_a};
     return {Id::note_b,    Id::comment_b,  Id::unsupported_key_b, Id::excluded_b,
             Id::invalid_b, Id::withheld_b, Id::approved_b};
-}
-
-mapp::har::Review review_for_this_input() {
-    return [](std::size_t ordinal) -> std::optional<mapp::har::Approval> {
-        if (ordinal == 1)
-            return mapp::har::Approval{"GET", "delivery-options", mapp::har::Permission::approve};
-        if (ordinal == 2 || ordinal == 3)
-            return mapp::har::Approval{"GET", "delivery-options", mapp::har::Permission::omit};
-        return std::nullopt;
-    };
 }
 
 std::string snapshot_fields(const mapp::har::Snapshot& snapshot) {
