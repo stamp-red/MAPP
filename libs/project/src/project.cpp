@@ -1418,7 +1418,8 @@ LiveWsSnapshot Project::live_ws_journal() const {
     const auto evicted = scalar(db, "SELECT evicted FROM live_ws_meta WHERE id=1");
     require(evicted >= 0 && std::in_range<std::size_t>(evicted));
     result.evicted = static_cast<std::size_t>(evicted);
-    Statement rows(db, ws_select);
+    const auto ordered_sql = std::string(ws_select) + " ORDER BY id";
+    Statement rows(db, ordered_sql.c_str());
     std::uint64_t previous = 0;
     while (rows.next()) {
         require(result.messages.size() < 512);
