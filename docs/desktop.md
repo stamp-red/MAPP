@@ -53,6 +53,24 @@ Receipts live in clear text under `preferences.json.receipts/<project ID>.json` 
 
 Run `QT_QPA_PLATFORM=offscreen build/ui/apps/desktop/test_projects exportReceipts exportPreview deleteProject storageRetention` to exercise local recording, project isolation, storage failures, receipt removal and preservation of external files with synthetic data.
 
+## Open a received bundle
+
+Choose **File → Open received bundle** or start the reader directly with one local [framed file](bundle-v1.md#canonical-frame) from a [reviewed export](#review-an-export).
+
+```sh
+build/ui/apps/desktop/mapp_desktop --bundle delivery.mappbundle
+```
+
+The direct command starts without a workspace or project. Use a regular file, up to 21,504 bytes. The sample directory, symbolic links and summary text files are unsuitable. The reader keeps one snapshot in memory. Close it with Escape to release the view and its contents. It creates no project, history entry or temporary copy. The operating system or file picker can remember a path.
+
+1. Check the version and file count. **Manifest** lists the rules, input names and commentary choice. **Stored result** shows the sender's text. Any commentary appears separately. **Result reproduced** means the recomputed result matches the stored result. The two texts can still differ. The reader cannot establish authorship.
+2. On **Lines v1 · Recomputed**, follow A and B in order with Up and Down. Repeated lines can have multiple optimal matches. Use Ctrl+J to switch between the two displayed pairings. Each link counts one retained pair. Omitted and added rows account for deletions and insertions in that pairing.
+3. Choose **Source A** (Ctrl+1) or **Source B** (Ctrl+2) to jump to the selected occurrence in the complete input. A gap has no line on that side. The jump uses the [escaped bytes](#review-an-export) view to preserve positions across control characters. Uncheck **Escaped bytes** for plain text. **Comparison** (Ctrl+0) returns to the same row.
+
+If the [verification](bundle-v1.md#verify-a-frame-offline) disagrees with the stored result, the table shows only the recomputation. Unsupported rules and [compatible newer manifests](bundle-v1.md#inspect-newer-bundles) allow inspection only. A malformed frame, missing input or failed v1 digest check prevents display of its contents.
+
+Run `QT_QPA_PLATFORM=offscreen build/ui/apps/desktop/test_desktop receivedBundle bundleCompatibility` to test an isolated recipient process with just a synthetic file in its working directory, keyboard navigation, compatibility, cleanup and preservation of the original. Set `MAPP_SHOTS` to an existing directory to capture `bundle-reader.png`.
+
 ## Search text
 
 Press Ctrl+Alt+F or choose **History → Search text**. Enter a literal phrase, choose a scope and press Return in **Find**. **Match case** distinguishes `café` from `CAFÉ`. Punctuation is literal. Search counts non-overlapping occurrences within each field, so two copies of a phrase in one row count as two matches in one record.

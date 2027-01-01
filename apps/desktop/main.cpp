@@ -1,3 +1,4 @@
+#include "bundle_reader.hpp"
 #include "workspace.hpp"
 #include <QApplication>
 
@@ -16,9 +17,17 @@ int main(int argc, char** argv) {
         return 2;
 #endif
     }
+    const auto args = app.arguments();
+    if (args.size() > 1 && args[1] == "--bundle") {
+        if (args.size() != 3) {
+            qWarning("Give --bundle one local framed bundle file.");
+            return 2;
+        }
+        desktop::bundleReader(args[2])->show();
+        return app.exec();
+    }
     desktop::Workspace window;
     window.show();
-    auto args = app.arguments();
     if (args.size() == 3) {
         if (args[1] == "--large")
             window.openLarge(args[2]);

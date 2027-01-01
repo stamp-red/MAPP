@@ -519,6 +519,16 @@ void Comparison::compare(const Record& a, const Record& b) {
         selectProfile(0);
 }
 
+void Comparison::showBundleLines(std::string_view left, std::string_view right) {
+    // Recipients may inspect alternative pairings, but the verified profile stays fixed.
+    clear();
+    profiles->hide();
+    rawA = left;
+    rawB = right;
+    values->setMaximumHeight(100);
+    ordered();
+}
+
 bool Comparison::loadTexts(const Record& a, const Record& b) {
     clear();
     if (a.body != har::BodyState::present || b.body != har::BodyState::present) {
@@ -647,9 +657,10 @@ void Comparison::describeLines() {
         counts << QString("%1 addition%2").arg(added).arg(added == 1 ? "" : "s");
     summary->setText(counts.isEmpty() ? "Agree  ·  0 changes"
                                       : "Different  ·  " + counts.join("  ·  "));
-    QString note = QString("Lines v1  ·  %1 lines retained. LF and CRLF delimit lines. "
+    QString note = QString("Lines v1  ·  %1 line%2 retained. LF and CRLF delimit lines. "
                            "Order and repeats matter.")
-                       .arg(kept);
+                       .arg(kept)
+                       .arg(kept == 1 ? "" : "s");
     if (auto other = evidence->result.alternative()) {
         auto chosen = evidence->result.choose();
         auto at =
