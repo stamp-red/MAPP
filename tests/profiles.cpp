@@ -134,6 +134,21 @@ int main() {
         return 1;
     }
     using enum ProfileError;
+    const auto tree = display_json(R"({"z":false,"a\n":[9007199254740993,"café"]})");
+    const auto* root = std::get_if<JsonDisplay>(&tree);
+    if (!root || root->step != "$" || root->value != "{}" || root->children.size() != 2 ||
+        root->children[0].step != R"(["a\n"])" || root->children[0].value != "[]" ||
+        root->children[0].children.size() != 2 ||
+        root->children[0].children[0].value != "9007199254740993" ||
+        root->children[0].children[1].step != "[1]" ||
+        root->children[0].children[1].value != "\"café\"" ||
+        std::get<JsonDisplay>(display_json("null")).value != "null" ||
+        std::get<ProfileError>(display_json(R"({"a":1,"\u0061":2})")) != duplicate_key ||
+        std::get<ProfileError>(display_json("1.5")) != unsupported_number ||
+        std::get<ProfileError>(display_json("\xff")) != invalid_text) {
+        std::cerr << "JSON display paths and values must follow the comparison profile\n";
+        return 1;
+    }
     const auto late = compare_values(json, "[0,1]", "[1,9223372036854775808]");
     const auto* unsupported = std::get_if<ProfileFailure>(&late);
     if (!unsupported || unsupported->reason != unsupported_number ||
