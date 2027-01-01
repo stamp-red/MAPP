@@ -79,6 +79,13 @@ QList<QAction*> CommandRegistry::available() const {
     return actions;
 }
 
+QAction* CommandRegistry::action(const QString& id) const {
+    for (const auto& command : entries)
+        if (command.id == id)
+            return command.action;
+    return nullptr;
+}
+
 QString CommandRegistry::hint(const QString& id) const {
     for (const auto& command : entries)
         if (command.id == id) {

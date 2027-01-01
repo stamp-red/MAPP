@@ -26,6 +26,7 @@ class CommandRegistry {
     QAction* add(QMenu* menu, QString id, QString label, QString key, QString alias = {});
     void setProjectState(bool open, bool writable);
     QList<QAction*> available() const;
+    QAction* action(const QString& id) const;
     QString hint(const QString& id) const;
     QString load(const Preferences& preferences);
     void edit(QWidget* parent, Preferences& preferences);

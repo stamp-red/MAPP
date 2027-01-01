@@ -27,6 +27,8 @@ int main(int argc, char** argv) {
         return app.exec();
     }
     desktop::Workspace window;
+    if (args.size() == 1)
+        window.showWelcome();
     window.show();
     if (args.size() == 3) {
         if (args[1] == "--large")

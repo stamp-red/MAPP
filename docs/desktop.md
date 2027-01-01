@@ -15,6 +15,27 @@ Use a display or prefix the test command with `xvfb-run -a env` on Linux. Withou
 
 For installed executable checks, use the [smoke matrix](verification/map155-installed-workspace.md). It distinguishes native platform runs, offscreen keyboard checks and pending assistive-technology checks.
 
+## Start from Welcome
+
+Starting MAPP without a file or choosing **Project → New window** shows Welcome.
+Use **New project** or **Open project** for local projects. **Compare files**
+asks for a before file and an after file. **Try the example** uses the built-in
+delivery texts. Both shortcuts on the second row open the comparison with A and B
+already assigned. Press **Escape** for the empty workspace. Opening files from the
+command line goes straight to their contents.
+
+The ring opens a new window. **History** and **Compare** move keyboard focus
+between the two panes. The underline follows the active pane. Narrow windows
+stack the panes and show icons with tooltips. **Collections**, **Notebook** and
+**Review export** become available when a project is open. To use the charcoal
+palette, choose **History → Preferences** and set the theme to **Dark**.
+The default follows the system.
+
+Welcome uses a static mark. A local developer preview can display a 1152 × 432
+`mapp-still.png` next to the executable. The install target omits the artwork
+while the [distribution decision](https://github.com/stamp-red/MAPP/issues/32)
+is open.
+
 ## Walk through a delivery change
 
 1. Press Ctrl+K, type delivery and press Enter, or use Ctrl+D. Escape closes the command palette and returns focus. Ctrl+O opens two local text files. You can also pass both paths to the executable. Use only fictional inputs. An unreadable file is missing. A readable zero-byte file is available and empty.

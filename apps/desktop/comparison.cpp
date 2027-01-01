@@ -1,9 +1,9 @@
 #include "comparison.hpp"
+#include "chrome.hpp"
 #include "focus_delegate.hpp"
 #include "mapp/pinned.hpp"
 #include <QAccessible>
 #include <QComboBox>
-#include <QFontDatabase>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
@@ -63,7 +63,7 @@ void trackAccessibleRows(QTableView* table) {
 class Evidence final : public QAbstractTableModel {
     struct Row {
         size_t a, b;
-        QString link;
+        bool optional;
     };
     std::vector<Row> rows;
     QTableView& owner;
@@ -75,6 +75,9 @@ class Evidence final : public QAbstractTableModel {
     // Keep the original optimum and gap order. Re-running the tie breaker
     // with reversed inputs can select a different pair of repeated lines.
     bool swapped = false;
+    bool optional(int row) const {
+        return rows.at(row).optional;
+    }
     const Occurrence* line(int row, bool a) const {
         if (row < 0 || row >= rowCount())
             return nullptr;
@@ -120,7 +123,10 @@ class Evidence final : public QAbstractTableModel {
         if (role != Qt::DisplayRole && role != Qt::AccessibleTextRole)
             return {};
         if (i.column() == 2) {
-            const QString state = !a ? "+ Added" : !b ? "− Omitted" : row.link;
+            const QString state = !a             ? "+ Added"
+                                  : !b           ? "− Omitted"
+                                  : row.optional ? "○ Optional"
+                                                 : "● Required";
             if (role == Qt::DisplayRole)
                 return state;
             QStringList description{state};
@@ -165,8 +171,7 @@ class Evidence final : public QAbstractTableModel {
                     focus = int(rows.size());
                     found = true;
                 }
-                rows.push_back(
-                    {a++, b++, result.choices[rank].size() == 1 ? "● Required" : "○ Optional"});
+                rows.push_back({a++, b++, result.choices[rank].size() > 1});
             }
             gaps(left->size() + 1, right->size() + 1);
         }
@@ -175,13 +180,84 @@ class Evidence final : public QAbstractTableModel {
     }
 };
 
+namespace {
+// Keep the words and symbols in the model for screen readers and monochrome
+// displays. The two sides of a change also differ by texture.
+class AlignmentDelegate final : public FocusDelegate {
+    const Evidence& evidence;
+
+  public:
+    AlignmentDelegate(QTableView* view, const Evidence& model)
+        : FocusDelegate(view), evidence(model) {}
+
+    void initStyleOption(QStyleOptionViewItem* option, const QModelIndex& index) const override {
+        FocusDelegate::initStyleOption(option, index);
+        auto& p = option->palette;
+        if (p.base() == p.alternateBase() || p.highlight() == p.text() ||
+            !(option->state & QStyle::State_Enabled))
+            return;
+
+        const bool a = evidence.line(index.row(), true);
+        const bool b = evidence.line(index.row(), false);
+        const bool dark = p.base().color().lightness() < 128;
+        const QColor added = dark ? QColor("#91dbab") : QColor("#226542");
+        const QColor omitted = dark ? QColor("#ff998e") : QColor("#a03528");
+        const QColor optional = dark ? QColor("#f5bf69") : QColor("#754700");
+        if (index.column() == 2) {
+            option->backgroundBrush = p.alternateBase();
+            if (!a || !b || evidence.optional(index.row())) {
+                const bool selected = option->state & QStyle::State_Selected;
+                if (!selected || (dark && p.highlight().color().lightness() < 68))
+                    p.setColor(selected ? QPalette::HighlightedText : QPalette::Text,
+                               !a   ? added
+                               : !b ? omitted
+                                    : optional);
+            }
+        } else if (!a || !b) {
+            const bool gap = index.column() < 2 ? !a : !b;
+            auto color = gap ? p.text().color() : a ? omitted : added;
+            color.setAlpha(gap ? 32 : 40);
+            option->backgroundBrush = QBrush(color, gap ? Qt::BDiagPattern : Qt::SolidPattern);
+        }
+    }
+
+    void paint(QPainter* painter, const QStyleOptionViewItem& option,
+               const QModelIndex& index) const override {
+        FocusDelegate::paint(painter, option, index);
+        const auto cell = option.rect;
+        const bool selected = option.state & QStyle::State_Selected;
+        const auto ink = selected ? option.palette.highlightedText() : option.palette.text();
+        auto rule = ink.color();
+        rule.setAlpha(36);
+        painter->fillRect(cell.left(), cell.bottom(), cell.width(), 1, rule);
+        if (selected && index.column() == 0)
+            painter->fillRect(cell.left(), cell.top(), 3, cell.height(), ink);
+        if (index.column() != 2)
+            return;
+        painter->fillRect(cell.left(), cell.top(), 1, cell.height(), rule);
+        painter->fillRect(cell.right(), cell.top(), 1, cell.height(), rule);
+        if (selected && (!evidence.line(index.row(), true) || !evidence.line(index.row(), false)) &&
+            cell.width() >= option.fontMetrics.horizontalAdvance(index.data().toString()) + 36) {
+            painter->save();
+            painter->setRenderHint(QPainter::Antialiasing);
+            painter->setPen(QPen(ink, 1.5));
+            painter->setBrush(Qt::NoBrush);
+            painter->drawEllipse(QPointF(cell.right() - 11, cell.center().y()), 4, 4);
+            painter->restore();
+        }
+    }
+};
+} // namespace
+
 Comparison::Comparison(QWidget* parent, Matcher matcher)
     : QWidget(parent), match(std::move(matcher)) {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(7);
     profiles = new QTabBar;
     profiles->setObjectName("profiles");
     profiles->setAccessibleName("Comparison profile");
+    profiles->setDrawBase(false);
     profiles->setExpanding(false);
     profiles->setUsesScrollButtons(true);
     profiles->addTab("Ordered lines");
@@ -196,21 +272,25 @@ Comparison::Comparison(QWidget* parent, Matcher matcher)
     path->setObjectName("jsonDifference");
     path->setAccessibleName("First differing JSON path");
     path->setReadOnly(true);
-    path->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     location->addWidget(path, 1);
     values = new QWidget;
     auto* columns = new QHBoxLayout(values);
     columns->setContentsMargins(0, 0, 0, 0);
+    columns->setSpacing(10);
     auto pane = [&](QString name, QString id, QLabel*& heading) {
         auto* column = new QVBoxLayout;
+        column->setSpacing(6);
         heading = new QLabel(name);
+        auto font = heading->font();
+        font.setWeight(QFont::DemiBold);
+        heading->setFont(font);
         column->addWidget(heading);
         auto* text = new QPlainTextEdit;
         text->setObjectName(id);
         text->setAccessibleName(name);
         text->setReadOnly(true);
         text->setTabChangesFocus(true);
-        text->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+        text->document()->setDocumentMargin(9);
         text->setLineWrapMode(QPlainTextEdit::NoWrap);
         column->addWidget(text);
         columns->addLayout(column);
@@ -222,7 +302,7 @@ Comparison::Comparison(QWidget* parent, Matcher matcher)
     summary->setAccessibleDescription("Comparison summary");
     summary->setObjectName("summary");
     auto font = summary->font();
-    font.setPointSize(15);
+    font.setPointSizeF(QFontInfo(font).pointSizeF() * 1.85);
     font.setBold(true);
     summary->setFont(font);
     pairing = new QComboBox;
@@ -230,25 +310,24 @@ Comparison::Comparison(QWidget* parent, Matcher matcher)
     pairing->setObjectName("pairing");
     linksLabel = new QLabel;
     linksLabel->setObjectName("linkExamples");
-    linksLabel->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    linksLabel->setFont(sourceFont());
     table = new QTableView;
     table->setObjectName("comparison");
     table->setAccessibleName("Lines v1 comparison");
     evidence = new Evidence(table);
     table->setModel(evidence);
-    table->setItemDelegate(new FocusDelegate(table));
+    table->setItemDelegate(new AlignmentDelegate(table, *evidence));
     trackAccessibleRows(table);
     table->setTabKeyNavigation(false);
     table->setShowGrid(false);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->verticalHeader()->hide();
-    table->verticalHeader()->setDefaultSectionSize(40);
-    table->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    table->setWordWrap(false);
+    table->horizontalHeader()->setFont(this->font());
+    table->horizontalHeader()->setMinimumHeight(fontMetrics().height() + 14);
     for (int i : {1, 4})
         table->horizontalHeader()->setSectionResizeMode(i, QHeaderView::Stretch);
-    for (int i : {0, 3})
-        table->setColumnWidth(i, 55);
-    table->setColumnWidth(2, table->fontMetrics().horizontalAdvance("● Required") + 40);
+    zoom(100);
     certainty = new RegionLabel;
     certainty->setAccessibleDescription("Comparison explanation");
     certainty->setObjectName("certainty");
@@ -335,8 +414,8 @@ void Comparison::updateLinePanes() {
 }
 
 void Comparison::zoom(int percent) {
-    auto fixed = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-    fixed.setPointSizeF(QFontInfo(fixed).pointSizeF() * percent / 100.0);
+    auto fixed = sourceFont();
+    fixed.setPointSizeF((QFontInfo(fixed).pointSizeF() + 1) * percent / 100.0);
     for (auto* editor : {before, after})
         editor->setFont(fixed);
     path->setFont(fixed);
