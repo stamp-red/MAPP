@@ -37,4 +37,18 @@ struct LineProjection {
 // Only the synchronous call borrows input. The projection retains no project references.
 [[nodiscard]] std::variant<LineProjection, SerializeError>
 project_lines(const FrozenSelection& selection);
+
+enum class ExportMode { reproducible, summary };
+
+// A summary owns a standalone plain-text document. SummaryOnly is a sender
+// diagnostic, never permission to switch modes or write a partial bundle.
+struct LineSummary {
+    std::string text;
+};
+struct SummaryOnly {
+    std::string_view reason;
+};
+using LineExport = std::variant<LineProjection, LineSummary, SummaryOnly, SerializeError>;
+
+[[nodiscard]] LineExport export_lines(const FrozenSelection& selection, ExportMode mode);
 } // namespace mapp::evidence
