@@ -11,7 +11,7 @@ deployed.
 The Debian 12 offline builder image was
 `sha256:fa62d68502348dbff0ce06954a5ef48f198f008a2bf7f85228afbe4b6a405f09`.
 It produced `mapp-proxy-service-0.3.0-Linux.deb` (amd64), SHA-256
-`d88dd44e42e7c65ad594920453a60bca7f6e64f123c14a27b33e6168f67501a8`.
+`46245fe28aceea4eb447d4d9db50ccca38b27fbca5902e0bd5e80f3beb1bae04`.
 The restricted Debian 12 QEMU guest installed the pinned MAP-206 package,
 upgraded it while the unit was active, then tested the 0.3.0 executable and
 systemd unit. The package was disabled and inactive after upgrade and was
@@ -22,8 +22,8 @@ The installed replay command used the private `acceptance.py` SHA-256
 `2f4cd132139c891d362fd85d0bbba691867c417f13b5af47c1f0ce9f178d3505`
 and `guest_acl_acceptance.py` SHA-256
 `58e0a69fde42a073bc195d391f4f6b10a84f0ea57daac1a910d6791367e65a7d`.
-The complete private log `map207-rebase-d88-acceptance.log` has SHA-256
-`f2cdf209d0b29aba307755271910cc87fefae55d1aaa742db2e192e45ad557af`.
+The complete private log `map207-exact-46245f-acceptance.log` has SHA-256
+`9962a43b8a042a41021071a318fe87ee0e513a0c2d1403cf30baad19325fd422`.
 
 ## Observed acceptance
 

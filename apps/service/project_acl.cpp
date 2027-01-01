@@ -171,8 +171,8 @@ ProjectAcl::CreatedProject ProjectAcl::create(uid_t owner, std::string_view owne
     const auto saved = save(next);
     if (saved != SaveOutcome::durable) {
         if (saved == SaveOutcome::uncertain) ready_ = false;
-        (void)::close(lease);
         writer.reset();
+        (void)::close(lease);
         // A successful rename with a failed directory fsync may already have
         // published the ACL. Never orphan that possible committed entry.
         if (saved != SaveOutcome::uncertain)
