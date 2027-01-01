@@ -38,6 +38,7 @@
 #include <latch>
 #include <mutex>
 #include <sstream>
+#include <stdexcept>
 #include <stop_token>
 #ifdef _MSC_VER
 #include <winsqlite/winsqlite3.h>
@@ -160,6 +161,7 @@ class ProjectTest : public QObject {
     void storageRetention();
     void deleteProject();
     void deletionGuards();
+    void diagnostics();
     void inaccessibleRetention();
     void staleLargeImportDoesNotCrossProjects_data();
     void staleLargeImportDoesNotCrossProjects();
@@ -1484,6 +1486,121 @@ void ProjectTest::historyFilter() {
     mapp::Project reopened(QFile(path).filesystemFileName(), mapp::Project::Open::existing);
     QCOMPARE(reopened.latest().value(), revision);
     QVERIFY(reopened.load(revision).rows == saved.rows);
+}
+
+void ProjectTest::diagnostics() {
+    applyTheme();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto source = root.filePath(QString::fromLatin1(bytes(Id::source_a)) + ".har");
+    const auto target = root.filePath("report.txt");
+    const auto existing = root.filePath("original.txt");
+    const auto settings = root.filePath("preferences.json");
+    writeFile(existing, bytes(Id::withheld_a));
+    Preferences prefs(settings);
+    QVERIFY(prefs.edit("appearance.theme", Scope::user, "", std::string("dark")).isEmpty());
+    Workspace w(prefs, [](const QString& path, std::stop_token) -> std::optional<Snapshot> {
+        throw std::runtime_error(path.toStdString() + " " + bytes(Id::invalid_a).toStdString());
+    });
+    focus(w);
+    auto sample = texts(bytes(Id::approved_a).toStdString(), "After");
+    using Reason = mapp::har::Reason;
+    sample.skipped = {{3, Reason::invalid}, {4, Reason::oversize}, {5, Reason::excluded}};
+    sample.evicted = 1;
+    w.showSource(std::move(sample), {bytes(Id::note_a).toStdString(), 1}, source);
+    w.findChild<QLineEdit*>("filter")->setText("After");
+    QCOMPARE(model(w).rowCount(), 1);
+    w.openLarge(source);
+    QTRY_VERIFY(w.statusBar()->currentMessage().contains("original Large"));
+    w.statusBar()->showMessage(source + QString::fromLatin1(bytes(Id::comment_a)));
+
+    auto open = [&] {
+        for (auto* action : w.findChildren<QAction*>())
+            if (action->text() == "Review diagnostics…")
+                action->trigger();
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        QCOMPARE(QApplication::activeModalWidget()->objectName(), "diagnostics");
+    };
+    open();
+    auto* dialog = QApplication::activeModalWidget();
+    auto* preview = dialog->findChild<QPlainTextEdit*>("diagnosticPreview");
+    QVERIFY(preview->isReadOnly());
+    QVERIFY(dialog->findChild<QLabel*>("diagnosticOmissions")->isVisible());
+    const auto report = preview->toPlainText().toUtf8();
+    QVERIFY(report.startsWith("MAPP diagnostics v1\napp_version    "));
+    QVERIFY(report.contains("\nqt_version     "));
+    QVERIFY(
+        report.contains("\nproject_schema " + QByteArray::number(mapp::Project::schema_version)));
+    QVERIFY(
+        report.endsWith("\n\ntotal          6\ninvalid        1\noversize       1\n"
+                        "excluded       1\nadmitted       3\nevicted        1\nretained       2\n"
+                        "\nimport_failure large_read_failed\n"));
+    QVERIFY(!report.contains(root.path().toUtf8()));
+    for (auto marker : markers)
+        QVERIFY(!report.contains(QByteArray::fromStdString(std::string(marker.bytes))));
+    QVERIFY(!report.contains('/') && !report.contains('\\'));
+    QVERIFY(!QFile::exists(target));
+    if (auto folder = qEnvironmentVariable("MAPP_SHOTS"); !folder.isEmpty())
+        QVERIFY(dialog->grab().save(folder + "/diagnostics.png"));
+    dialog->findChild<QLineEdit*>("diagnosticPath")->setText(target);
+    QTest::keyClick(dialog, Qt::Key_Escape);
+    QVERIFY(!QFile::exists(target));
+
+    open();
+    dialog = QApplication::activeModalWidget();
+    auto* path = dialog->findChild<QLineEdit*>("diagnosticPath");
+    QVERIFY(path->text().isEmpty());
+    auto* save = dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save);
+    QVERIFY(!save->isEnabled());
+    auto reject = [&](const QString& destination) {
+        path->setText(destination);
+        save->click();
+        QVERIFY(dialog->isVisible());
+        QVERIFY(dialog->findChild<QLabel*>("diagnosticError")->isVisible());
+    };
+    reject(existing);
+    QCOMPARE(contents(existing), bytes(Id::withheld_a));
+    const auto managed = settings + ".retention";
+    QVERIFY(QDir().mkpath(managed));
+    reject(managed + "/report.txt");
+    QVERIFY(!QFile::exists(managed + "/report.txt"));
+    const auto searches = settings + ".searches";
+    QVERIFY(QDir().mkpath(searches));
+    reject(searches + "/report.txt");
+    QVERIFY(!QFile::exists(searches + "/report.txt"));
+#ifndef Q_OS_WIN
+    const auto alias = root.filePath("alias");
+    QVERIFY(QFile::link(managed, alias));
+    reject(alias + "/alias.txt");
+    QVERIFY(!QFile::exists(managed + "/alias.txt"));
+    const auto link = root.filePath("link.txt");
+    QVERIFY(QFile::link(target, link));
+    reject(link);
+    QVERIFY(QFileInfo(link).isSymLink());
+#endif
+    reject(root.filePath("missing/report.txt"));
+    QVERIFY(!QFile::exists(target));
+    path->setText(target);
+    QCOMPARE(dialog->findChild<QPlainTextEdit*>("diagnosticPreview")->toPlainText().toUtf8(),
+             report);
+    QTest::keyClick(save, Qt::Key_Space);
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    QCOMPARE(contents(target), report);
+    QVERIFY(QDir(root.path()).entryList({".mapp-*"}, QDir::Hidden | QDir::Files).isEmpty());
+
+    open();
+    dialog = QApplication::activeModalWidget();
+    const auto stale = root.filePath("stale.txt");
+    dialog->findChild<QLineEdit*>("diagnosticPath")->setText(stale);
+    w.showSource(texts("a", "b"), {"other", 2}, "Other");
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    QVERIFY(!QFile::exists(stale));
+    open();
+    dialog = QApplication::activeModalWidget();
+    QVERIFY(dialog->findChild<QPlainTextEdit*>("diagnosticPreview")
+                ->toPlainText()
+                .endsWith("import_failure none\n"));
+    dialog->close();
 }
 
 void ProjectTest::storageRetention() {

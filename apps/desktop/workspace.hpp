@@ -49,6 +49,9 @@ class Workspace final : public QMainWindow {
     LargeLoader largeLoader;
     std::stop_source largeStop;
     bool largeInFlight = false;
+    enum class ImportFailure { none, textLimit, retention, largeStart, largeRead };
+    ImportFailure importFailure = ImportFailure::none;
+    void reviewDiagnostics();
     QLabel* visible;
     void settingsDialog();
     void showPreferences();
