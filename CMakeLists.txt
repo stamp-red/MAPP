@@ -235,10 +235,18 @@ if(BUILD_TESTING)
 
     add_executable(proxy_e2e_host tests/proxy-e2e-host.cpp)
     target_link_libraries(proxy_e2e_host PRIVATE mapp_proxy)
+    add_executable(proxy_h2_peer tests/proxy-h2-peer.cpp)
+    target_link_libraries(proxy_h2_peer PRIVATE nghttp2_static mapp_boost_asio
+        OpenSSL::SSL OpenSSL::Crypto)
+    add_dependencies(proxy_h2_peer mapp_openssl_build)
     add_test(NAME proxy_e2e_http COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-e2e.py" $<TARGET_FILE:proxy_e2e_host>)
     add_test(NAME proxy_product_e2e COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-product-e2e.py" $<TARGET_FILE:mapp>)
+    add_test(NAME proxy_product_h2 COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-product-h2.py"
+        $<TARGET_FILE:mapp> $<TARGET_FILE:proxy_h2_peer>)
+    set_tests_properties(proxy_product_h2 PROPERTIES TIMEOUT 90)
     add_test(NAME proxy_fixture COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-fixture.py")
     add_executable(test_proxy_desktop_text tests/proxy-desktop-text.cpp)

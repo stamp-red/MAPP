@@ -999,6 +999,7 @@ struct H2Stream : std::enable_shared_from_this<H2Stream> {
     std::unique_ptr<http::response_parser<http::buffer_body>> h1_response_parser;
     beast::flat_buffer h1_response_buffer{max_header_bytes + transfer_chunk_bytes};
     std::array<char, transfer_chunk_bytes> h1_response_bytes{};
+    std::size_t h1_response_capacity = 0;
     std::vector<std::string> h1_response_trailer_names;
     bool h1_request_writing = false;
     bool h1_response_reading = false;
@@ -1963,19 +1964,21 @@ void H2Stream::read_h1_response_chunk() {
     }
     auto& body = h1_response_parser->get().body();
     body.data = h1_response_bytes.data();
-    body.size = h1_response_bytes.size();
+    h1_response_capacity = (std::min)(h1_response_bytes.size(),
+                                      static_cast<std::size_t>(65535 - pending_response_bytes));
+    body.size = h1_response_capacity;
     h1_response_reading = true;
     auto self = shared_from_this();
     http::async_read_some(*origin_tls, h1_response_buffer, *h1_response_parser,
         [self](const ErrorCode& error, std::size_t) {
             if (self->closed)
                 return;
-            self->h1_response_reading = false;
-            const auto size = self->h1_response_bytes.size() -
+            const auto size = self->h1_response_capacity -
                               self->h1_response_parser->get().body().size;
             const bool done = self->h1_response_parser->is_done();
             if (error && error != http::error::need_buffer &&
                 !(error == http::error::end_of_stream && done)) {
+                self->h1_response_reading = false;
                 self->close();
                 return;
             }
@@ -1983,6 +1986,10 @@ void H2Stream::read_h1_response_chunk() {
                 self->on_response_data(std::string(self->h1_response_bytes.data(), size));
             if (self->closed)
                 return;
+            // feed_response can synchronously report a drained H2 queue.
+            // Keep this guard held until trailers and END_STREAM are handled,
+            // so that callback cannot recurse into the same Beast parser.
+            self->h1_response_reading = false;
             if (done) {
                 const auto& fields = self->h1_response_parser->get().base();
                 for (const auto& name : self->h1_response_trailer_names) {
