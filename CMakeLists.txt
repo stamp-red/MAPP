@@ -61,9 +61,9 @@ mapp_add_boost_beast_headers()
 include(cmake/OpenSSL.cmake)
 mapp_add_openssl()
 
-add_library(mapp_evidence STATIC libs/evidence/src/bundle.cpp)
+add_library(mapp_evidence STATIC libs/evidence/src/bundle.cpp libs/evidence/src/projection.cpp)
 target_include_directories(mapp_evidence PUBLIC libs/evidence/include)
-target_link_libraries(mapp_evidence PUBLIC mapp_model PRIVATE mapp_compare OpenSSL::Crypto)
+target_link_libraries(mapp_evidence PUBLIC mapp_model PRIVATE mapp_compare mapp_import OpenSSL::Crypto)
 add_dependencies(mapp_evidence mapp_openssl_build)
 
 add_library(mapp_proxy STATIC libs/proxy/src/listener.cpp libs/proxy/src/access.cpp
@@ -292,6 +292,10 @@ if(BUILD_TESTING)
     add_executable(mapp_bundle_reference reference/bundle.cpp)
     add_test(NAME bundle_reference COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/bundle_reference.py" "$<TARGET_FILE:mapp_bundle_reference>")
+
+    add_executable(test_bundle_projection tests/bundle_projection.cpp)
+    target_link_libraries(test_bundle_projection PRIVATE mapp_evidence mapp_import)
+    add_test(NAME bundle_projection COMMAND test_bundle_projection)
 
     add_executable(test_bundle_serialization tests/bundle_serialization.cpp)
     target_link_libraries(test_bundle_serialization PRIVATE mapp_evidence)
