@@ -109,6 +109,26 @@ A local packet pairs a named selection with one question. For example, “Delive
 
 Run `cmake --build --preset core-debug --target test_bundle_packet` and `ctest --preset core-debug -R '^bundle_packet$' --no-tests=error` for the [mixed selection example](../tests/bundle_packet.cpp).
 
+## Read an offline report
+
+After [review](#review-a-redacted-comparison), call [`render_report(review, current, mode)`](../libs/evidence/include/mapp/report.hpp) to get a standalone UTF-8 HTML document. It calls `approved_bytes` before rendering. If the approval is missing or stale, it returns no document. Only the approved export supplies content. The local explanation stays private.
+
+The first heading asks whether the ordered lines agree. The answer and limits precede the approved result. A reproducible report includes both sequences. A summary excludes both, even if they were available for the comparison. With a missing input the conclusion is **unknown**. Reviewed commentary appears separately. All supplied text stays literal, with a zero byte shown as `\x00`. Keep the original bundle for exact bytes and independent checks.
+
+Generate two fictional delivery reports from the repository root.
+
+```sh
+cmake --preset core-debug
+cmake --build --preset core-debug --target test_bundle_report
+ctest --preset core-debug -R '^bundle_report$' --no-tests=error
+build/core-debug/test_bundle_report delivery > build/delivery-report.html
+build/core-debug/test_bundle_report redacted > build/redacted-report.html
+```
+
+Open either file locally while offline. Use **Tab** and **Shift+Tab** to move between links and **Enter** to jump to a heading. **Back to question** returns to the start. In the first example, the delivery option changed from Express to Pickup. In the second, the right sequence is missing. Neither the delivery options nor the local difference should appear.
+
+The [HTML checks](../tests/bundle_report.py) inspect the heading order, internal links, resource policy, escaped content and omissions. With a Qt desktop build, run `QT_QPA_PLATFORM=offscreen build/ui/apps/desktop/test_desktop offlineReport` (adjust the build path as needed). The [keyboard test](../apps/desktop/test.cpp) follows the links in both modes and counts resource requests. Expect zero. In a browser's Network panel, reloading the local file and following its links should show no external requests.
+
 ## Recompute the result
 
 1. Split each text at LF or CRLF, consuming the longest terminator. Emit the content of each terminated line, even when empty, then any nonempty suffix. Preserve lone CR, case, spacing, a leading BOM, Unicode composition and repeats. Compare line content by exact UTF-8 bytes.

@@ -70,6 +70,7 @@ target_link_libraries(mapp_evidence PUBLIC mapp_model PRIVATE mapp_compare mapp_
 add_dependencies(mapp_evidence mapp_openssl_build)
 target_sources(mapp_evidence PRIVATE libs/evidence/src/frame.cpp libs/evidence/src/export_review.cpp)
 target_sources(mapp_evidence PRIVATE libs/evidence/src/verify.cpp)
+target_sources(mapp_evidence PRIVATE libs/evidence/src/report.cpp)
 
 add_library(mapp_proxy STATIC libs/proxy/src/listener.cpp libs/proxy/src/access.cpp
     libs/proxy/src/ca.cpp libs/proxy/src/scope.cpp libs/proxy/src/upstream.cpp
@@ -321,6 +322,11 @@ if(BUILD_TESTING)
     add_test(NAME bundle_verify COMMAND test_bundle_verify)
     set_tests_properties(bundle_verify PROPERTIES WORKING_DIRECTORY
         "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/bundle-v1/DIFF-01.mappbundle")
+
+    add_executable(test_bundle_report tests/bundle_report.cpp)
+    target_link_libraries(test_bundle_report PRIVATE mapp_evidence)
+    add_test(NAME bundle_report COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/bundle_report.py" "$<TARGET_FILE:test_bundle_report>")
 
     add_executable(test_bundle_frame tests/bundle_frame.cpp)
     target_link_libraries(test_bundle_frame PRIVATE mapp_evidence)
