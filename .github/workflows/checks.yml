@@ -135,7 +135,20 @@ jobs:
           $tests = & ctest --test-dir build/core-debug -N
           if (-not ($tests -match 'desktop_workspace')) { throw 'Desktop test missing' }
           ctest --test-dir build/core-debug -L desktop --output-on-failure
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $desktopExit = $LASTEXITCODE
+          if ($desktopExit -ne 0) {
+            $lastTest = 'build\core-debug\Testing\Temporary\LastTest.log'
+            if (Test-Path $lastTest) { Get-Content -LiteralPath $lastTest }
+            $bin = Join-Path (Get-Location) 'build\core-debug\apps\desktop'
+            foreach ($test in @('test_desktop', 'test_projects', 'test_preferences')) {
+              $report = Join-Path $env:RUNNER_TEMP "$test-qt.txt"
+              Push-Location $bin
+              try { & (Join-Path $bin "$test.exe") '-o' "$report,txt" }
+              finally { Pop-Location }
+              if (Test-Path $report) { Get-Content -LiteralPath $report }
+            }
+            exit $desktopExit
+          }
           cmake --install build/core-debug --component Desktop --prefix build/desktop-installed
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $installed = Join-Path (Get-Location) 'build\desktop-installed\bin'
