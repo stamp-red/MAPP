@@ -95,3 +95,21 @@ cmake --preset core-debug
 cmake --build --preset core-debug --target test_bundle_serialization mapp_bundle_reference
 ctest --preset core-debug -R '^bundle_(serialization|reference)$' --no-tests=error
 ```
+
+## Validate before display
+
+Read at most 21,505 bytes, including one extra byte to detect an oversized file. Pass those bytes to [`mapp::evidence::validate_frame`](../libs/evidence/include/mapp/frame.hpp). A failure returns a `FrameError` without any displayable members.
+
+1. Check the frame version, inventory budget, count and exact ordered filenames. A duplicate, path, unexpected name, noncanonical length or malformed digest stops the read. No name is used as a filesystem path.
+2. Check all byte ranges before decoding the first member. Frame v1 supports no compression, so the declared lengths must cover the entire remaining input exactly. The reader rejects missing bytes, trailing data and entries over the size limit.
+3. Check UTF-8, sequence line budgets and agreement between manifest references and the inventory. Only then retain the complete original bytes and expose the members.
+
+On success, `ValidatedFrame::member` borrows the exact source bytes. An empty observation is present. An undeclared member has no value. `render_html` returns a preformatted fragment with the selected text escaped, so `<b>tea</b>` appears literally with its brackets. It shows a zero byte as `\x00`. The [display test](../tests/bundle_frame.py) parses the emitted HTML and checks the text and all element names.
+
+These checks establish structure only. They leave the supplied digest values, profile support, comparison and authorship unverified.
+
+```sh
+cmake --preset core-debug
+cmake --build --preset core-debug --target test_bundle_frame
+ctest --preset core-debug -R '^bundle_frame$' --no-tests=error
+```

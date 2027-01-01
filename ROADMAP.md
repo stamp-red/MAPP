@@ -864,7 +864,7 @@ A `.mappbundle` is a proposed self-contained package. The minimum reproducible b
 
 - [x] [MAP-051] Specify deterministic ordering, encoding, size limits and supported format versions. Include content digests for detecting accidental changes. [Canonical frame](docs/bundle-v1.md#canonical-frame)
 - [x] [MAP-052] Use local bundle-relative IDs. Exclude absolute paths, workstation names, unrelated project identifiers and unreviewed annotations. [Bundle-local references](docs/bundle-v1.md#bundle-local-references)
-- [ ] [MAP-053] Validate file counts, expanded sizes, names and duplicates before opening content. Render text as inert data.
+- [x] [MAP-053] Validate file counts, expanded sizes, names and duplicates before opening content. Render text as inert data. [Validate before display](docs/bundle-v1.md#validate-before-display)
 - [ ] [MAP-058] Distinguish structural validity, content integrity, recomputation and author identity in the verifier. Matching a saved digest alone cannot establish authorship.
 - [ ] [MAP-054] Support read-only inspection when possible for newer versions. Never discard unknown fields and save over the original.
 
