@@ -1,0 +1,30 @@
+mapp-frame 1
+entries 5
+entry manifest.txt 203 f7589f78dee439bbaa1398610a0ddd7b98770c4d4b23f5f5fc240e33d6ff858b
+entry left.txt 26 fdb5b8892382e4f3bf9c5ba98bdd9b2b5e72cc6e2e3541aa94e701d365e56f11
+entry right.txt 17 53e0df7394a2d37f4162b04cefe4e2ff022665f54ab7c5a2eaf8be51ed0dfa3d
+entry result.txt 121 21c2f30685f98fd571549e5f61f44db2974fbefebb402638bf02edd747d7e866
+entry commentary.txt 79 682e6eaf3faa047767239bf3333ede59812c387f0f01d9e737fcd04940fe99c7
+
+mappbundle 2
+profile lines-v1
+options endings=lf-or-crlf,order=sequence,repeats=keep,values=exact
+left left.txt
+right right.txt
+result result.txt
+commentary reviewed commentary.txt
+display-label Carrier
+standard
+standard
+express
+standard
+express
+completion exact
+conclusion different
+left 3
+right 2
+retained 2
+deletions 1
+insertions 0
+The ordered line values differ.
+The first or the second copy of standard can match. Both choices keep express.

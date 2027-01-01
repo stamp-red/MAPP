@@ -1,0 +1,4 @@
+*.sqlite binary
+*.frame binary
+*.txt text eol=lf
+*.sql text eol=lf
