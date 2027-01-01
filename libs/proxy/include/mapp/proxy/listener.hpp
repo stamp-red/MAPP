@@ -185,6 +185,8 @@ struct InterceptItem {
     std::uint64_t revision = 1;
     std::uint64_t generation = 0;
     std::uint64_t connection_id = 0;
+    // Zero for HTTP/1.1; the positive odd client stream ID for HTTP/2.
+    std::uint32_t client_stream_id = 0;
     // Zero when capture policy excluded this message; otherwise this is the
     // exact paired history ID, including on a reused client connection.
     std::uint64_t exchange_id = 0;

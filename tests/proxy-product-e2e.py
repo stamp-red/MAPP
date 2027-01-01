@@ -215,9 +215,17 @@ def report_proxy_response_timeout(product, origin, scheme, method, path, started
         "origin_transcript_rows": len(origin.transcript.snapshot()),
     }
     if relay is not None:
+        attempts = relay.transcript.snapshot()
         report["relay"] = {"accepted": relay.accepted_connections(),
                            "dial_attempts": relay.dial_attempts(),
-                           "transcript_rows": len(relay.transcript.snapshot())}
+                           "dialed": relay.dialed_connections(),
+                           "transcript_rows": len(attempts)}
+        if attempts:
+            latest = attempts[-1]
+            report["relay"]["latest"] = {
+                "protocol": latest.protocol, "auth_ok": latest.auth_ok,
+                "connected": latest.connected, "denied": latest.denial is not None,
+            }
     for label, command, event in (("status", "STATUS", "status"),
                                   ("intercept", "INTERCEPT LIST", "intercept"),
                                   ("history", "HISTORY", "history")):
@@ -2611,9 +2619,17 @@ class ProductUpstreamTests(unittest.TestCase):
                         product.port, "direct.example.test", port, "/binary"),
                         (200, b"\x00\xffOK"))
                     self.assertEqual(relay.accepted_connections(), 0)
-                    self.assertEqual(authorized_named_http_request(
-                        product.port, "owned.example.test", port,
-                        "/ok?key=" + QUERY_SECRET), (200, b"OK"))
+                    started = time.monotonic()
+                    try:
+                        routed = authorized_named_http_request(
+                            product.port, "owned.example.test", port,
+                            "/ok?key=" + QUERY_SECRET)
+                    except TimeoutError:
+                        # A failure report names only the path, never its query marker.
+                        report_proxy_response_timeout(
+                            product, origin, "http", "GET", "/ok", started, relay)
+                        raise
+                    self.assertEqual(routed, (200, b"OK"))
                     wait_for_idle(product)
                     # A default-direct fallback would leave this at zero:
                     # the mixed-case logical host must select the proxy route.
@@ -2658,9 +2674,15 @@ class ProductUpstreamTests(unittest.TestCase):
                     ))
                     with ProductProxy(root / "project.db", token_file, origin,
                                       upstream_file=policy) as product:
-                        self.assertEqual(authorized_http_request(
-                            origin, product.port, "/binary")[::2],
-                            (200, b"\x00\xffOK"))
+                        started = time.monotonic()
+                        try:
+                            routed = authorized_http_request(
+                                origin, product.port, "/binary")
+                        except TimeoutError:
+                            report_proxy_response_timeout(
+                                product, origin, "http", "GET", "/binary", started, relay)
+                            raise
+                        self.assertEqual(routed[::2], (200, b"\x00\xffOK"))
                         wait_for_idle(product)
                         self.assertEqual(relay.accepted_connections(), 1)
                         self.assertEqual(relay.dial_attempts(), 1)

@@ -1,0 +1,5 @@
+nghttp2 C library 1.72.0
+Official release: https://github.com/nghttp2/nghttp2/releases/download/v1.72.0/nghttp2-1.72.0.tar.gz
+SHA-256: 443b05d6cae9ffe934257d350c6fb93a68d0a082503f09030a08f4b32d798dcd
+License: COPYING inside the verified release archive (MIT).
+Build: static library only; the release archive is verified before extraction.

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(MAPP VERSION 0.1.0 LANGUAGES CXX)
+project(MAPP VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -60,6 +60,8 @@ include(cmake/BoostBeast.cmake)
 mapp_add_boost_beast_headers()
 include(cmake/OpenSSL.cmake)
 mapp_add_openssl()
+include(cmake/Nghttp2.cmake)
+mapp_add_nghttp2()
 
 add_library(mapp_evidence STATIC libs/evidence/src/bundle.cpp libs/evidence/src/projection.cpp)
 target_sources(mapp_evidence PRIVATE libs/evidence/src/observations.cpp)
@@ -73,12 +75,16 @@ target_sources(mapp_evidence PRIVATE libs/evidence/src/frame.cpp libs/evidence/s
 target_sources(mapp_evidence PRIVATE libs/evidence/src/verify.cpp)
 target_sources(mapp_evidence PRIVATE libs/evidence/src/report.cpp)
 
-add_library(mapp_proxy STATIC libs/proxy/src/listener.cpp libs/proxy/src/access.cpp
+add_library(mapp_proxy STATIC libs/proxy/src/listener.cpp libs/proxy/src/h2_wire.cpp libs/proxy/src/access.cpp
     libs/proxy/src/ca.cpp libs/proxy/src/scope.cpp libs/proxy/src/upstream.cpp
     libs/proxy/src/credential_store.cpp)
 target_include_directories(mapp_proxy PUBLIC libs/proxy/include)
 target_link_libraries(mapp_proxy PRIVATE mapp_boost_beast)
 target_link_libraries(mapp_proxy PUBLIC mapp_model OpenSSL::SSL OpenSSL::Crypto)
+target_link_libraries(mapp_proxy PRIVATE nghttp2_static)
+# Its public header's deprecated ssize_t APIs are unavailable to MSVC; MAPP
+# uses the portable nghttp2_ssize and *2 APIs on every platform.
+target_compile_definitions(mapp_proxy PRIVATE NGHTTP2_NO_SSIZE_T)
 add_dependencies(mapp_proxy mapp_openssl_build)
 if(MSVC)
     target_compile_options(mapp_proxy PRIVATE /bigobj)
@@ -123,6 +129,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     install(FILES packaging/linux/mapp-proxyd.service
         DESTINATION lib/systemd/system)
     install(FILES docs/guides/linux-service.md
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/mapp-proxy-service)
+    install(FILES third_party/nghttp2-COPYING
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/mapp-proxy-service)
 
     set(CPACK_GENERATOR "DEB")
@@ -230,10 +238,19 @@ if(BUILD_TESTING)
 
     add_executable(proxy_e2e_host tests/proxy-e2e-host.cpp)
     target_link_libraries(proxy_e2e_host PRIVATE mapp_proxy)
+    add_executable(proxy_h2_peer tests/proxy-h2-peer.cpp)
+    target_link_libraries(proxy_h2_peer PRIVATE nghttp2_static mapp_boost_asio
+        OpenSSL::SSL OpenSSL::Crypto)
+    target_compile_definitions(proxy_h2_peer PRIVATE NGHTTP2_NO_SSIZE_T)
+    add_dependencies(proxy_h2_peer mapp_openssl_build)
     add_test(NAME proxy_e2e_http COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-e2e.py" $<TARGET_FILE:proxy_e2e_host>)
     add_test(NAME proxy_product_e2e COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-product-e2e.py" $<TARGET_FILE:mapp>)
+    add_test(NAME proxy_product_h2 COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-product-h2.py"
+        $<TARGET_FILE:mapp> $<TARGET_FILE:proxy_h2_peer>)
+    set_tests_properties(proxy_product_h2 PROPERTIES TIMEOUT 90)
     add_test(NAME proxy_fixture COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-fixture.py")
     add_executable(test_proxy_desktop_text tests/proxy-desktop-text.cpp)

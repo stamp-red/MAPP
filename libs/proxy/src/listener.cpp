@@ -1,4 +1,5 @@
 #include "mapp/proxy/listener.hpp"
+#include "h2_wire.hpp"
 #include "upstream_internal.hpp"
 
 #include <boost/asio.hpp>
@@ -12,6 +13,7 @@
 #include <atomic>
 #include <charconv>
 #include <condition_variable>
+#include <cstring>
 #include <exception>
 #include <fstream>
 #include <future>
@@ -29,6 +31,7 @@
 #include <openssl/pem.h>
 #include <openssl/x509_vfy.h>
 #include <openssl/x509v3.h>
+#include <nghttp2/nghttp2.h>
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -55,6 +58,28 @@ constexpr std::size_t max_buffered_forwarding_connections = 16;
 std::atomic<std::uint64_t> next_intercept_id{1};
 constexpr std::size_t tunnel_chunk_bytes = 16 * 1024;
 constexpr char tunnel_established[] = "HTTP/1.1 200 Connection Established\r\n\r\n";
+constexpr unsigned char inspected_alpn[] = {2, 'h', '2', 8, 'h', 't', 't', 'p', '/', '1', '.', '1'};
+
+int select_inspection_alpn(SSL*, const unsigned char** selected, unsigned char* selected_length,
+                           const unsigned char* offered, unsigned int offered_length, void*) {
+    unsigned char* choice = nullptr;
+    const auto result = SSL_select_next_proto(&choice, selected_length, inspected_alpn,
+                                               sizeof(inspected_alpn), offered,
+                                               offered_length);
+    *selected = choice;
+    return result == OPENSSL_NPN_NEGOTIATED ? SSL_TLSEXT_ERR_OK : SSL_TLSEXT_ERR_NOACK;
+}
+
+std::optional<bool> selected_h2(SSL* tls) {
+    const unsigned char* value = nullptr;
+    unsigned int length = 0;
+    SSL_get0_alpn_selected(tls, &value, &length);
+    if (length == 0 || (length == 8 && std::memcmp(value, "http/1.1", 8) == 0))
+        return false;
+    if (length == 2 && std::memcmp(value, "h2", 2) == 0)
+        return true;
+    return std::nullopt;
+}
 static_assert(std::is_nothrow_move_constructible_v<ListenerStatus>);
 
 template <bool is_request>
@@ -359,6 +384,12 @@ template <class Message> bool unambiguous_framing(const Message& request) {
                 !std::all_of(value.begin(), value.end(),
                              [](unsigned char c) { return c >= '0' && c <= '9'; }))
                 return false;
+            std::uint64_t parsed_length = 0;
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(),
+                                                parsed_length);
+            if (parsed.ec != std::errc{} ||
+                parsed.ptr != value.data() + value.size())
+                return false;
         }
         if (field.name() == http::field::transfer_encoding) {
             ++encodings;
@@ -472,6 +503,8 @@ void strip_hop_by_hop(http::fields& fields) {
 }
 
 struct Run;
+struct H2ClientConnection;
+struct H2Stream;
 
 struct Session : std::enable_shared_from_this<Session> {
     std::weak_ptr<Run> owner;
@@ -524,13 +557,30 @@ struct Session : std::enable_shared_from_this<Session> {
     std::shared_ptr<UpstreamOperation> upstream_operation;
     std::optional<UpstreamRoute> selected_upstream_route;
     std::unique_ptr<ssl::context> client_tls_context;
-    std::unique_ptr<TlsStream> client_tls;
-    std::unique_ptr<TlsStream> upstream_tls;
+    std::shared_ptr<TlsStream> client_tls;
+    std::shared_ptr<TlsStream> upstream_tls;
+    std::shared_ptr<H2ClientConnection> h2_connection;
+    std::shared_ptr<detail::H2Wire> h2_origin_wire;
+    std::int32_t h2_origin_stream_id = 0;
+    std::deque<std::string> h2_response_chunks;
+    std::string h2_active_response_chunk;
+    std::size_t h2_response_queued = 0;
+    bool h2_response_ended = false;
+    bool h2_response_writing = false;
+    bool h2_request_finished = false;
+    bool h2_request_wire_finished = false;
+    bool h2_request_end_on_headers = false;
+    std::size_t h2_prepared_offset = 0;
+    std::size_t h2_prepared_response_offset = 0;
+    ErrorCode h2_request_terminal_error;
     std::optional<ServerCertificate> issued_leaf;
     std::string inspection_host;
     bool inspection_requested = false;
     bool inspection_active = false;
     bool origin_tls_ready = false;
+    bool origin_h2 = false;
+    std::size_t h2_interim_count = 0;
+    bool client_h2 = false;
     bool inspection_counted = false;
     bool client_keep_alive = false;
     bool head_request = false;
@@ -599,6 +649,13 @@ struct Session : std::enable_shared_from_this<Session> {
     void read_tunnel_upstream();
     void finish_tunnel_leg(bool client_leg);
     void write_origin_request();
+    void write_h2_origin_request();
+    void on_h2_origin(detail::H2Wire::Event event);
+    void forward_h2_request_chunk(std::size_t size, ErrorCode terminal_error);
+    void feed_h2_prepared_body();
+    void finish_h2_request_stream();
+    void write_h2_response_header();
+    void write_h2_response_chunk();
     void stream_request_body();
     void forward_request_chunk(std::size_t size, ErrorCode terminal_error = {});
     void finish_request_stream();
@@ -648,6 +705,7 @@ struct Run : std::enable_shared_from_this<Run> {
     struct PendingIntercept {
         InterceptItem item;
         std::weak_ptr<Session> session;
+        std::weak_ptr<H2Stream> h2_stream;
     };
     std::map<std::uint64_t, PendingIntercept> pending_intercepts;
     const std::size_t intercept_queue_limit;
@@ -761,6 +819,7 @@ struct Run : std::enable_shared_from_this<Run> {
     }
 
     bool enqueue_intercept(const std::shared_ptr<Session>& session, InterceptItem item);
+    bool enqueue_intercept(const std::shared_ptr<H2Stream>& stream, InterceptItem item);
     bool resolve_intercept(std::uint64_t id, InterceptDecision decision,
                            mapp::LiveOutcome outcome);
     void forget_intercept(std::uint64_t id);
@@ -878,6 +937,1942 @@ struct Run : std::enable_shared_from_this<Run> {
     }
 };
 
+struct H2ClientConnection : std::enable_shared_from_this<H2ClientConnection> {
+    std::weak_ptr<Session> session;
+    std::shared_ptr<detail::H2Wire> wire;
+    std::map<std::int32_t, std::shared_ptr<H2Stream>> streams;
+    bool stopped = false;
+    bool received_goaway = false;
+    explicit H2ClientConnection(const std::shared_ptr<Session>& owner) : session(owner) {}
+    void start();
+    void shutdown();
+    void on_event(detail::H2Wire::Event event);
+    bool reject(std::int32_t stream_id, unsigned status);
+    void remove(std::int32_t stream_id);
+};
+
+struct H2Stream : std::enable_shared_from_this<H2Stream> {
+    std::weak_ptr<H2ClientConnection> client;
+    const std::int32_t client_id;
+    std::int32_t origin_id = 0;
+    std::optional<Authorization> authorized;
+    std::unique_ptr<Request> request;
+    std::unique_ptr<Request> original_request;
+    std::unique_ptr<Request> request_source;
+    std::unique_ptr<Response> response;
+    std::unique_ptr<Response> original_response;
+    std::unique_ptr<Response> response_source;
+    detail::H2Wire::Headers request_trailers;
+    detail::H2Wire::Headers response_trailers;
+    std::deque<std::string> pending_request;
+    std::deque<std::string> pending_response;
+    std::size_t pending_request_bytes = 0;
+    std::size_t pending_response_bytes = 0;
+    std::uint64_t request_observed = 0;
+    std::uint64_t request_sent = 0;
+    std::uint64_t response_observed = 0;
+    std::uint64_t response_sent = 0;
+    std::uint64_t last_request_observed_capture = 0;
+    std::uint64_t last_request_sent_capture = 0;
+    std::uint64_t last_response_observed_capture = 0;
+    std::uint64_t last_response_sent_capture = 0;
+    std::optional<std::uint64_t> exchange_id;
+    std::chrono::steady_clock::time_point exchange_started{};
+    bool capture_gap = false;
+    bool capture_allowed = true;
+    bool response_capture_excluded = false;
+    bool request_ended = false;
+    bool response_ended = false;
+    bool origin_headers_sent = false;
+    bool client_headers_sent = false;
+    bool origin_end_on_headers = false;
+    bool client_end_on_headers = false;
+    bool origin_request_submitted = false;
+    bool client_response_submitted = false;
+    bool request_body_final_submitted = false;
+    bool response_body_final_submitted = false;
+    bool rejecting = false;
+    bool feeding_request = false;
+    bool feeding_response = false;
+    bool origin_wire_finished = false;
+    bool client_wire_finished = false;
+    bool origin_h2 = false;
+    std::size_t h2_interim_count = 0;
+    std::size_t h1_interim_count = 0;
+    bool closed = false;
+    std::string scoped_host;
+    std::uint16_t scoped_port = 0;
+    std::string scoped_path;
+    std::string scoped_method;
+    std::unique_ptr<tcp::socket> origin_socket;
+    std::shared_ptr<TlsStream> origin_tls;
+    std::shared_ptr<UpstreamOperation> origin_operation;
+    std::optional<UpstreamRoute> origin_route;
+    std::shared_ptr<detail::H2Wire> origin_wire;
+    std::unique_ptr<http::request_serializer<http::dynamic_body>> h1_request_serializer;
+    http::fields h1_request_trailers;
+    std::unique_ptr<http::response_parser<http::buffer_body>> h1_response_parser;
+    beast::flat_buffer h1_response_buffer{max_header_bytes + transfer_chunk_bytes};
+    std::array<char, transfer_chunk_bytes> h1_response_bytes{};
+    std::size_t h1_response_capacity = 0;
+    std::vector<std::string> h1_response_trailer_names;
+    bool h1_request_writing = false;
+    bool h1_response_reading = false;
+    asio::steady_timer intercept_timer;
+    std::optional<std::uint64_t> intercept_id;
+    ScopePhase intercept_phase = ScopePhase::request;
+    std::chrono::steady_clock::time_point paused_at{};
+    bool body_preparing = false;
+    bool body_ready = false;
+    std::string source_body;
+    std::string staged_body;
+    std::size_t prepared_offset = 0;
+
+    H2Stream(const std::shared_ptr<H2ClientConnection>& owner, std::int32_t id);
+    void on_request_headers(detail::H2Wire::Event event);
+    void on_request_data(std::string data);
+    void on_request_end();
+    void on_request_trailers(detail::H2Wire::Event event);
+    void connect_origin();
+    void handshake_origin();
+    void ready_origin();
+    void on_origin(detail::H2Wire::Event event);
+    void forward_request();
+    void feed_request();
+    void forward_h1_request();
+    void feed_h1_request();
+    void finish_h1_request();
+    void read_h1_response_header();
+    void read_h1_response_chunk();
+    void on_response_headers(detail::H2Wire::Event event);
+    void on_response_data(std::string data);
+    void on_response_end();
+    void forward_response();
+    void feed_response();
+    void on_client_written(detail::H2Wire::Event event);
+    void on_client_drained(std::size_t bytes);
+    bool maybe_pause(ScopePhase phase, const ScopeInput& input);
+    void begin_pause(std::uint64_t queue_id, ScopePhase phase,
+                     std::chrono::milliseconds timeout);
+    void resolve_pause(InterceptDecision decision, mapp::LiveOutcome outcome);
+    InterceptEditResult prepare_body();
+    void finish_prepared_body();
+    void reject(unsigned status);
+    void close(mapp::LiveOutcome outcome = mapp::LiveOutcome::incomplete);
+    void note_capture_failure(bool admission);
+    bool admit_capture();
+    void capture_request_observed(bool complete);
+    void capture_request_transmitted(bool complete);
+    void capture_response_received(bool complete);
+    void capture_response_delivered(bool complete);
+    void finish_capture(mapp::LiveOutcome outcome);
+};
+
+H2Stream::H2Stream(const std::shared_ptr<H2ClientConnection>& owner, std::int32_t id)
+    : client(owner), client_id(id),
+      intercept_timer(owner->session.lock()->socket.get_executor()) {}
+
+bool H2Stream::maybe_pause(ScopePhase phase, const ScopeInput& input) {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    auto run = session ? session->owner.lock() : nullptr;
+    if (!session || !run || !session->scope ||
+        !run->interception_enabled.load(std::memory_order_relaxed))
+        return false;
+    try {
+        if (!session->scope->evaluate(ScopeKind::intercept, phase,
+                                      session->project_id, session->generation,
+                                      input).include)
+            return false;
+        InterceptItem item;
+        item.phase = phase;
+        item.client_stream_id = static_cast<std::uint32_t>(client_id);
+        item.exchange_id = exchange_id.value_or(0);
+        item.destination = capture_destination(authorized->origin);
+        const auto redacted = capture_request(*original_request);
+        item.target = bounded_queue_target(redacted.target);
+        item.method = redacted.method.substr(0, 64);
+        if (phase == ScopePhase::response && response)
+            item.status = static_cast<std::uint16_t>(response->result_int());
+        if (run->enqueue_intercept(shared_from_this(), std::move(item)))
+            return true;
+    } catch (...) {
+        // A scoped stream cannot continue unreviewed if its queue entry or
+        // redacted metadata could not be made.
+    }
+    close(run->accepting ? mapp::LiveOutcome::dropped
+                         : mapp::LiveOutcome::cancelled);
+    return true;
+}
+
+void H2Stream::begin_pause(std::uint64_t queue_id, ScopePhase phase,
+                           std::chrono::milliseconds timeout) {
+    intercept_id = queue_id;
+    intercept_phase = phase;
+    paused_at = std::chrono::steady_clock::now();
+    body_preparing = false;
+    body_ready = false;
+    source_body.clear();
+    staged_body.clear();
+    prepared_offset = 0;
+    if (phase == ScopePhase::request && request) {
+        request_source = std::make_unique<Request>();
+        request_source->base() = request->base();
+        request_source->method_string(request->method_string());
+        request_source->target(request->target());
+        request_source->version(11);
+    } else if (phase == ScopePhase::response && response) {
+        response_source = std::make_unique<Response>();
+        response_source->base() = response->base();
+        response_source->result(response->result());
+        response_source->version(11);
+    } else {
+        throw std::runtime_error("HTTP/2 pause message unavailable");
+    }
+    intercept_timer.expires_after(timeout);
+    auto self = shared_from_this();
+    intercept_timer.async_wait([self, queue_id](const ErrorCode& error) {
+        if (error || self->closed || self->intercept_id != queue_id)
+            return;
+        if (auto connection = self->client.lock())
+            if (auto session = connection->session.lock())
+                if (auto run = session->owner.lock()) {
+                    if (!run->resolve_intercept(queue_id, InterceptDecision::drop,
+                                                mapp::LiveOutcome::cancelled))
+                        self->close(mapp::LiveOutcome::cancelled);
+                    return;
+                }
+        self->close(mapp::LiveOutcome::cancelled);
+    });
+}
+
+void H2Stream::resolve_pause(InterceptDecision decision, mapp::LiveOutcome outcome) {
+    if (closed || !intercept_id)
+        return;
+    const auto phase = intercept_phase;
+    intercept_id.reset();
+    intercept_timer.cancel();
+    if (decision == InterceptDecision::drop) {
+        close(outcome);
+        return;
+    }
+    if (phase == ScopePhase::request)
+        connect_origin();
+    else {
+        forward_response();
+        if (!origin_h2)
+            read_h1_response_chunk();
+    }
+}
+
+void H2Stream::finish_prepared_body() {
+    if (closed || !body_preparing)
+        return;
+    const bool request_phase = intercept_phase == ScopePhase::request;
+    const auto observed = request_phase ? request_observed : response_observed;
+    const auto expected = request_phase ? declared_content_length(*original_request)
+                                        : declared_content_length(*original_response);
+    if ((expected && *expected != observed) || source_body.size() != observed ||
+        source_body.size() > max_intercept_body_bytes ||
+        (request_phase && !request_trailers.empty()) ||
+        (!request_phase && (!response_trailers.empty() ||
+                            !h1_response_trailer_names.empty()))) {
+        close(mapp::LiveOutcome::incomplete);
+        return;
+    }
+    body_preparing = false;
+    body_ready = true;
+    staged_body = source_body;
+    prepared_offset = 0;
+}
+
+InterceptEditResult H2Stream::prepare_body() {
+    InterceptEditResult result;
+    if (closed || !intercept_id) {
+        result.error = InterceptEditError::not_found;
+        return result;
+    }
+    if (body_ready || body_preparing) {
+        result.body_ready = body_ready;
+        return result;
+    }
+    const bool request_phase = intercept_phase == ScopePhase::request;
+    if ((request_phase && (!original_request || !request_trailers.empty())) ||
+        (!request_phase && (!original_response || !response ||
+                            scoped_method == "HEAD" ||
+                            original_response->result() == http::status::no_content ||
+                            original_response->result() == http::status::reset_content ||
+                            original_response->result() == http::status::not_modified ||
+                            response->base().count(http::field::content_range) ||
+                            !response_trailers.empty() ||
+                            !h1_response_trailer_names.empty()))) {
+        result.error = InterceptEditError::unavailable;
+        return result;
+    }
+    if (!request_phase) {
+        const auto media = response->base()[http::field::content_type];
+        if (lower_ascii(std::string_view(media.data(), media.size()))
+                .starts_with("text/event-stream")) {
+            result.error = InterceptEditError::unavailable;
+            return result;
+        }
+    }
+    const auto expected = request_phase ? declared_content_length(*original_request)
+                                        : declared_content_length(*original_response);
+    const bool ended = request_phase ? request_ended : response_ended;
+    const auto observed = request_phase ? request_observed : response_observed;
+    if (!expected && !ended) {
+        result.error = InterceptEditError::unavailable;
+        return result;
+    }
+    const auto extent = expected.value_or(observed);
+    if (extent > max_intercept_body_bytes) {
+        result.error = InterceptEditError::resource_limit;
+        return result;
+    }
+    try {
+        source_body.reserve(static_cast<std::size_t>(extent));
+        staged_body.reserve(static_cast<std::size_t>(extent));
+        auto& pending = request_phase ? pending_request : pending_response;
+        auto& pending_bytes = request_phase ? pending_request_bytes : pending_response_bytes;
+        auto connection = client.lock();
+        while (!pending.empty()) {
+            const auto size = pending.front().size();
+            if (size > max_intercept_body_bytes - source_body.size())
+                throw std::runtime_error("H2 prepared body limit");
+            source_body.append(pending.front());
+            pending.pop_front();
+            pending_bytes -= size;
+            if (request_phase) {
+                if (!connection || !connection->wire ||
+                    !connection->wire->consume_stream(client_id, size))
+                    throw std::runtime_error("H2 request flow credit failed");
+            } else if (origin_wire && !origin_wire->consume_stream(origin_id, size)) {
+                throw std::runtime_error("H2 response flow credit failed");
+            }
+        }
+        body_preparing = true;
+        if (ended)
+            finish_prepared_body();
+        else if (!request_phase && !origin_h2)
+            read_h1_response_chunk();
+        if (closed) {
+            result.error = InterceptEditError::unavailable;
+            return result;
+        }
+        result.body_ready = body_ready;
+        return result;
+    } catch (...) {
+        close(mapp::LiveOutcome::incomplete);
+        result.error = InterceptEditError::unavailable;
+        return result;
+    }
+}
+
+void H2ClientConnection::start() {
+    auto owner = session.lock();
+    if (!owner || stopped || !owner->client_tls)
+        throw std::runtime_error("HTTP/2 client TLS is unavailable");
+    std::weak_ptr<H2ClientConnection> weak = shared_from_this();
+    wire = detail::H2Wire::create(owner->client_tls, true, owner,
+        [weak](detail::H2Wire::Event&& event) {
+            if (auto connection = weak.lock())
+                connection->on_event(std::move(event));
+        });
+    wire->start();
+}
+
+void H2ClientConnection::shutdown() {
+    if (stopped)
+        return;
+    stopped = true;
+    if (wire) {
+        wire->shutdown();
+        wire.reset();
+    }
+    while (!streams.empty()) {
+        auto stream = streams.begin()->second;
+        stream->close(mapp::LiveOutcome::cancelled);
+    }
+}
+
+bool H2ClientConnection::reject(std::int32_t id, unsigned status) {
+    if (!wire || stopped)
+        return false;
+    const auto text = std::to_string(status);
+    if (!wire->response(id, {{":status", text}, {"content-length", "0"}}) ||
+        !wire->finish_body(id)) {
+        (void)wire->reset(id, NGHTTP2_INTERNAL_ERROR);
+        return false;
+    }
+    return true;
+}
+
+void H2ClientConnection::remove(std::int32_t id) { streams.erase(id); }
+
+void H2ClientConnection::on_event(detail::H2Wire::Event event) {
+    auto owner = session.lock();
+    if (stopped || !owner)
+        return;
+    if (event.kind == detail::H2Wire::EventKind::failure) {
+        owner->close();
+        return;
+    }
+    owner->refresh_idle_timer();
+    if (event.kind == detail::H2Wire::EventKind::goaway) {
+        received_goaway = true;
+        // The client last_stream_id describes server-initiated streams it
+        // accepted, not its own requests. Existing client requests can finish.
+        return;
+    }
+    if (event.stream_id <= 0)
+        return;
+    auto found = streams.find(event.stream_id);
+    if (event.kind == detail::H2Wire::EventKind::headers &&
+        found == streams.end()) {
+        if (received_goaway || event.header_category != NGHTTP2_HCAT_REQUEST ||
+            event.stream_id % 2 == 0 || streams.size() >= 32) {
+            (void)wire->reset(event.stream_id, NGHTTP2_REFUSED_STREAM);
+            return;
+        }
+        auto stream = std::make_shared<H2Stream>(shared_from_this(), event.stream_id);
+        streams.emplace(event.stream_id, stream);
+        stream->on_request_headers(std::move(event));
+        return;
+    }
+    if (found == streams.end())
+        return;
+    auto stream = found->second;
+    switch (event.kind) {
+    case detail::H2Wire::EventKind::headers:
+        stream->on_request_trailers(std::move(event));
+        break;
+    case detail::H2Wire::EventKind::data:
+        stream->on_request_data(std::move(event.data));
+        break;
+    case detail::H2Wire::EventKind::end:
+        stream->on_request_end();
+        break;
+    case detail::H2Wire::EventKind::drained:
+        stream->on_client_drained(event.bytes);
+        break;
+    case detail::H2Wire::EventKind::written:
+        stream->on_client_written(std::move(event));
+        break;
+    case detail::H2Wire::EventKind::closed:
+        if (event.error_code != NGHTTP2_NO_ERROR)
+            stream->close(mapp::LiveOutcome::cancelled);
+        break;
+    case detail::H2Wire::EventKind::reset:
+        stream->close(mapp::LiveOutcome::cancelled);
+        break;
+    default:
+        break;
+    }
+}
+
+void H2Stream::on_request_headers(detail::H2Wire::Event event) {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    if (closed || !session || !session->authorized_request ||
+        !session->inspection_ca_unchanged()) {
+        close();
+        return;
+    }
+    std::string method, scheme, authority, path, host;
+    bool regular_seen = false;
+    std::size_t method_count = 0, scheme_count = 0, authority_count = 0, path_count = 0;
+    std::size_t host_count = 0;
+    try {
+        request = std::make_unique<Request>();
+        request->version(11);
+        for (const auto& [name, value] : event.headers) {
+            if (name.empty() || name.size() > 1024 || value.size() > 8192) {
+                reject(400);
+                return;
+            }
+            if (name.front() == ':') {
+                if (regular_seen) {
+                    reject(400);
+                    return;
+                }
+                if (name == ":method") { method = value; ++method_count; }
+                else if (name == ":scheme") { scheme = value; ++scheme_count; }
+                else if (name == ":authority") { authority = value; ++authority_count; }
+                else if (name == ":path") { path = value; ++path_count; }
+                else { reject(400); return; }
+                continue;
+            }
+            regular_seen = true;
+            if (lower_ascii(name) != name || name == "connection" ||
+                name == "proxy-connection" || name == "keep-alive" ||
+                name == "upgrade" || name == "transfer-encoding" ||
+                name == "proxy-authorization" || name == "proxy-authenticate" ||
+                (name == "te" && value != "trailers")) {
+                reject(400);
+                return;
+            }
+            if (name == "host") { host = value; ++host_count; }
+            else if (name != "te") request->insert(name, value);
+        }
+        if (method_count != 1 || scheme_count != 1 || authority_count != 1 ||
+            path_count != 1 || host_count > 1 || scheme != "https" ||
+            method.empty() || method == "CONNECT" || method.size() > 64 ||
+            path.empty() || path.front() != '/' || path.size() > 8192 ||
+            authority.empty() || authority.size() > 512 ||
+            (host_count && host != authority)) {
+            reject(400);
+            return;
+        }
+        request->method_string(method);
+        request->target(path);
+        if (!unambiguous_framing(*request) ||
+            declared_content_length(*request).value_or(0) > max_transfer_body_bytes) {
+            reject(413);
+            return;
+        }
+        const std::array<std::string_view, 0> no_credentials{};
+        auto inner = session->access->authorize_inspected_http(
+            *session->authorized_request, no_credentials, path, authority);
+        if (!inner) {
+            reject(inner.error == AccessError::destination_denied ? 403 : 400);
+            return;
+        }
+        authorized = std::move(inner);
+        scoped_host = !authorized->logical_host.empty() ? authorized->logical_host
+                                                          : authorized->tls_hostname;
+        scoped_port = authorized->origin.port;
+        scoped_path = path.substr(0, path.find('?'));
+        scoped_method = method;
+        if (session->scope) {
+            const ScopeInput input{scoped_host, scoped_port, scoped_path,
+                                   scoped_method, {}, {}};
+            if (!session->scope->evaluate(ScopeKind::route, ScopePhase::request,
+                                          session->project_id, session->generation,
+                                          input).include) {
+                if (auto run = session->owner.lock())
+                    run->route_excluded.fetch_add(1, std::memory_order_relaxed);
+                reject(403);
+                return;
+            }
+            capture_allowed = session->scope->evaluate(
+                ScopeKind::capture, ScopePhase::request, session->project_id,
+                session->generation, input).include;
+            if (!capture_allowed)
+                if (auto run = session->owner.lock())
+                    run->capture_excluded.fetch_add(1, std::memory_order_relaxed);
+        }
+        original_request = std::make_unique<Request>();
+        original_request->base() = request->base();
+        original_request->method_string(method);
+        original_request->target(path);
+        original_request->version(11);
+        if (host_count)
+            original_request->set(http::field::host, host);
+        // Host is synthesized only for the editable HTTP message view. The
+        // received H2 regular-header evidence above remains unchanged.
+        request->set(http::field::host, authority);
+        request_ended = event.end_stream;
+        if (request_ended && declared_content_length(*original_request).value_or(0) != 0) {
+            reject(400);
+            return;
+        }
+        if (!admit_capture())
+            return;
+        if (maybe_pause(ScopePhase::request,
+                        {scoped_host, scoped_port, scoped_path, scoped_method, {}, {}}))
+            return;
+        connect_origin();
+    } catch (...) {
+        reject(503);
+    }
+}
+
+void H2Stream::on_request_data(std::string data) {
+    if (rejecting)
+        return;
+    if (closed || request_ended ||
+        (!body_preparing && data.size() > 65535 - pending_request_bytes) ||
+        request_observed + data.size() > max_transfer_body_bytes ||
+        (original_request && declared_content_length(*original_request) &&
+         request_observed + data.size() >
+             *declared_content_length(*original_request))) {
+        close();
+        return;
+    }
+    request_observed += data.size();
+    if (body_preparing && intercept_phase == ScopePhase::request) {
+        if (data.size() > max_intercept_body_bytes - source_body.size()) {
+            close();
+            return;
+        }
+        const auto size = data.size();
+        source_body.append(data);
+        if (auto connection = client.lock())
+            if (connection->wire && connection->wire->consume_stream(client_id, size)) {
+                if (request_observed >= last_request_observed_capture &&
+                    request_observed - last_request_observed_capture >= 256 * 1024)
+                    capture_request_observed(false);
+                return;
+            }
+        close();
+        return;
+    }
+    pending_request_bytes += data.size();
+    if (!data.empty())
+        pending_request.push_back(std::move(data));
+    if (request_observed >= last_request_observed_capture &&
+        request_observed - last_request_observed_capture >= 256 * 1024)
+        capture_request_observed(false);
+    feed_request();
+}
+
+void H2Stream::on_request_end() {
+    if (rejecting)
+        return;
+    if (closed || request_ended) {
+        close();
+        return;
+    }
+    if (original_request && declared_content_length(*original_request) &&
+        request_observed != *declared_content_length(*original_request)) {
+        close(mapp::LiveOutcome::incomplete);
+        return;
+    }
+    request_ended = true;
+    capture_request_observed(true);
+    if (body_preparing && intercept_phase == ScopePhase::request) {
+        finish_prepared_body();
+        return;
+    }
+    feed_request();
+}
+
+void H2Stream::on_request_trailers(detail::H2Wire::Event event) {
+    if (rejecting)
+        return;
+    if (closed || request_ended || !event.end_stream ||
+        event.header_category != NGHTTP2_HCAT_HEADERS) {
+        close();
+        return;
+    }
+    for (const auto& [name, value] : event.headers) {
+        if (name.empty() || name.front() == ':' ||
+            !editable_header_name(name) || !editable_header_value(value)) {
+            close();
+            return;
+        }
+    }
+    request_trailers = std::move(event.headers);
+    if (original_request && declared_content_length(*original_request) &&
+        request_observed != *declared_content_length(*original_request)) {
+        close(mapp::LiveOutcome::incomplete);
+        return;
+    }
+    request_ended = true;
+    capture_request_observed(true);
+    if (body_preparing && intercept_phase == ScopePhase::request) {
+        finish_prepared_body();
+        return;
+    }
+    feed_request();
+}
+
+void H2Stream::connect_origin() {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    auto run = session ? session->owner.lock() : nullptr;
+    if (closed || !run || !authorized || !session->inspection_ca_unchanged()) {
+        reject(502);
+        return;
+    }
+    const auto& origin = authorized->origin;
+    ErrorCode address_error;
+    const auto address = asio::ip::make_address(origin.address, address_error);
+    if (address_error || !address.is_loopback() || origin.port == 0) {
+        reject(403);
+        return;
+    }
+    origin_route = select_upstream_route(run->upstream_config ? &*run->upstream_config : nullptr,
+                                        origin, authorized->logical_host);
+    if (same_numeric_endpoint(origin, run->listener_endpoint) ||
+        (origin_route->mode != UpstreamMode::direct &&
+         (same_numeric_endpoint(origin_route->proxy, run->listener_endpoint) ||
+          same_numeric_endpoint(origin_route->proxy, origin)))) {
+        run->last_upstream_error.store(UpstreamError::loop_detected,
+                                       std::memory_order_release);
+        reject(508);
+        return;
+    }
+    origin_socket = std::make_unique<tcp::socket>(session->socket.get_executor());
+    auto self = shared_from_this();
+    try {
+        origin_operation = async_connect_upstream(
+            *origin_socket, run->upstream_config ? &*run->upstream_config : nullptr,
+            *origin_route, origin, run->credential_provider,
+            [self](UpstreamError error) {
+                if (self->closed || self->rejecting)
+                    return;
+                self->origin_operation.reset();
+                if (error != UpstreamError::none) {
+                    if (auto connection = self->client.lock())
+                        if (auto session = connection->session.lock())
+                            if (auto run = session->owner.lock())
+                                run->last_upstream_error.store(error,
+                                                               std::memory_order_release);
+                    self->reject(error == UpstreamError::timeout ? 504 : 502);
+                } else {
+                    self->handshake_origin();
+                }
+            });
+    } catch (...) {
+        reject(502);
+    }
+}
+
+void H2Stream::handshake_origin() {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    auto run = session ? session->owner.lock() : nullptr;
+    if (closed || !run || !run->origin_tls_context || !origin_socket ||
+        !session->inspection_ca_unchanged()) {
+        reject(502);
+        return;
+    }
+    try {
+        origin_tls = std::make_shared<TlsStream>(*origin_socket, *run->origin_tls_context);
+        auto* native = origin_tls->native_handle();
+        SSL_set_verify(native, SSL_VERIFY_PEER, nullptr);
+        if (SSL_set_alpn_protos(native, inspected_alpn, sizeof(inspected_alpn)) != 0)
+            throw std::runtime_error("Could not offer origin ALPN");
+        X509_VERIFY_PARAM_set_hostflags(SSL_get0_param(native),
+                                        X509_CHECK_FLAG_NEVER_CHECK_SUBJECT);
+        ErrorCode address_error;
+        const auto address = asio::ip::make_address(session->inspection_host, address_error);
+        if (!address_error && !address.is_loopback())
+            throw std::runtime_error("Non-loopback origin identity");
+        const bool name_ready =
+            !address_error ? X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(native),
+                                                            session->inspection_host.c_str()) == 1
+                           : SSL_set1_host(native, session->inspection_host.c_str()) == 1 &&
+                                 SSL_set_tlsext_host_name(native,
+                                                          session->inspection_host.c_str()) == 1;
+        if (!name_ready)
+            throw std::runtime_error("Could not set origin identity");
+        if (origin_route && !origin_route->client_identity_id.empty()) {
+            std::optional<OriginClientIdentity> identity;
+            try {
+                if (run->credential_provider)
+                    identity = run->credential_provider->origin_client_identity(
+                        session->project_id, origin_route->client_identity_id);
+            } catch (...) {}
+            if (!identity || !install_origin_client_identity(native, *identity)) {
+                run->last_upstream_error.store(identity ? UpstreamError::identity_invalid
+                                                        : UpstreamError::identity_unavailable,
+                                               std::memory_order_release);
+                reject(502);
+                return;
+            }
+        }
+    } catch (...) {
+        reject(502);
+        return;
+    }
+    auto self = shared_from_this();
+    origin_tls->async_handshake(ssl::stream_base::client, [self](const ErrorCode& error) {
+        if (self->closed || self->rejecting)
+            return;
+        auto connection = self->client.lock();
+        auto session = connection ? connection->session.lock() : nullptr;
+        auto run = session ? session->owner.lock() : nullptr;
+        if (!session || !run) {
+            self->close();
+            return;
+        }
+        auto* native = self->origin_tls->native_handle();
+        if (error || SSL_get_verify_result(native) != X509_V_OK ||
+            SSL_get0_peer_certificate(native) == nullptr) {
+            const auto verify = SSL_get_verify_result(native);
+            run->last_tls_diagnostic.store(origin_tls_diagnostic(verify),
+                                           std::memory_order_release);
+            if (verify == X509_V_OK)
+                run->origin_tls_handshake_failures.fetch_add(1, std::memory_order_relaxed);
+            else
+                run->origin_tls_verification_failures.fetch_add(1, std::memory_order_relaxed);
+            self->reject(502);
+            return;
+        }
+        const auto selected = selected_h2(native);
+        if (!selected) {
+            self->reject(502);
+            return;
+        }
+        self->origin_h2 = *selected;
+        self->ready_origin();
+    });
+}
+
+void H2Stream::ready_origin() {
+    if (closed || !origin_tls)
+        return;
+    if (!origin_h2) {
+        auto connection = client.lock();
+        auto session = connection ? connection->session.lock() : nullptr;
+        if (!session) { close(); return; }
+        if (session->capture && exchange_id && !capture_gap) {
+            try {
+                session->capture->origin_negotiated(
+                    *exchange_id, mapp::LiveHopProtocol::http_1_1, 0,
+                    mapp::LiveNormalization::h2_to_h1);
+            } catch (...) {
+                note_capture_failure(false);
+                reject(503);
+                return;
+            }
+        }
+        forward_h1_request();
+        return;
+    }
+    try {
+        auto self = shared_from_this();
+        std::weak_ptr<H2Stream> weak = self;
+        origin_wire = detail::H2Wire::create(origin_tls, false, self,
+            [weak](detail::H2Wire::Event&& event) {
+                if (auto stream = weak.lock())
+                    stream->on_origin(std::move(event));
+            });
+        origin_id = static_cast<std::int32_t>(origin_wire->next_stream_id());
+        if (origin_id != 1) {
+            reject(502);
+            return;
+        }
+        auto connection = client.lock();
+        auto session = connection ? connection->session.lock() : nullptr;
+        if (!session) { close(); return; }
+        if (session->capture && exchange_id && !capture_gap) {
+            try {
+                session->capture->origin_negotiated(
+                    *exchange_id, mapp::LiveHopProtocol::http_2,
+                    static_cast<std::uint32_t>(origin_id),
+                    mapp::LiveNormalization::none);
+            } catch (...) {
+                note_capture_failure(false);
+                reject(503);
+                return;
+            }
+        }
+        origin_wire->start();
+        auto run = session ? session->owner.lock() : nullptr;
+        if (!session || !run) {
+            close();
+            return;
+        }
+        forward_request();
+    } catch (...) {
+        reject(503);
+    }
+}
+
+bool H2Stream::admit_capture() {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    if (!session || closed)
+        return false;
+    if (!session->capture || !capture_allowed)
+        return true;
+    try {
+        mapp::LiveExchangeStart start;
+        start.project_id = session->project_id;
+        start.generation = session->generation;
+        start.connection_id = static_cast<std::uint64_t>(session->id);
+        start.client_stream_id = static_cast<std::uint32_t>(client_id);
+        start.source_label = session->capture_source_label;
+        start.protocol = "HTTP/2";
+        start.origin_protocol = mapp::LiveHopProtocol::unknown;
+        start.origin_stream_id = 0;
+        start.normalization = mapp::LiveNormalization::unknown;
+        start.scheme = mapp::LiveScheme::https;
+        start.destination = capture_destination(authorized->origin);
+        start.started_at = std::chrono::floor<std::chrono::milliseconds>(
+            std::chrono::system_clock::now());
+        start.original_request = capture_request(*original_request, request_observed,
+                                                 request_ended);
+        exchange_started = std::chrono::steady_clock::now();
+        exchange_id = session->capture->start(std::move(start));
+        if (!exchange_id || *exchange_id == 0)
+            throw std::runtime_error("Capture admission returned no ID");
+        return true;
+    } catch (...) {
+        note_capture_failure(true);
+        reject(503);
+        return false;
+    }
+}
+
+void H2Stream::note_capture_failure(bool admission) {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    if (auto run = session ? session->owner.lock() : nullptr) {
+        run->capture_failures.fetch_add(1, std::memory_order_relaxed);
+        if (admission)
+            run->capture_admission_failures.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void H2Stream::capture_request_observed(bool complete) {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    if (!session || !session->capture || !exchange_id || capture_gap || !original_request)
+        return;
+    try {
+        session->capture->request_observed(
+            *exchange_id, capture_body(*original_request, request_observed, complete));
+        last_request_observed_capture = request_observed;
+    } catch (...) {
+        capture_gap = true;
+        note_capture_failure(false);
+    }
+}
+
+void H2Stream::capture_request_transmitted(bool complete) {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    if (!session || !session->capture || !exchange_id || capture_gap || !request)
+        return;
+    try {
+        auto sent = capture_request(*request, request_sent, complete);
+        if (origin_h2)
+            sent.headers.erase(std::remove_if(sent.headers.begin(), sent.headers.end(),
+                [](const mapp::LiveHeader& field) {
+                    const auto name = lower_ascii(field.name);
+                    return name == "host" || name == "connection" || name == "te" ||
+                           name == "trailer" || name == "transfer-encoding";
+                }), sent.headers.end());
+        // Trailer bytes are forwarded on their own terminal H2/H1 frame.
+        // The MXL3 header projection is immutable after its first revision;
+        // do not append terminal fields to it and lose the paired journal.
+        session->capture->request_transmitted(*exchange_id, std::move(sent));
+        last_request_sent_capture = request_sent;
+    } catch (...) {
+        capture_gap = true;
+        note_capture_failure(false);
+    }
+}
+
+void H2Stream::capture_response_received(bool complete) {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    if (!session || !session->capture || !exchange_id || capture_gap || !original_response)
+        return;
+    try {
+        const bool no_body = scoped_method == "HEAD" ||
+                             original_response->result() == http::status::no_content ||
+                             original_response->result() == http::status::reset_content ||
+                             original_response->result() == http::status::not_modified;
+        auto received = capture_response(*original_response, response_observed, complete,
+                                         no_body);
+        if (response_capture_excluded)
+            received.headers.clear();
+        session->capture->response_received(*exchange_id, std::move(received));
+        last_response_observed_capture = response_observed;
+    } catch (...) {
+        capture_gap = true;
+        note_capture_failure(false);
+    }
+}
+
+void H2Stream::capture_response_delivered(bool complete) {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    if (!session || !session->capture || !exchange_id || capture_gap || !response)
+        return;
+    try {
+        const bool no_body = scoped_method == "HEAD" ||
+                             response->result() == http::status::no_content ||
+                             response->result() == http::status::reset_content ||
+                             response->result() == http::status::not_modified;
+        auto delivered = capture_response(*response, response_sent, complete, no_body);
+        if (response_capture_excluded)
+            delivered.headers.clear();
+        session->capture->response_delivered(*exchange_id, std::move(delivered));
+        last_response_sent_capture = response_sent;
+    } catch (...) {
+        capture_gap = true;
+        note_capture_failure(false);
+    }
+}
+
+void H2Stream::finish_capture(mapp::LiveOutcome outcome) {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    if (!session || !session->capture || !exchange_id)
+        return;
+    const auto id = *exchange_id;
+    exchange_id.reset();
+    if (capture_gap && outcome == mapp::LiveOutcome::complete)
+        outcome = mapp::LiveOutcome::incomplete;
+    const auto elapsed = std::chrono::steady_clock::now() - exchange_started;
+    try {
+        session->capture->finish(id, outcome,
+            std::chrono::duration<double, std::milli>(elapsed).count());
+    } catch (...) {
+        note_capture_failure(false);
+    }
+}
+
+void H2Stream::forward_request() {
+    if (closed || origin_request_submitted || !origin_wire || !request)
+        return;
+    try {
+        detail::H2Wire::Headers headers;
+        const auto method = std::string(request->method_string().data(),
+                                        request->method_string().size());
+        const auto target = std::string(request->target().data(), request->target().size());
+        const auto authority = request->base()[http::field::host];
+        headers.emplace_back(":method", method);
+        headers.emplace_back(":scheme", "https");
+        headers.emplace_back(":authority", std::string(authority.data(), authority.size()));
+        headers.emplace_back(":path", target);
+        for (const auto& field : request->base()) {
+            const auto name = lower_ascii(std::string_view(field.name_string().data(),
+                                                            field.name_string().size()));
+            if (name == "host" || name == "connection" || name == "trailer" ||
+                name == "transfer-encoding" || name == "te")
+                continue;
+            headers.emplace_back(name, std::string(field.value().data(), field.value().size()));
+        }
+        const auto id = origin_wire->request(headers);
+        if (id != origin_id) {
+            reject(502);
+            return;
+        }
+        origin_request_submitted = true;
+        origin_wire->flush();
+        if (!closed)
+            feed_request();
+    } catch (...) {
+        reject(502);
+    }
+}
+
+void H2Stream::feed_request() {
+    if (!origin_h2) {
+        feed_h1_request();
+        return;
+    }
+    if (closed || feeding_request || !origin_request_submitted || !origin_wire)
+        return;
+    feeding_request = true;
+    if (body_ready && intercept_phase == ScopePhase::request) {
+        while (prepared_offset < staged_body.size()) {
+            const auto size = (std::min)(static_cast<std::size_t>(transfer_chunk_bytes),
+                                         staged_body.size() - prepared_offset);
+            if (!origin_wire->queue_data(origin_id,
+                    staged_body.substr(prepared_offset, size)))
+                break;
+            prepared_offset += size;
+            if (closed)
+                break;
+        }
+    }
+    while (!pending_request.empty()) {
+        const auto size = pending_request.front().size();
+        if (!origin_wire->queue_data(origin_id, pending_request.front()))
+            break;
+        pending_request_bytes -= size;
+        pending_request.pop_front();
+        if (closed)
+            break;
+    }
+    if (!closed && request_ended && pending_request.empty() &&
+        (!body_ready || intercept_phase != ScopePhase::request ||
+         prepared_offset == staged_body.size()) &&
+        !request_body_final_submitted) {
+        request_body_final_submitted = true;
+        if (!origin_wire->finish_body(origin_id, request_trailers))
+            close();
+    }
+    feeding_request = false;
+}
+
+void H2Stream::forward_h1_request() {
+    if (closed || origin_request_submitted || !origin_tls || !request)
+        return;
+    try {
+        if (request_ended && request_trailers.empty()) {
+            if (const auto advertised = declared_content_length(*original_request);
+                advertised && *advertised != request_observed) {
+                reject(400);
+                return;
+            }
+            request->content_length(body_ready && intercept_phase == ScopePhase::request
+                                        ? staged_body.size() : request_observed);
+        } else {
+            // H2 trailers need no up-front declaration. Chunked H1 can carry
+            // them after bounded streaming without buffering a whole upload.
+            request->erase(http::field::content_length);
+            request->chunked(true);
+        }
+        request->keep_alive(false);
+        h1_request_serializer =
+            std::make_unique<http::request_serializer<http::dynamic_body>>(*request);
+        h1_request_serializer->split(true);
+        origin_request_submitted = true;
+        h1_request_writing = true;
+        auto self = shared_from_this();
+        http::async_write_header(*origin_tls, *h1_request_serializer,
+            [self](const ErrorCode& error, std::size_t) {
+                if (self->closed)
+                    return;
+                self->h1_request_serializer.reset();
+                self->h1_request_writing = false;
+                if (error) {
+                    self->reject(502);
+                    return;
+                }
+                self->origin_headers_sent = true;
+                self->capture_request_transmitted(false);
+                self->read_h1_response_header();
+                self->feed_h1_request();
+            });
+    } catch (...) {
+        reject(502);
+    }
+}
+
+void H2Stream::feed_h1_request() {
+    if (closed || !origin_request_submitted || !origin_headers_sent ||
+        h1_request_writing || !origin_tls)
+        return;
+    if (body_ready && intercept_phase == ScopePhase::request &&
+        prepared_offset < staged_body.size()) {
+        const auto size = (std::min)(static_cast<std::size_t>(transfer_chunk_bytes),
+                                     staged_body.size() - prepared_offset);
+        h1_request_writing = true;
+        auto self = shared_from_this();
+        const auto complete = [self, size](const ErrorCode& error, std::size_t) {
+            if (self->closed)
+                return;
+            self->h1_request_writing = false;
+            if (error) { self->close(); return; }
+            self->prepared_offset += size;
+            self->request_sent += size;
+            if (self->request_sent >= self->last_request_sent_capture &&
+                self->request_sent - self->last_request_sent_capture >= 256 * 1024)
+                self->capture_request_transmitted(false);
+            self->feed_h1_request();
+        };
+        const auto bytes = asio::buffer(staged_body.data() + prepared_offset, size);
+        if (request->chunked())
+            asio::async_write(*origin_tls, http::make_chunk(bytes), complete);
+        else
+            asio::async_write(*origin_tls, bytes, complete);
+        return;
+    }
+    if (!pending_request.empty()) {
+        h1_request_writing = true;
+        auto self = shared_from_this();
+        const auto size = pending_request.front().size();
+        const auto complete = [self, size](const ErrorCode& error, std::size_t) {
+            if (self->closed)
+                return;
+            self->h1_request_writing = false;
+            if (error || self->pending_request.empty() ||
+                size > self->pending_request_bytes) {
+                self->close();
+                return;
+            }
+            self->request_sent += size;
+            self->pending_request_bytes -= size;
+            self->pending_request.pop_front();
+            if (auto connection = self->client.lock())
+                if (connection->wire &&
+                    !connection->wire->consume_stream(self->client_id, size)) {
+                    self->close();
+                    return;
+                }
+            if (self->request_sent >= self->last_request_sent_capture &&
+                self->request_sent - self->last_request_sent_capture >= 256 * 1024)
+                self->capture_request_transmitted(false);
+            self->feed_h1_request();
+        };
+        if (request->chunked())
+            asio::async_write(*origin_tls,
+                              http::make_chunk(asio::buffer(pending_request.front())),
+                              complete);
+        else
+            asio::async_write(*origin_tls, asio::buffer(pending_request.front()), complete);
+        return;
+    }
+    if (request_ended && !request_body_final_submitted &&
+        (!body_ready || intercept_phase != ScopePhase::request ||
+         prepared_offset == staged_body.size()))
+        finish_h1_request();
+}
+
+void H2Stream::finish_h1_request() {
+    if (closed || !origin_tls || request_body_final_submitted)
+        return;
+    if (const auto advertised = declared_content_length(*original_request);
+        advertised && *advertised != request_observed) {
+        close();
+        return;
+    }
+    request_body_final_submitted = true;
+    auto self = shared_from_this();
+    const auto complete = [self](const ErrorCode& error, std::size_t) {
+        if (self->closed)
+            return;
+        self->h1_request_writing = false;
+        if (error) {
+            self->close();
+            return;
+        }
+        self->origin_wire_finished = true;
+        self->capture_request_transmitted(true);
+        if (self->client_wire_finished)
+            self->close(mapp::LiveOutcome::complete);
+    };
+    if (!request->chunked()) {
+        complete({}, 0);
+        return;
+    }
+    h1_request_trailers.clear();
+    for (const auto& [name, value] : request_trailers)
+        h1_request_trailers.insert(name, value);
+    h1_request_writing = true;
+    asio::async_write(*origin_tls, http::make_chunk_last(h1_request_trailers), complete);
+}
+
+void H2Stream::read_h1_response_header() {
+    if (closed || !origin_tls || h1_response_reading)
+        return;
+    h1_response_parser = std::make_unique<http::response_parser<http::buffer_body>>();
+    h1_response_parser->header_limit(max_header_bytes);
+    h1_response_parser->body_limit(max_transfer_body_bytes);
+    if (scoped_method == "HEAD")
+        h1_response_parser->skip(true);
+    h1_response_reading = true;
+    auto self = shared_from_this();
+    http::async_read_header(*origin_tls, h1_response_buffer, *h1_response_parser,
+        [self](const ErrorCode& error, std::size_t) {
+            if (self->closed)
+                return;
+            self->h1_response_reading = false;
+            if (error) {
+                self->reject(502);
+                return;
+            }
+            const auto& parsed = self->h1_response_parser->get();
+            if (parsed.result_int() >= 100 && parsed.result_int() < 200 &&
+                parsed.result() != http::status::switching_protocols &&
+                unambiguous_framing(parsed) &&
+                !unsafe_connection_nominations(parsed.base())) {
+                // Informational headers do not replace the final paired row.
+                if (++self->h1_interim_count > 8) {
+                    self->reject(502);
+                    return;
+                }
+                self->read_h1_response_header();
+                return;
+            }
+            if (parsed.result_int() < 200 || parsed.result_int() > 599 ||
+                parsed.result() == http::status::switching_protocols ||
+                !unambiguous_framing(parsed) ||
+                unsafe_connection_nominations(parsed.base()) ||
+                declared_content_length(parsed).value_or(0) > max_transfer_body_bytes) {
+                self->reject(502);
+                return;
+            }
+            const auto trailers = declared_trailers(parsed);
+            if (!trailers) {
+                self->reject(502);
+                return;
+            }
+            self->h1_response_trailer_names = *trailers;
+            if (!trailers->empty())
+                self->h1_response_parser->merge_all_trailers(true);
+            try {
+                self->original_response = std::make_unique<Response>();
+                self->original_response->base() = parsed.base();
+                self->original_response->result(parsed.result());
+                self->original_response->version(11);
+                self->response = std::make_unique<Response>();
+                self->response->base() = parsed.base();
+                self->response->result(parsed.result());
+                self->response->version(11);
+                std::optional<std::string_view> media;
+                std::string scoped_media;
+                if (self->response->base().count(http::field::content_type) == 1) {
+                    const auto raw = self->response->base()[http::field::content_type];
+                    scoped_media = lower_ascii(std::string_view(raw.data(), raw.size())
+                                                   .substr(0, raw.find(';')));
+                    media = scoped_media;
+                }
+                const ScopeInput input{self->scoped_host, self->scoped_port,
+                                       self->scoped_path, self->scoped_method,
+                                       static_cast<std::uint16_t>(parsed.result_int()), media};
+                if (auto connection = self->client.lock())
+                    if (auto session = connection->session.lock()) {
+                        if (session->scope && self->capture_allowed) {
+                            if (!session->scope->evaluate(ScopeKind::capture,
+                                    ScopePhase::response, session->project_id,
+                                    session->generation, input).include) {
+                                self->response_capture_excluded = true;
+                                if (auto run = session->owner.lock())
+                                    run->response_capture_excluded.fetch_add(
+                                        1, std::memory_order_relaxed);
+                                if (session->capture && self->exchange_id &&
+                                    !self->capture_gap) {
+                                    try { session->capture->mark_response_capture_excluded(
+                                              *self->exchange_id); }
+                                    catch (...) {
+                                        self->capture_gap = true;
+                                        self->note_capture_failure(false);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                self->capture_response_received(self->h1_response_parser->is_done());
+                strip_hop_by_hop(self->response->base());
+                self->response->erase(http::field::transfer_encoding);
+                self->response->erase(http::field::trailer);
+                if (self->maybe_pause(ScopePhase::response, input))
+                    return;
+                self->forward_response();
+                if (self->h1_response_parser->is_done())
+                    self->on_response_end();
+                else
+                    self->read_h1_response_chunk();
+            } catch (...) {
+                self->reject(502);
+            }
+        });
+}
+
+void H2Stream::read_h1_response_chunk() {
+    if (closed || !h1_response_parser || h1_response_reading || response_ended ||
+        pending_response_bytes >= 65535)
+        return;
+    if (h1_response_parser->is_done()) {
+        on_response_end();
+        return;
+    }
+    auto& body = h1_response_parser->get().body();
+    body.data = h1_response_bytes.data();
+    h1_response_capacity = (std::min)(h1_response_bytes.size(),
+                                      static_cast<std::size_t>(65535 - pending_response_bytes));
+    body.size = h1_response_capacity;
+    h1_response_reading = true;
+    auto self = shared_from_this();
+    http::async_read_some(*origin_tls, h1_response_buffer, *h1_response_parser,
+        [self](const ErrorCode& error, std::size_t) {
+            if (self->closed)
+                return;
+            const auto size = self->h1_response_capacity -
+                              self->h1_response_parser->get().body().size;
+            const bool done = self->h1_response_parser->is_done();
+            if (error && error != http::error::need_buffer &&
+                !(error == http::error::end_of_stream && done)) {
+                self->h1_response_reading = false;
+                self->close();
+                return;
+            }
+            if (size)
+                self->on_response_data(std::string(self->h1_response_bytes.data(), size));
+            if (self->closed)
+                return;
+            // feed_response can synchronously report a drained H2 queue.
+            // Keep this guard held until trailers and END_STREAM are handled,
+            // so that callback cannot recurse into the same Beast parser.
+            self->h1_response_reading = false;
+            if (done) {
+                const auto& fields = self->h1_response_parser->get().base();
+                for (const auto& name : self->h1_response_trailer_names) {
+                    bool found = false;
+                    for (const auto& field : fields)
+                        if (lower_ascii(std::string_view(field.name_string().data(),
+                                                         field.name_string().size())) == name) {
+                            self->response_trailers.emplace_back(name,
+                                std::string(field.value().data(), field.value().size()));
+                            found = true;
+                        }
+                    if (!found) { self->close(); return; }
+                }
+                self->on_response_end();
+            } else {
+                self->read_h1_response_chunk();
+            }
+        });
+}
+
+void H2Stream::on_origin(detail::H2Wire::Event event) {
+    if (closed || rejecting)
+        return;
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    if (session)
+        session->refresh_idle_timer();
+    if (event.kind == detail::H2Wire::EventKind::failure ||
+        event.kind == detail::H2Wire::EventKind::reset ||
+        (event.kind == detail::H2Wire::EventKind::goaway &&
+         event.last_stream_id < origin_id) ||
+        (event.kind == detail::H2Wire::EventKind::closed &&
+         event.error_code != NGHTTP2_NO_ERROR)) {
+        if (client_response_submitted)
+            close();
+        else
+            reject(502);
+        return;
+    }
+    if (event.stream_id != origin_id)
+        return;
+    switch (event.kind) {
+    case detail::H2Wire::EventKind::headers:
+        if (!response)
+            on_response_headers(std::move(event));
+        else {
+            if (event.header_category != NGHTTP2_HCAT_HEADERS ||
+                !event.end_stream || response_ended) {
+                close();
+                return;
+            }
+            for (const auto& [name, value] : event.headers)
+                if (name.empty() || name.front() == ':' ||
+                    !editable_header_name(name) || !editable_header_value(value)) {
+                    close();
+                    return;
+                }
+            response_trailers = std::move(event.headers);
+            on_response_end();
+        }
+        break;
+    case detail::H2Wire::EventKind::data:
+        on_response_data(std::move(event.data));
+        break;
+    case detail::H2Wire::EventKind::end:
+        on_response_end();
+        break;
+    case detail::H2Wire::EventKind::drained:
+        if (!(body_ready && intercept_phase == ScopePhase::request) &&
+            connection && connection->wire &&
+            !connection->wire->consume_stream(client_id, event.bytes)) {
+            close();
+            return;
+        }
+        feed_request();
+        break;
+    case detail::H2Wire::EventKind::written:
+        if (event.frame_type == NGHTTP2_DATA)
+            request_sent += event.bytes;
+        if (event.frame_type == NGHTTP2_HEADERS)
+            origin_end_on_headers = (event.frame_flags & NGHTTP2_FLAG_END_STREAM) != 0;
+        if ((event.frame_type == NGHTTP2_HEADERS ||
+             event.frame_type == NGHTTP2_CONTINUATION) &&
+            (event.frame_flags & NGHTTP2_FLAG_END_HEADERS)) {
+            origin_headers_sent = true;
+            if (origin_end_on_headers)
+                origin_wire_finished = true;
+            capture_request_transmitted(origin_wire_finished);
+        } else if (event.frame_type == NGHTTP2_DATA &&
+                   (event.frame_flags & NGHTTP2_FLAG_END_STREAM)) {
+            origin_wire_finished = true;
+            capture_request_transmitted(true);
+        } else if (request_sent >= last_request_sent_capture &&
+                   request_sent - last_request_sent_capture >= 256 * 1024) {
+            capture_request_transmitted(false);
+        }
+        if (origin_wire_finished && client_wire_finished)
+            close(mapp::LiveOutcome::complete);
+        break;
+    default:
+        break;
+    }
+}
+
+void H2Stream::on_response_headers(detail::H2Wire::Event event) {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    if (!session || !authorized ||
+        (event.header_category != NGHTTP2_HCAT_RESPONSE &&
+         !(h2_interim_count && event.header_category == NGHTTP2_HCAT_HEADERS))) {
+        reject(502);
+        return;
+    }
+    try {
+        unsigned status = 0;
+        std::size_t count = 0;
+        response = std::make_unique<Response>();
+        response->version(11);
+        for (const auto& [name, value] : event.headers) {
+            if (name == ":status") {
+                ++count;
+                const auto parsed = std::from_chars(value.data(), value.data() + value.size(),
+                                                    status);
+                if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size())
+                    count = 2;
+            } else if (!name.empty() && name.front() != ':') {
+                response->insert(name, value);
+            } else {
+                count = 2;
+            }
+        }
+        if (count == 1 && status >= 100 && status < 200 && status != 101 &&
+            !event.end_stream && h2_interim_count < 8 &&
+            unambiguous_framing(*response) &&
+            !unsafe_connection_nominations(response->base()) &&
+            declared_content_length(*response).value_or(0) == 0) {
+            ++h2_interim_count;
+            response.reset();
+            return;
+        }
+        if (count != 1 || status < 200 || status > 599 || status == 101 ||
+            !unambiguous_framing(*response) ||
+            unsafe_connection_nominations(response->base()) ||
+            declared_content_length(*response).value_or(0) > max_transfer_body_bytes ||
+            (event.end_stream && scoped_method != "HEAD" &&
+             status != 204 && status != 205 && status != 304 &&
+             declared_content_length(*response).value_or(0) != 0)) {
+            reject(502);
+            return;
+        }
+        response->result(static_cast<http::status>(status));
+        original_response = std::make_unique<Response>();
+        original_response->base() = response->base();
+        original_response->result(static_cast<http::status>(status));
+        original_response->version(11);
+        std::optional<std::string_view> media;
+        std::string scoped_media;
+        if (response->base().count(http::field::content_type) == 1) {
+            const auto raw = response->base()[http::field::content_type];
+            scoped_media = lower_ascii(std::string_view(raw.data(), raw.size())
+                                           .substr(0, raw.find(';')));
+            media = scoped_media;
+        }
+        const ScopeInput input{scoped_host, scoped_port, scoped_path, scoped_method,
+                               static_cast<std::uint16_t>(status), media};
+        if (session->scope && capture_allowed) {
+            if (!session->scope->evaluate(ScopeKind::capture, ScopePhase::response,
+                    session->project_id, session->generation, input).include) {
+                response_capture_excluded = true;
+                if (auto run = session->owner.lock())
+                    run->response_capture_excluded.fetch_add(1,
+                                                             std::memory_order_relaxed);
+                if (session->capture && exchange_id && !capture_gap) {
+                    try { session->capture->mark_response_capture_excluded(*exchange_id); }
+                    catch (...) { capture_gap = true; note_capture_failure(false); }
+                }
+            }
+        }
+        capture_response_received(event.end_stream);
+        if (event.end_stream)
+            response_ended = true;
+        if (maybe_pause(ScopePhase::response, input))
+            return;
+        forward_response();
+    } catch (...) {
+        reject(502);
+    }
+}
+
+void H2Stream::on_response_data(std::string data) {
+    if (closed || !response || response_ended ||
+        scoped_method == "HEAD" || response->result() == http::status::no_content ||
+        response->result() == http::status::reset_content ||
+        response->result() == http::status::not_modified ||
+        (!body_preparing && data.size() > 65535 - pending_response_bytes) ||
+        response_observed + data.size() > max_transfer_body_bytes ||
+        (original_response && declared_content_length(*original_response) &&
+         response_observed + data.size() >
+             *declared_content_length(*original_response))) {
+        close();
+        return;
+    }
+    response_observed += data.size();
+    if (body_preparing && intercept_phase == ScopePhase::response) {
+        if (data.size() > max_intercept_body_bytes - source_body.size()) {
+            close();
+            return;
+        }
+        const auto size = data.size();
+        source_body.append(data);
+        if (origin_wire && !origin_wire->consume_stream(origin_id, size)) {
+            close();
+            return;
+        }
+        if (response_observed >= last_response_observed_capture &&
+            response_observed - last_response_observed_capture >= 256 * 1024)
+            capture_response_received(false);
+        return;
+    }
+    pending_response_bytes += data.size();
+    if (!data.empty())
+        pending_response.push_back(std::move(data));
+    if (response_observed >= last_response_observed_capture &&
+        response_observed - last_response_observed_capture >= 256 * 1024)
+        capture_response_received(false);
+    feed_response();
+}
+
+void H2Stream::on_response_end() {
+    if (closed || response_ended) {
+        close();
+        return;
+    }
+    if (original_response && scoped_method != "HEAD" &&
+        original_response->result() != http::status::no_content &&
+        original_response->result() != http::status::reset_content &&
+        original_response->result() != http::status::not_modified &&
+        declared_content_length(*original_response) &&
+        response_observed != *declared_content_length(*original_response)) {
+        close(mapp::LiveOutcome::incomplete);
+        return;
+    }
+    response_ended = true;
+    capture_response_received(true);
+    if (body_preparing && intercept_phase == ScopePhase::response) {
+        finish_prepared_body();
+        return;
+    }
+    feed_response();
+}
+
+void H2Stream::forward_response() {
+    auto connection = client.lock();
+    if (closed || !connection || !connection->wire || !response ||
+        client_response_submitted)
+        return;
+    try {
+        detail::H2Wire::Headers headers;
+        headers.emplace_back(":status", std::to_string(response->result_int()));
+        for (const auto& field : response->base()) {
+            const auto name = lower_ascii(std::string_view(field.name_string().data(),
+                                                            field.name_string().size()));
+            if (name == "connection" || name == "transfer-encoding" || name == "trailer")
+                continue;
+            headers.emplace_back(name, std::string(field.value().data(), field.value().size()));
+        }
+        if (!connection->wire->response(client_id, headers)) {
+            close();
+            return;
+        }
+        client_response_submitted = true;
+        feed_response();
+    } catch (...) {
+        close();
+    }
+}
+
+void H2Stream::feed_response() {
+    auto connection = client.lock();
+    if (closed || feeding_response || !client_response_submitted || !connection ||
+        !connection->wire)
+        return;
+    feeding_response = true;
+    if (body_ready && intercept_phase == ScopePhase::response) {
+        while (prepared_offset < staged_body.size()) {
+            const auto size = (std::min)(static_cast<std::size_t>(transfer_chunk_bytes),
+                                         staged_body.size() - prepared_offset);
+            if (!connection->wire->queue_data(client_id,
+                    staged_body.substr(prepared_offset, size)))
+                break;
+            prepared_offset += size;
+            if (closed)
+                break;
+        }
+    }
+    while (!pending_response.empty()) {
+        const auto size = pending_response.front().size();
+        if (!connection->wire->queue_data(client_id, pending_response.front()))
+            break;
+        pending_response_bytes -= size;
+        pending_response.pop_front();
+        if (closed)
+            break;
+    }
+    if (!closed && response_ended && pending_response.empty() &&
+        (!body_ready || intercept_phase != ScopePhase::response ||
+         prepared_offset == staged_body.size()) &&
+        !response_body_final_submitted) {
+        response_body_final_submitted = true;
+        if (!connection->wire->finish_body(client_id, response_trailers))
+            close();
+    }
+    feeding_response = false;
+}
+
+void H2Stream::on_client_drained(std::size_t bytes) {
+    if (closed || rejecting)
+        return;
+    if (!(body_ready && intercept_phase == ScopePhase::response) &&
+        origin_wire && !origin_wire->consume_stream(origin_id, bytes)) {
+        close();
+        return;
+    }
+    feed_response();
+    if (!origin_h2)
+        read_h1_response_chunk();
+}
+
+void H2Stream::on_client_written(detail::H2Wire::Event event) {
+    if (closed)
+        return;
+    if (event.frame_type == NGHTTP2_DATA)
+        response_sent += event.bytes;
+    if (event.frame_type == NGHTTP2_HEADERS)
+        client_end_on_headers = (event.frame_flags & NGHTTP2_FLAG_END_STREAM) != 0;
+    if ((event.frame_type == NGHTTP2_HEADERS ||
+         event.frame_type == NGHTTP2_CONTINUATION) &&
+        (event.frame_flags & NGHTTP2_FLAG_END_HEADERS)) {
+        client_headers_sent = true;
+        if (client_end_on_headers)
+            client_wire_finished = true;
+        capture_response_delivered(client_wire_finished);
+    } else if (event.frame_type == NGHTTP2_DATA &&
+               (event.frame_flags & NGHTTP2_FLAG_END_STREAM)) {
+        client_wire_finished = true;
+        capture_response_delivered(true);
+    } else if (response_sent >= last_response_sent_capture &&
+               response_sent - last_response_sent_capture >= 256 * 1024) {
+        capture_response_delivered(false);
+    }
+    if (client_wire_finished && rejecting)
+        close(mapp::LiveOutcome::incomplete);
+    else if (client_wire_finished && origin_wire_finished)
+        close(mapp::LiveOutcome::complete);
+    else if (client_wire_finished && !request_ended)
+        close(mapp::LiveOutcome::incomplete);
+}
+
+void H2Stream::reject(unsigned status) {
+    if (closed || rejecting)
+        return;
+    if (client_response_submitted) {
+        close(mapp::LiveOutcome::incomplete);
+        return;
+    }
+    rejecting = true;
+    auto connection = client.lock();
+    if (!connection || !connection->wire) {
+        close(mapp::LiveOutcome::incomplete);
+        return;
+    }
+    if (origin_operation) {
+        origin_operation->cancel();
+        origin_operation.reset();
+    }
+    if (origin_wire) {
+        origin_wire->shutdown();
+        origin_wire.reset();
+    }
+    ErrorCode ignored;
+    if (origin_socket) {
+        origin_socket->cancel(ignored);
+        origin_socket->shutdown(tcp::socket::shutdown_both, ignored);
+        origin_socket->close(ignored);
+    }
+    if (intercept_id)
+        if (auto session = connection->session.lock())
+            if (auto run = session->owner.lock())
+                run->forget_intercept(*intercept_id);
+    intercept_id.reset();
+    intercept_timer.cancel();
+    response = std::make_unique<Response>();
+    response->version(11);
+    response->result(status);
+    response->content_length(0);
+    client_response_submitted = true;
+    response_body_final_submitted = true;
+    if (!connection->reject(client_id, status))
+        close(mapp::LiveOutcome::incomplete);
+    // Keep the stream until the final local status frame is TLS-written. A
+    // failed client write must never appear as a delivered local response.
+}
+
+void H2Stream::close(mapp::LiveOutcome outcome) {
+    if (closed)
+        return;
+    auto lifetime = shared_from_this();
+    closed = true;
+    intercept_timer.cancel();
+    if (origin_operation) {
+        origin_operation->cancel();
+        origin_operation.reset();
+    }
+    if (origin_wire) {
+        origin_wire->shutdown();
+        origin_wire.reset();
+    }
+    ErrorCode ignored;
+    if (origin_socket) {
+        origin_socket->cancel(ignored);
+        origin_socket->shutdown(tcp::socket::shutdown_both, ignored);
+        origin_socket->close(ignored);
+    }
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    if (intercept_id && session)
+        if (auto run = session->owner.lock())
+            run->forget_intercept(*intercept_id);
+    intercept_id.reset();
+    capture_request_observed(request_ended);
+    if (origin_headers_sent)
+        capture_request_transmitted(origin_wire_finished);
+    if (original_response)
+        capture_response_received(response_ended);
+    if (client_headers_sent)
+        capture_response_delivered(client_wire_finished);
+    if (outcome == mapp::LiveOutcome::complete &&
+        (!request_ended || !origin_wire_finished || !response_ended ||
+         !client_wire_finished))
+        outcome = mapp::LiveOutcome::incomplete;
+    finish_capture(outcome);
+    if (connection && connection->wire && !rejecting && !client_wire_finished)
+        (void)connection->wire->reset(client_id, NGHTTP2_CANCEL);
+    if (connection)
+        connection->remove(client_id);
+}
+
+InterceptEditResult edit_h2_intercept(H2Stream& stream, InterceptItem& item,
+                                      const InterceptEdit& edit) {
+    InterceptEditResult result;
+    const bool is_request = item.phase == ScopePhase::request;
+    if (edit.kind == InterceptEditKind::replace_body && !stream.body_ready) {
+        result.error = InterceptEditError::unavailable;
+        return result;
+    }
+    if ((is_request && (!stream.request || !stream.request_source)) ||
+        (!is_request && (!stream.response || !stream.response_source))) {
+        result.error = InterceptEditError::unavailable;
+        return result;
+    }
+    if ((edit.kind == InterceptEditKind::set_header ||
+         edit.kind == InterceptEditKind::remove_header) &&
+        (!editable_header_name(edit.name) ||
+         (edit.kind == InterceptEditKind::set_header &&
+          !editable_header_value(edit.value)))) {
+        result.error = InterceptEditError::invalid_edit;
+        return result;
+    }
+    const bool original_no_body = !is_request &&
+        (stream.scoped_method == "HEAD" ||
+         stream.original_response->result() == http::status::no_content ||
+         stream.original_response->result() == http::status::reset_content ||
+         stream.original_response->result() == http::status::not_modified);
+    if (edit.kind == InterceptEditKind::set_status &&
+        (is_request || original_no_body || edit.status < 200 || edit.status > 599 ||
+         edit.status == 204 || edit.status == 205 || edit.status == 206 ||
+         edit.status == 304 ||
+         stream.response->base().count(http::field::content_range))) {
+        result.error = InterceptEditError::invalid_edit;
+        return result;
+    }
+    std::string next_body;
+    if (edit.kind == InterceptEditKind::replace_body)
+        next_body = edit.value;
+    else if (edit.kind == InterceptEditKind::revert && stream.body_ready)
+        next_body = stream.source_body;
+    auto apply = [&](auto& candidate, const auto& previous, const auto& source) {
+        using Message = std::decay_t<decltype(candidate)>;
+        if (edit.kind == InterceptEditKind::set_header)
+            candidate.set(beast::string_view(edit.name.data(), edit.name.size()),
+                          beast::string_view(edit.value.data(), edit.value.size()));
+        else if (edit.kind == InterceptEditKind::remove_header)
+            candidate.erase(beast::string_view(edit.name.data(), edit.name.size()));
+        else if (edit.kind == InterceptEditKind::set_status) {
+            if constexpr (std::is_same_v<Message, Response>)
+                candidate.result(static_cast<http::status>(edit.status));
+            else
+                return false;
+        } else if (edit.kind == InterceptEditKind::replace_body) {
+            if (candidate.base().count(http::field::content_range) || original_no_body)
+                return false;
+            candidate.content_length(edit.value.size());
+            candidate.erase(http::field::content_encoding);
+            candidate.erase("Content-MD5");
+            candidate.erase("Digest");
+            candidate.erase("Content-Digest");
+            candidate.erase("Repr-Digest");
+            candidate.erase(http::field::etag);
+        } else if (edit.kind == InterceptEditKind::raw_header) {
+            if (edit.value.size() < 4 ||
+                edit.value.substr(edit.value.size() - 4) != "\r\n\r\n" ||
+                edit.value.size() > max_header_bytes)
+                return false;
+            http::parser<std::is_same_v<Message, Request>, http::dynamic_body> parser;
+            parser.header_limit(max_header_bytes);
+            ErrorCode error;
+            const auto used = parser.put(asio::buffer(edit.value), error);
+            if (error || used != edit.value.size() || !parser.is_header_done())
+                return false;
+            if constexpr (std::is_same_v<Message, Request>) {
+                if (parser.get().method() != previous.method() ||
+                    parser.get().target() != previous.target())
+                    return false;
+            } else {
+                const auto status = parser.get().result_int();
+                if (status < 200 || status > 599 ||
+                    ((status == 204 || status == 205 || status == 206 || status == 304) &&
+                     status != previous.result_int()) ||
+                    (status != previous.result_int() &&
+                     (original_no_body || previous.base().count(http::field::content_range))))
+                    return false;
+                candidate.result(static_cast<http::status>(status));
+            }
+            candidate.base() = parser.get().base();
+        } else if (edit.kind == InterceptEditKind::revert) {
+            candidate.base() = source.base();
+            if constexpr (std::is_same_v<Message, Response>)
+                candidate.result(source.result());
+        } else {
+            return false;
+        }
+        if (edit.kind == InterceptEditKind::replace_body) {
+            std::string wire;
+            return unambiguous_framing(candidate) &&
+                   !unsafe_connection_nominations(candidate.base()) &&
+                   serialize_queued_header(candidate, wire);
+        }
+        return valid_edited_header(candidate, previous) ||
+               (edit.kind == InterceptEditKind::revert &&
+                [&] { std::string wire; return serialize_queued_header(candidate, wire); }());
+    };
+    bool accepted = false;
+    if (is_request) {
+        auto candidate = std::make_unique<Request>();
+        candidate->base() = stream.request->base();
+        candidate->method_string(stream.request->method_string());
+        candidate->target(stream.request->target());
+        candidate->version(11);
+        accepted = apply(*candidate, *stream.request, *stream.request_source);
+        if (accepted)
+            stream.request.swap(candidate);
+    } else {
+        auto candidate = std::make_unique<Response>();
+        candidate->base() = stream.response->base();
+        candidate->result(stream.response->result());
+        candidate->version(11);
+        accepted = apply(*candidate, *stream.response, *stream.response_source);
+        if (accepted) {
+            stream.response.swap(candidate);
+            item.status = static_cast<std::uint16_t>(stream.response->result_int());
+        }
+    }
+    if (!accepted) {
+        result.error = InterceptEditError::invalid_edit;
+        return result;
+    }
+    if (edit.kind == InterceptEditKind::replace_body ||
+        (edit.kind == InterceptEditKind::revert && stream.body_ready)) {
+        stream.staged_body.swap(next_body);
+        stream.prepared_offset = 0;
+    }
+    result.revision = ++item.revision;
+    result.body_ready = stream.body_ready;
+    return result;
+}
+
 bool Run::enqueue_intercept(const std::shared_ptr<Session>& session, InterceptItem item) {
     if (!accepting || !interception_enabled.load(std::memory_order_relaxed) ||
         pending_intercepts.size() >= intercept_queue_limit)
@@ -889,9 +2884,33 @@ bool Run::enqueue_intercept(const std::shared_ptr<Session>& session, InterceptIt
     item.generation = generation;
     item.connection_id = session->id;
     try {
-        pending_intercepts.emplace(id, PendingIntercept{std::move(item), session});
+        pending_intercepts.emplace(id, PendingIntercept{std::move(item), session, {}});
         pending_intercept_count.store(pending_intercepts.size(), std::memory_order_release);
         session->begin_pause(id, pending_intercepts.at(id).item.phase, intercept_timeout);
+        return true;
+    } catch (...) {
+        forget_intercept(id);
+        return false;
+    }
+}
+
+bool Run::enqueue_intercept(const std::shared_ptr<H2Stream>& stream, InterceptItem item) {
+    auto connection = stream->client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    if (!session || !accepting ||
+        !interception_enabled.load(std::memory_order_relaxed) ||
+        pending_intercepts.size() >= intercept_queue_limit)
+        return false;
+    const auto id = next_intercept_id.fetch_add(1, std::memory_order_relaxed);
+    if (id == 0)
+        return false;
+    item.id = id;
+    item.generation = generation;
+    item.connection_id = session->id;
+    try {
+        pending_intercepts.emplace(id, PendingIntercept{std::move(item), {}, stream});
+        pending_intercept_count.store(pending_intercepts.size(), std::memory_order_release);
+        stream->begin_pause(id, pending_intercepts.at(id).item.phase, intercept_timeout);
         return true;
     } catch (...) {
         forget_intercept(id);
@@ -910,9 +2929,24 @@ bool Run::resolve_intercept(std::uint64_t id, InterceptDecision decision,
     if (found == pending_intercepts.end())
         return false;
     auto session = found->second.session.lock();
-    if (decision == InterceptDecision::forward && session && session->body_preparing)
+    auto h2_stream = found->second.h2_stream.lock();
+    if (decision == InterceptDecision::forward &&
+        ((session && session->body_preparing) ||
+         (h2_stream && h2_stream->body_preparing)))
         return false;
     forget_intercept(id);
+    if (h2_stream && !h2_stream->closed) {
+        if (decision == InterceptDecision::forward && !accepting) {
+            decision = InterceptDecision::drop;
+            outcome = mapp::LiveOutcome::cancelled;
+        }
+        try {
+            h2_stream->resolve_pause(decision, outcome);
+        } catch (...) {
+            h2_stream->close(mapp::LiveOutcome::cancelled);
+        }
+        return true;
+    }
     if (session && !session->closed) {
         if (decision == InterceptDecision::forward && !accepting) {
             decision = InterceptDecision::drop;
@@ -1023,8 +3057,17 @@ void Session::refresh_idle_timer() {
     timer.expires_after(idle_timeout);
     auto self = shared_from_this();
     timer.async_wait([self](const ErrorCode& error) {
-        if (!error && !self->intercept_id)
-            self->close();
+        if (error || self->intercept_id)
+            return;
+        if (self->h2_connection)
+            for (const auto& [id, stream] : self->h2_connection->streams) {
+                (void)id;
+                if (stream && stream->intercept_id) {
+                    self->refresh_idle_timer();
+                    return;
+                }
+            }
+        self->close();
     });
 }
 
@@ -1037,6 +3080,7 @@ void Session::begin_pause(std::uint64_t queue_id, ScopePhase phase,
     body_ready = false;
     source_body.clear();
     staged_body.clear();
+    h2_prepared_response_offset = 0;
     if (phase == ScopePhase::request && request) {
         request_source = std::make_unique<Request>();
         request_source->base() = request->base();
@@ -1083,7 +3127,10 @@ void Session::resolve_pause(InterceptDecision decision, mapp::LiveOutcome outcom
             connect_origin();
         }
     } else {
-        write_response(false);
+        if (origin_h2)
+            write_h2_response_header();
+        else
+            write_response(false);
     }
 }
 
@@ -1096,23 +3143,68 @@ bool Session::can_prepare_body() const {
         const auto length = declared_content_length(*request);
         return (length && *length <= max_intercept_body_bytes) || request_parser->is_done();
     }
-    if (!response || !response_parser || !response_origin_metadata || head_request ||
-        response->chunked() ||
+    if (!response || !response_origin_metadata || head_request ||
         !response_trailer_names.empty() || response->result() == http::status::no_content ||
         response->result() == http::status::not_modified ||
         response->result() == http::status::reset_content)
         return false;
+    if (origin_h2 &&
+        outbound_response_trailers.begin() != outbound_response_trailers.end())
+        return false;
+    if (!origin_h2 && (!response_parser || response->chunked()))
+        return false;
     const auto media = response_origin_metadata->base()[http::field::content_type];
     if (lower_ascii(std::string_view(media.data(), media.size())).starts_with("text/event-stream"))
         return false;
-    const auto length = declared_content_length(*response);
-    return (length && *length <= max_intercept_body_bytes) || response_parser->is_done();
+    const auto length = declared_content_length(origin_h2 ? *response_origin_metadata
+                                                           : *response);
+    return (length && *length <= max_intercept_body_bytes) ||
+           (origin_h2 ? h2_response_ended : response_parser->is_done());
 }
 
 void Session::read_prepared_body() {
     if (closed || !intercept_id || !body_preparing)
         return;
     const bool is_request = intercept_phase == ScopePhase::request;
+    if (!is_request && origin_h2) {
+        if (!h2_origin_wire || !response_origin_metadata ||
+            outbound_response_trailers.begin() != outbound_response_trailers.end()) {
+            pause_failure_outcome = mapp::LiveOutcome::incomplete;
+            close();
+            return;
+        }
+        while (!h2_response_chunks.empty()) {
+            const auto size = h2_response_chunks.front().size();
+            if (size > max_intercept_body_bytes - source_body.size() ||
+                size > h2_response_queued) {
+                pause_failure_outcome = mapp::LiveOutcome::incomplete;
+                close();
+                return;
+            }
+            source_body.append(h2_response_chunks.front());
+            h2_response_chunks.pop_front();
+            h2_response_queued -= size;
+            if (!h2_origin_wire->consume_stream(h2_origin_stream_id, size)) {
+                pause_failure_outcome = mapp::LiveOutcome::incomplete;
+                close();
+                return;
+            }
+        }
+        if (h2_response_ended) {
+            const auto expected = declared_content_length(*response_origin_metadata);
+            if ((expected && *expected != response_observed) ||
+                source_body.size() != response_observed) {
+                pause_failure_outcome = mapp::LiveOutcome::incomplete;
+                close();
+                return;
+            }
+            body_preparing = false;
+            body_ready = true;
+            staged_body = source_body;
+            capture_received_response(*response, true);
+        }
+        return;
+    }
     if ((is_request && request_parser->is_done()) ||
         (!is_request && response_parser->is_done())) {
         body_preparing = false;
@@ -1414,6 +3506,12 @@ bool Session::admit_capture() {
         start.connection_id = static_cast<std::uint64_t>(id);
         start.source_label = capture_source_label;
         start.protocol = "HTTP/1.1";
+        start.origin_protocol = origin_h2 ? mapp::LiveHopProtocol::http_2
+                                          : mapp::LiveHopProtocol::http_1_1;
+        start.origin_stream_id = origin_h2 && h2_origin_wire
+                                     ? h2_origin_wire->next_stream_id() : 0;
+        start.normalization = origin_h2 ? mapp::LiveNormalization::h1_to_h2
+                                        : mapp::LiveNormalization::none;
         start.scheme = inspection_active ? mapp::LiveScheme::https : mapp::LiveScheme::http;
         start.destination = capture_destination(authorized_request->origin);
         start.started_at =
@@ -1453,6 +3551,15 @@ void Session::capture_transmitted_request(bool complete_body) {
         return;
     try {
         auto sent = capture_request(*request, request_sent, complete_body);
+        if (origin_h2) {
+            sent.headers.erase(std::remove_if(sent.headers.begin(), sent.headers.end(),
+                [](const mapp::LiveHeader& field) {
+                    const auto name = lower_ascii(field.name);
+                    return name == "host" || name == "connection" ||
+                           name == "proxy-connection" || name == "transfer-encoding" ||
+                           name == "trailer" || name == "te";
+                }), sent.headers.end());
+        }
         if (complete_body) {
             for (auto& trailer : capture_headers(outbound_trailers))
                 sent.headers.push_back(std::move(trailer));
@@ -1661,7 +3768,8 @@ void Session::prepare_inspection() {
             SSL_CTX_set_max_early_data(native, 0) != 1 || !issued_leaf->install_into(native))
             throw std::runtime_error("Could not prepare local TLS identity");
         SSL_CTX_set_options(native, SSL_OP_NO_COMPRESSION);
-        client_tls = std::make_unique<TlsStream>(socket, *client_tls_context);
+        SSL_CTX_set_alpn_select_cb(native, select_inspection_alpn, nullptr);
+        client_tls = std::make_shared<TlsStream>(socket, *client_tls_context);
     } catch (...) {
         run->last_tls_diagnostic.store(TlsDiagnostic::local_certificate_unavailable,
                                        std::memory_order_release);
@@ -1696,9 +3804,11 @@ void Session::handshake_inspected_origin() {
         return;
     }
     try {
-        upstream_tls = std::make_unique<TlsStream>(*upstream, *run->origin_tls_context);
+        upstream_tls = std::make_shared<TlsStream>(*upstream, *run->origin_tls_context);
         SSL* native = upstream_tls->native_handle();
         SSL_set_verify(native, SSL_VERIFY_PEER, nullptr);
+        if (SSL_set_alpn_protos(native, inspected_alpn, sizeof(inspected_alpn)) != 0)
+            throw std::runtime_error("Could not offer origin ALPN");
         X509_VERIFY_PARAM_set_hostflags(SSL_get0_param(native),
                                         X509_CHECK_FLAG_NEVER_CHECK_SUBJECT);
         ErrorCode address_error;
@@ -1751,7 +3861,29 @@ void Session::handshake_inspected_origin() {
             self->send_error(http::status::bad_gateway);
             return;
         }
+        const auto origin_h2 = selected_h2(native);
+        if (!origin_h2) {
+            self->record_origin_tls_failure();
+            self->send_error(http::status::bad_gateway);
+            return;
+        }
+        self->origin_h2 = *origin_h2;
         self->origin_tls_ready = true;
+        if (self->origin_h2) {
+            try {
+                std::weak_ptr<Session> weak = self;
+                self->h2_origin_wire = detail::H2Wire::create(
+                    self->upstream_tls, false, self,
+                    [weak](detail::H2Wire::Event&& event) {
+                        if (auto session = weak.lock())
+                            session->on_h2_origin(std::move(event));
+                    });
+                self->h2_origin_wire->start();
+            } catch (...) {
+                self->send_error(http::status::bad_gateway);
+                return;
+            }
+        }
         if (self->inspection_active)
             self->write_origin_request();
         else
@@ -1804,7 +3936,37 @@ void Session::handshake_inspection_client() {
                 self->close();
                 return;
             }
+            const auto client_h2 = selected_h2(self->client_tls->native_handle());
+            if (!client_h2) {
+                self->close();
+                return;
+            }
+            self->client_h2 = *client_h2;
             self->inspection_active = true;
+            if (self->client_h2) {
+                // The outer CONNECT probe has already verified identity and
+                // ALPN. Each inner h2 stream now gets its own verified origin
+                // hop, so a paused stream cannot block another's HEADERS.
+                if (self->h2_origin_wire) {
+                    self->h2_origin_wire->shutdown();
+                    self->h2_origin_wire.reset();
+                }
+                ErrorCode ignored;
+                if (self->upstream) {
+                    self->upstream->cancel(ignored);
+                    self->upstream->close(ignored);
+                }
+                self->upstream_tls.reset();
+                self->upstream.reset();
+                self->origin_tls_ready = false;
+                try {
+                    self->h2_connection = std::make_shared<H2ClientConnection>(self);
+                    self->h2_connection->start();
+                } catch (...) {
+                    self->close();
+                }
+                return;
+            }
             self->read_inspected_request();
         });
 }
@@ -2110,6 +4272,12 @@ void Session::finish_tunnel_leg(bool client_leg) {
 }
 
 void Session::write_origin_request() {
+    // The origin's ALPN is authoritative. A later keep-alive request or
+    // resumed interception must never serialize HTTP/1.1 onto an h2 socket.
+    if (origin_h2) {
+        write_h2_origin_request();
+        return;
+    }
     refresh_idle_timer();
     auto self = shared_from_this();
     request_serializer = std::make_unique<http::request_serializer<http::dynamic_body>>(*request);
@@ -2132,6 +4300,434 @@ void Session::write_origin_request() {
                     self->stream_request_body();
             });
     });
+}
+
+void Session::write_h2_origin_request() {
+    if (closed || !h2_origin_wire || !request || !authorized_request ||
+        !inspection_ca_unchanged()) {
+        send_error(http::status::bad_gateway);
+        return;
+    }
+    detail::H2Wire::Headers headers;
+    try {
+        const auto method = std::string(request->method_string().data(),
+                                        request->method_string().size());
+        const auto target = std::string(request->target().data(), request->target().size());
+        const auto authority = request->base()[http::field::host];
+        headers.emplace_back(":method", method);
+        headers.emplace_back(":scheme", "https");
+        headers.emplace_back(":authority", std::string(authority.data(), authority.size()));
+        headers.emplace_back(":path", target);
+        for (const auto& field : request->base()) {
+            const auto name = lower_ascii(std::string_view(field.name_string().data(),
+                                                            field.name_string().size()));
+            if (name == "host" || name == "transfer-encoding" || name == "trailer" ||
+                name == "connection" || name == "proxy-connection" || name == "te")
+                continue;
+            headers.emplace_back(name, std::string(field.value().data(), field.value().size()));
+        }
+        h2_origin_stream_id = h2_origin_wire->request(headers);
+        if (h2_origin_stream_id <= 0 ||
+            (exchange_id && h2_origin_stream_id != 1)) {
+            send_error(http::status::bad_gateway);
+            return;
+        }
+        // LiveCapture::start already committed MXL3 with this dedicated
+        // origin session's stream 1. request() has not submitted HEADERS;
+        // flush() is the first possible origin application write.
+        h2_origin_wire->flush();
+        request_header_sent = true;
+        if (body_ready)
+            feed_h2_prepared_body();
+        else
+            stream_request_body();
+    } catch (...) {
+        send_error(http::status::bad_gateway);
+    }
+}
+
+void Session::feed_h2_prepared_body() {
+    if (closed || !h2_origin_wire)
+        return;
+    if (h2_prepared_offset == staged_body.size()) {
+        if (!h2_request_finished) {
+            h2_request_finished = true;
+            if (!h2_origin_wire->finish_body(h2_origin_stream_id)) {
+                close();
+                return;
+            }
+            capture_original_request(true);
+            request_parser.reset();
+            request_header_sent = false;
+        }
+        return;
+    }
+    const auto amount = (std::min)(transfer_chunk_bytes,
+                                    staged_body.size() - h2_prepared_offset);
+    std::string chunk(staged_body.data() + h2_prepared_offset, amount);
+    h2_prepared_offset += amount;
+    if (!h2_origin_wire->queue_data(h2_origin_stream_id, std::move(chunk)))
+        close();
+}
+
+void Session::forward_h2_request_chunk(std::size_t size, ErrorCode terminal_error) {
+    h2_request_terminal_error = terminal_error;
+    if (closed || !h2_origin_wire || size > transfer_chunk_bytes ||
+        !h2_origin_wire->queue_data(h2_origin_stream_id,
+                                    std::string(request_bytes.data(), size))) {
+        close();
+        return;
+    }
+}
+
+void Session::finish_h2_request_stream() {
+    const auto& parsed = request_parser->get();
+    detail::H2Wire::Headers trailers;
+    for (const auto& name : trailer_names) {
+        bool found = false;
+        for (const auto& field : parsed.base()) {
+            if (lower_ascii(std::string_view(field.name_string().data(),
+                                             field.name_string().size())) == name) {
+                outbound_trailers.insert(field.name_string(), field.value());
+                trailers.emplace_back(name,
+                                      std::string(field.value().data(), field.value().size()));
+                found = true;
+            }
+        }
+        if (!found) {
+            close();
+            return;
+        }
+    }
+    h2_request_finished = true;
+    if (!h2_origin_wire || !h2_origin_wire->finish_body(h2_origin_stream_id,
+                                                         std::move(trailers))) {
+        close();
+        return;
+    }
+    capture_original_request(true);
+    request_parser.reset();
+    request_header_sent = false;
+}
+
+void Session::on_h2_origin(detail::H2Wire::Event event) {
+    if (closed)
+        return;
+    if (event.kind == detail::H2Wire::EventKind::failure ||
+        event.kind == detail::H2Wire::EventKind::reset ||
+        (event.kind == detail::H2Wire::EventKind::goaway &&
+         event.last_stream_id < h2_origin_stream_id) ||
+        (event.kind == detail::H2Wire::EventKind::closed &&
+         event.error_code != NGHTTP2_NO_ERROR && !h2_response_ended)) {
+        if (response_header_sent || h2_response_writing ||
+            (inspection_counted && !inspection_active))
+            close();
+        else
+            send_error(http::status::bad_gateway);
+        return;
+    }
+    if (event.stream_id != h2_origin_stream_id || h2_origin_stream_id == 0)
+        return;
+    if (event.kind == detail::H2Wire::EventKind::drained) {
+        if (body_ready) {
+            feed_h2_prepared_body();
+        } else if (request_parser && !h2_request_finished) {
+            if (h2_request_terminal_error)
+                close();
+            else
+                stream_request_body();
+        }
+        return;
+    }
+    if (event.kind == detail::H2Wire::EventKind::written) {
+        if (event.frame_type == NGHTTP2_DATA)
+            request_sent += event.bytes;
+        if (event.frame_type == NGHTTP2_HEADERS)
+            h2_request_end_on_headers =
+                (event.frame_flags & NGHTTP2_FLAG_END_STREAM) != 0;
+        if ((event.frame_type == NGHTTP2_HEADERS ||
+             event.frame_type == NGHTTP2_CONTINUATION) &&
+            (event.frame_flags & NGHTTP2_FLAG_END_HEADERS)) {
+            if (h2_request_end_on_headers)
+                h2_request_wire_finished = true;
+            capture_transmitted_request(h2_request_wire_finished);
+        } else if (event.frame_type == NGHTTP2_DATA &&
+                   (event.frame_flags & NGHTTP2_FLAG_END_STREAM)) {
+            h2_request_wire_finished = true;
+            capture_transmitted_request(true);
+        } else if (request_sent - last_request_capture >= 256 * 1024) {
+            capture_transmitted_request(false);
+        }
+        return;
+    }
+    if (event.kind == detail::H2Wire::EventKind::headers) {
+        if (!response) {
+            if (event.header_category != NGHTTP2_HCAT_RESPONSE &&
+                !(h2_interim_count && event.header_category == NGHTTP2_HCAT_HEADERS)) {
+                send_error(http::status::bad_gateway);
+                return;
+            }
+            unsigned status = 0;
+            std::size_t statuses = 0;
+            auto received = std::make_unique<Response>();
+            received->version(11);
+            for (const auto& [name, value] : event.headers) {
+                if (name == ":status") {
+                    ++statuses;
+                    const auto parsed = std::from_chars(value.data(), value.data() + value.size(),
+                                                        status);
+                    if (parsed.ec != std::errc{} ||
+                        parsed.ptr != value.data() + value.size())
+                        statuses = 2;
+                } else if (!name.empty() && name.front() != ':') {
+                    received->insert(name, value);
+                } else {
+                    statuses = 2;
+                }
+            }
+            if (statuses == 1 && status >= 100 && status < 200 && status != 101 &&
+                !event.end_stream && h2_interim_count < 8 &&
+                unambiguous_framing(*received) &&
+                !unsafe_connection_nominations(received->base()) &&
+                declared_content_length(*received).value_or(0) == 0) {
+                ++h2_interim_count;
+                return;
+            }
+            if (statuses != 1 || status < 200 || status > 599 || status == 101 ||
+                !unambiguous_framing(*received) ||
+                unsafe_connection_nominations(received->base()) ||
+                declared_content_length(*received).value_or(0) > max_transfer_body_bytes ||
+                (event.end_stream && !head_request && status != 204 && status != 205 &&
+                 status != 304 && declared_content_length(*received).value_or(0) != 0)) {
+                send_error(http::status::bad_gateway);
+                return;
+            }
+            received->result(static_cast<http::status>(status));
+            response_origin_metadata = std::move(received);
+            response = std::make_unique<Response>();
+            response->base() = response_origin_metadata->base();
+            response->result(static_cast<http::status>(status));
+            response->version(11);
+            if (scope && capture_allowed) {
+                const auto decision = scope->evaluate(
+                    ScopeKind::capture, ScopePhase::response, project_id, generation,
+                    response_scope_input(*response));
+                if (!decision.include) {
+                    response_capture_excluded = true;
+                    if (auto run = owner.lock())
+                        run->response_capture_excluded.fetch_add(1, std::memory_order_relaxed);
+                    if (capture && exchange_id && !capture_gap) {
+                        try { capture->mark_response_capture_excluded(*exchange_id); }
+                        catch (...) { capture_gap = true; note_capture_failure(false); }
+                    }
+                }
+            }
+            capture_received_response(*response, event.end_stream);
+            const bool no_body = head_request || status == 204 || status == 205 || status == 304;
+            if (!no_body) {
+                response->erase(http::field::content_length);
+                response->chunked(true);
+            }
+            response->keep_alive(client_keep_alive);
+            if (maybe_pause(ScopePhase::response, response_scope_input(*response))) {
+                if (event.end_stream)
+                    h2_response_ended = true;
+                return;
+            }
+            write_h2_response_header();
+        } else {
+            if (event.header_category != NGHTTP2_HCAT_HEADERS ||
+                !event.end_stream || h2_response_ended) {
+                close();
+                return;
+            }
+            if (response_origin_metadata && !head_request &&
+                response_origin_metadata->result() != http::status::no_content &&
+                response_origin_metadata->result() != http::status::reset_content &&
+                response_origin_metadata->result() != http::status::not_modified &&
+                declared_content_length(*response_origin_metadata) &&
+                response_observed !=
+                    *declared_content_length(*response_origin_metadata)) {
+                close();
+                return;
+            }
+            for (const auto& [name, value] : event.headers) {
+                if (name.empty() || name.front() == ':' ||
+                    !editable_header_name(name) || !editable_header_value(value)) {
+                    close();
+                    return;
+                }
+                outbound_response_trailers.insert(name, value);
+            }
+        }
+        if (event.end_stream)
+            h2_response_ended = true;
+        if (h2_response_ended) {
+            if (body_preparing && intercept_phase == ScopePhase::response)
+                read_prepared_body();
+            else
+                write_h2_response_chunk();
+        }
+        return;
+    }
+    if (event.kind == detail::H2Wire::EventKind::data) {
+        if (!response || head_request || response->result() == http::status::no_content ||
+            response->result() == http::status::reset_content ||
+            response->result() == http::status::not_modified || h2_response_ended ||
+            (!(body_preparing && intercept_phase == ScopePhase::response) &&
+             event.data.size() > 65535 - h2_response_queued) ||
+            response_observed + event.data.size() > max_transfer_body_bytes ||
+            (response_origin_metadata &&
+             declared_content_length(*response_origin_metadata) &&
+             response_observed + event.data.size() >
+                 *declared_content_length(*response_origin_metadata))) {
+            close();
+            return;
+        }
+        response_observed += event.data.size();
+        if (body_preparing && intercept_phase == ScopePhase::response) {
+            if (event.data.size() > max_intercept_body_bytes - source_body.size()) {
+                pause_failure_outcome = mapp::LiveOutcome::incomplete;
+                close();
+                return;
+            }
+            const auto size = event.data.size();
+            source_body.append(event.data);
+            if (!h2_origin_wire ||
+                !h2_origin_wire->consume_stream(h2_origin_stream_id, size)) {
+                pause_failure_outcome = mapp::LiveOutcome::incomplete;
+                close();
+                return;
+            }
+            if (response_observed >= last_received_capture &&
+                response_observed - last_received_capture >= 256 * 1024)
+                capture_received_response(*response, false);
+            return;
+        }
+        h2_response_queued += event.data.size();
+        h2_response_chunks.push_back(std::move(event.data));
+        if (response_observed - last_received_capture >= 256 * 1024)
+            capture_received_response(*response, false);
+        write_h2_response_chunk();
+        return;
+    }
+    if (event.kind == detail::H2Wire::EventKind::end) {
+        if (response_origin_metadata && !head_request &&
+            response_origin_metadata->result() != http::status::no_content &&
+            response_origin_metadata->result() != http::status::reset_content &&
+            response_origin_metadata->result() != http::status::not_modified &&
+            declared_content_length(*response_origin_metadata) &&
+            response_observed !=
+                *declared_content_length(*response_origin_metadata)) {
+            close();
+            return;
+        }
+        h2_response_ended = true;
+        if (response)
+            capture_received_response(*response, true);
+        if (body_preparing && intercept_phase == ScopePhase::response)
+            read_prepared_body();
+        else
+            write_h2_response_chunk();
+    }
+}
+
+void Session::write_h2_response_header() {
+    if (closed || !response || response_header_sent || h2_response_writing)
+        return;
+    response_serializer =
+        std::make_unique<http::response_serializer<http::dynamic_body>>(*response);
+    response_serializer->split(true);
+    h2_response_writing = true;
+    refresh_idle_timer();
+    auto self = shared_from_this();
+    http::async_write_header(*client_tls, *response_serializer,
+        [self](const ErrorCode& error, std::size_t) {
+            if (self->closed)
+                return;
+            self->response_serializer.reset();
+            self->h2_response_writing = false;
+            if (error) {
+                self->close();
+                return;
+            }
+            self->response_header_sent = true;
+            if (auto run = self->owner.lock())
+                run->response_header_writes_completed.fetch_add(1,
+                                                                 std::memory_order_relaxed);
+            self->write_h2_response_chunk();
+        });
+}
+
+void Session::write_h2_response_chunk() {
+    if (closed || !response_header_sent || h2_response_writing)
+        return;
+    const bool prepared = body_ready && intercept_phase == ScopePhase::response;
+    if ((prepared && h2_prepared_response_offset < staged_body.size()) ||
+        (!prepared && !h2_response_chunks.empty())) {
+        if (prepared) {
+            const auto size = (std::min)(static_cast<std::size_t>(transfer_chunk_bytes),
+                staged_body.size() - h2_prepared_response_offset);
+            h2_active_response_chunk = staged_body.substr(h2_prepared_response_offset, size);
+        } else {
+            h2_active_response_chunk = std::move(h2_response_chunks.front());
+            h2_response_chunks.pop_front();
+        }
+        h2_response_writing = true;
+        const auto size = h2_active_response_chunk.size();
+        refresh_idle_timer();
+        auto self = shared_from_this();
+        const auto complete = [self, size, prepared](const ErrorCode& error, std::size_t) {
+            if (self->closed)
+                return;
+            self->h2_response_writing = false;
+            self->h2_active_response_chunk.clear();
+            if (error || (!prepared && size > self->h2_response_queued)) {
+                self->close();
+                return;
+            }
+            if (prepared)
+                self->h2_prepared_response_offset += size;
+            else
+                self->h2_response_queued -= size;
+            self->response_sent_bytes += size;
+            if (!prepared && (!self->h2_origin_wire ||
+                !self->h2_origin_wire->consume_stream(self->h2_origin_stream_id, size))) {
+                self->close();
+                return;
+            }
+            if (self->response_sent_bytes - self->last_delivered_capture >= 256 * 1024)
+                self->capture_delivered_response(false);
+            self->write_h2_response_chunk();
+        };
+        if (response->chunked())
+            asio::async_write(*client_tls,
+                              http::make_chunk(asio::buffer(h2_active_response_chunk)),
+                              complete);
+        else
+            asio::async_write(*client_tls, asio::buffer(h2_active_response_chunk), complete);
+        return;
+    }
+    if (!h2_response_ended)
+        return;
+    capture_received_response(*response, true);
+    if (!response->chunked()) {
+        response_sent(false);
+        return;
+    }
+    h2_response_writing = true;
+    refresh_idle_timer();
+    auto self = shared_from_this();
+    asio::async_write(*client_tls, http::make_chunk_last(outbound_response_trailers),
+        [self](const ErrorCode& error, std::size_t) {
+            if (self->closed)
+                return;
+            self->h2_response_writing = false;
+            if (error)
+                self->close();
+            else
+                self->response_sent(false);
+        });
 }
 
 void Session::write_prepared_request_body() {
@@ -2183,9 +4779,13 @@ void Session::stream_request_body() {
                                                    256 * 1024))
                                       self->capture_original_request(false);
                                   if (size != 0)
-                                      self->forward_request_chunk(
-                                          size, error == http::error::need_buffer ? ErrorCode{} :
-                                                error);
+                                      (self->origin_h2
+                                           ? self->forward_h2_request_chunk(
+                                                 size, error == http::error::need_buffer
+                                                           ? ErrorCode{} : error)
+                                           : self->forward_request_chunk(
+                                                 size, error == http::error::need_buffer
+                                                           ? ErrorCode{} : error));
                                   else if (error && error != http::error::need_buffer)
                                       self->close();
                                   else if (self->request_parser->is_done())
@@ -2226,6 +4826,10 @@ void Session::forward_request_chunk(std::size_t size, ErrorCode terminal_error) 
 }
 
 void Session::finish_request_stream() {
+    if (origin_h2) {
+        finish_h2_request_stream();
+        return;
+    }
     const auto& parsed = request_parser->get();
     for (const auto& name : trailer_names) {
         bool found = false;
@@ -2271,6 +4875,7 @@ void Session::read_response() {
     body_ready = false;
     source_body.clear();
     staged_body.clear();
+    h2_prepared_response_offset = 0;
     response_source.reset();
     response_origin_metadata.reset();
     response_trailer_names.clear();
@@ -2540,10 +5145,14 @@ void Session::finish_response_stream() {
 }
 
 void Session::response_sent(bool interim) {
+    const bool early_h2_response = !interim && origin_h2 && !h2_request_wire_finished;
     if (!interim) {
         response_header_sent = false;
         capture_delivered_response();
-        finish_capture(mapp::LiveOutcome::complete);
+        if (early_h2_response && request_parser && request)
+            capture_original_request(request_parser->is_done());
+        finish_capture(early_h2_response ? mapp::LiveOutcome::incomplete
+                                         : mapp::LiveOutcome::complete);
     }
     response.reset();
     if (interim) {
@@ -2551,6 +5160,10 @@ void Session::response_sent(bool interim) {
         return;
     }
     ErrorCode ignored;
+    if (h2_origin_wire) {
+        h2_origin_wire->shutdown();
+        h2_origin_wire.reset();
+    }
     if (upstream_tls)
         upstream_tls.reset();
     upstream->shutdown(tcp::socket::shutdown_both, ignored);
@@ -2558,6 +5171,18 @@ void Session::response_sent(bool interim) {
     upstream.reset();
     selected_upstream_route.reset();
     origin_tls_ready = false;
+    origin_h2 = false;
+    h2_origin_stream_id = 0;
+    h2_response_chunks.clear();
+    h2_active_response_chunk.clear();
+    h2_response_queued = 0;
+    h2_response_ended = false;
+    h2_response_writing = false;
+    h2_request_finished = false;
+    h2_request_wire_finished = false;
+    h2_request_end_on_headers = false;
+    h2_prepared_offset = 0;
+    h2_request_terminal_error.clear();
     // Read-ahead from this origin must not be interpreted as the next
     // authorized request's response, which uses a fresh origin connection.
     upstream_buffer.consume(upstream_buffer.size());
@@ -2570,6 +5195,10 @@ void Session::response_sent(bool interim) {
     request_original_metadata.reset();
     response_origin_metadata.reset();
     request.reset();
+    if (early_h2_response) {
+        close();
+        return;
+    }
     auto run = owner.lock();
     if (client_keep_alive && run && run->accepting) {
         if (inspection_active)
@@ -2588,7 +5217,7 @@ void Session::response_sent(bool interim) {
 void Session::send_error(http::status status) {
     if (closed)
         return;
-    if (response_header_sent) {
+    if (client_h2 || response_header_sent || h2_response_writing) {
         close();
         return;
     }
@@ -2619,6 +5248,14 @@ void Session::close() {
     if (closed)
         return;
     closed = true;
+    if (h2_connection) {
+        h2_connection->shutdown();
+        h2_connection.reset();
+    }
+    if (h2_origin_wire) {
+        h2_origin_wire->shutdown();
+        h2_origin_wire.reset();
+    }
     if (upstream_operation) {
         upstream_operation->cancel();
         upstream_operation.reset();
@@ -3039,6 +5676,51 @@ QueuedRawResult Listener::read_queued_raw(const std::string& project_id,
                 result->error = QueuedRawError::not_found;
                 return;
             }
+            if (const auto stream = found->second.h2_stream.lock()) {
+                const auto connection = stream->client.lock();
+                const auto session = connection ? connection->session.lock() : nullptr;
+                if (!session || stream->closed || stream->intercept_id != item_id ||
+                    session->project_id != project_id || session->generation != generation) {
+                    result->error = QueuedRawError::not_found;
+                    return;
+                }
+                if (found->second.item.revision != expected_revision) {
+                    result->error = QueuedRawError::stale_revision;
+                    return;
+                }
+                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - stream->paused_at);
+                if (elapsed >= owned.intercept_timeout ||
+                    elapsed >= std::chrono::seconds{30}) {
+                    result->error = QueuedRawError::not_found;
+                    return;
+                }
+                if (representation == QueuedRawRepresentation::original) {
+                    result->error = QueuedRawError::unavailable;
+                    return;
+                }
+                std::string header;
+                bool available = false;
+                if (found->second.item.phase == ScopePhase::request && stream->request)
+                    available = serialize_queued_header(*stream->request, header);
+                if (found->second.item.phase == ScopePhase::response && stream->response)
+                    available = serialize_queued_header(*stream->response, header);
+                if (!available) {
+                    result->error = QueuedRawError::unavailable;
+                    return;
+                }
+                if (offset > header.size()) {
+                    result->error = QueuedRawError::invalid_range;
+                    return;
+                }
+                result->revision = found->second.item.revision;
+                result->total_size = header.size();
+                result->display_ttl = (std::min)(owned.intercept_timeout - elapsed,
+                                                  std::chrono::milliseconds{30000} - elapsed);
+                result->bytes = header.substr(offset,
+                    (std::min)(length, header.size() - offset));
+                return;
+            }
             const auto session = found->second.session.lock();
             if (!session || session->closed || !session->intercept_id ||
                 *session->intercept_id != item_id || session->project_id != project_id ||
@@ -3110,6 +5792,53 @@ InterceptView Listener::view_interception(const std::string& project_id,
                 result->error = InterceptEditError::not_found;
                 return;
             }
+            if (const auto stream = found->second.h2_stream.lock()) {
+                const auto connection = stream->client.lock();
+                const auto session = connection ? connection->session.lock() : nullptr;
+                if (!session || stream->closed || stream->intercept_id != item_id ||
+                    session->project_id != project_id || session->generation != generation) {
+                    result->error = InterceptEditError::not_found;
+                    return;
+                }
+                if (found->second.item.revision != expected_revision) {
+                    result->error = InterceptEditError::stale_revision;
+                    return;
+                }
+                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - stream->paused_at);
+                if (elapsed >= owned.intercept_timeout ||
+                    elapsed >= std::chrono::seconds{30}) {
+                    result->error = InterceptEditError::not_found;
+                    return;
+                }
+                bool good = false;
+                if (found->second.item.phase == ScopePhase::request &&
+                    stream->request_source && stream->request)
+                    good = serialize_queued_header(*stream->request_source,
+                                                   result->source_header) &&
+                           serialize_queued_header(*stream->request,
+                                                   result->staged_header);
+                if (found->second.item.phase == ScopePhase::response &&
+                    stream->response_source && stream->response)
+                    good = serialize_queued_header(*stream->response_source,
+                                                   result->source_header) &&
+                           serialize_queued_header(*stream->response,
+                                                   result->staged_header);
+                if (!good) {
+                    result->error = InterceptEditError::unavailable;
+                    return;
+                }
+                result->revision = found->second.item.revision;
+                result->display_ttl = (std::min)(owned.intercept_timeout - elapsed,
+                                                  std::chrono::milliseconds{30000} - elapsed);
+                result->body_preparing = stream->body_preparing;
+                result->body_ready = stream->body_ready;
+                if (stream->body_ready) {
+                    result->source_body = stream->source_body;
+                    result->staged_body = stream->staged_body;
+                }
+                return;
+            }
             const auto session = found->second.session.lock();
             if (!session || session->closed || session->intercept_id != item_id ||
                 session->project_id != project_id || session->generation != generation) {
@@ -3179,6 +5908,22 @@ InterceptEditResult Listener::prepare_intercept_body(const std::string& project_
                 result->error = InterceptEditError::not_found;
                 return;
             }
+            if (const auto stream = found->second.h2_stream.lock()) {
+                const auto connection = stream->client.lock();
+                const auto session = connection ? connection->session.lock() : nullptr;
+                if (!session || stream->closed || stream->intercept_id != item_id ||
+                    session->project_id != project_id || session->generation != generation) {
+                    result->error = InterceptEditError::not_found;
+                    return;
+                }
+                if (found->second.item.revision != expected_revision) {
+                    result->error = InterceptEditError::stale_revision;
+                    return;
+                }
+                *result = stream->prepare_body();
+                result->revision = found->second.item.revision;
+                return;
+            }
             const auto session = found->second.session.lock();
             if (!session || session->closed || session->intercept_id != item_id ||
                 session->project_id != project_id || session->generation != generation) {
@@ -3196,14 +5941,20 @@ InterceptEditResult Listener::prepare_intercept_body(const std::string& project_
             if (!session->can_prepare_body()) {
                 const auto length = found->second.item.phase == ScopePhase::request
                     ? declared_content_length(*session->request)
-                    : declared_content_length(*session->response);
+                    : declared_content_length(session->origin_h2 &&
+                                              session->response_origin_metadata
+                                                  ? *session->response_origin_metadata
+                                                  : *session->response);
                 result->error = length && *length > max_intercept_body_bytes
                     ? InterceptEditError::resource_limit : InterceptEditError::unavailable;
                 return;
             }
             const auto expected = found->second.item.phase == ScopePhase::request
                 ? declared_content_length(*session->request)
-                : declared_content_length(*session->response);
+                : declared_content_length(session->origin_h2 &&
+                                          session->response_origin_metadata
+                                              ? *session->response_origin_metadata
+                                              : *session->response);
             try {
                 session->source_body.reserve(static_cast<std::size_t>(expected.value_or(0)));
                 session->staged_body.reserve(static_cast<std::size_t>(expected.value_or(0)));
@@ -3246,6 +5997,32 @@ InterceptEditResult Listener::edit_interception(const std::string& project_id,
             const auto found = owned.pending_intercepts.find(item_id);
             if (found == owned.pending_intercepts.end()) {
                 result->error = InterceptEditError::not_found;
+                return;
+            }
+            if (const auto stream = found->second.h2_stream.lock()) {
+                const auto connection = stream->client.lock();
+                const auto session = connection ? connection->session.lock() : nullptr;
+                if (!session || stream->closed || stream->intercept_id != item_id ||
+                    session->project_id != project_id || session->generation != generation) {
+                    result->error = InterceptEditError::not_found;
+                    return;
+                }
+                if (found->second.item.revision != expected_revision) {
+                    result->error = InterceptEditError::stale_revision;
+                    return;
+                }
+                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - stream->paused_at);
+                if (elapsed >= owned.intercept_timeout ||
+                    elapsed >= std::chrono::seconds{30}) {
+                    result->error = InterceptEditError::not_found;
+                    return;
+                }
+                try {
+                    *result = edit_h2_intercept(*stream, found->second.item, edit);
+                } catch (...) {
+                    result->error = InterceptEditError::invalid_edit;
+                }
                 return;
             }
             const auto session = found->second.session.lock();
@@ -3436,8 +6213,10 @@ InterceptResult Listener::decide_interception(std::uint64_t generation, std::uin
             } else if (const auto found = owned.pending_intercepts.find(id);
                        found != owned.pending_intercepts.end() &&
                        decision == InterceptDecision::forward &&
-                       !found->second.session.expired() &&
-                       found->second.session.lock()->body_preparing) {
+                       ((found->second.session.lock() &&
+                         found->second.session.lock()->body_preparing) ||
+                        (found->second.h2_stream.lock() &&
+                         found->second.h2_stream.lock()->body_preparing))) {
                 answer->error = InterceptError::body_preparing;
             } else if (owned.resolve_intercept(
                            id, decision, decision == InterceptDecision::drop
@@ -3473,6 +6252,10 @@ InterceptResult Listener::decide_all_interceptions(std::uint64_t generation,
                 for (const auto& [id, pending] : owned.pending_intercepts) {
                     (void)id;
                     if (auto session = pending.session.lock(); session && session->body_preparing) {
+                        answer->error = InterceptError::body_preparing;
+                        return;
+                    }
+                    if (auto stream = pending.h2_stream.lock(); stream && stream->body_preparing) {
                         answer->error = InterceptError::body_preparing;
                         return;
                     }

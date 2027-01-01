@@ -531,11 +531,137 @@ void response_capture_exclusion_is_durable() {
               journal.rows.front().response_capture_excluded &&
               journal.rows.front().received_response->headers.empty() &&
               journal.rows.front().delivered_response->headers.empty(),
-          "MXL2 journal retains response exclusion after project reopen");
+          "MXL3 journal retains response exclusion after project reopen");
     const auto frozen = reopened.load_live(revision);
     check(frozen.rows.size() == 1 && frozen.rows.front().response_capture_excluded &&
               frozen.rows.front().received_response->headers.empty(),
           "frozen revision retains response exclusion independently of later journal rows");
+}
+
+void transport_stream_identity_is_durable() {
+    TempProject temporary;
+    LiveRevision frozen;
+    {
+        Project project(temporary.file);
+        const auto generation = project.reserve_live_generation();
+        LiveHistory live(project, generation);
+        auto h2_to_h2 = request(project, generation, 1, "/h2");
+        h2_to_h2.protocol = "HTTP/2";
+        h2_to_h2.client_stream_id = 1;
+        h2_to_h2.origin_protocol = LiveHopProtocol::http_2;
+        h2_to_h2.origin_stream_id = 1;
+        const auto first = live.start(h2_to_h2);
+        auto changed = project.live_journal().rows.front();
+        changed.start.client_stream_id = 5;
+        rejected([&] { (void)project.update_live(changed); },
+                 "stream identity cannot change after admission");
+        live.finish(first, LiveOutcome::incomplete, std::nullopt);
+
+        auto h2_to_h1 = request(project, generation, 1, "/h1-origin");
+        h2_to_h1.protocol = "HTTP/2";
+        h2_to_h1.client_stream_id = 3;
+        h2_to_h1.normalization = LiveNormalization::h2_to_h1;
+        const auto second = live.start(h2_to_h1);
+        live.finish(second, LiveOutcome::incomplete, std::nullopt);
+
+        auto h1_to_h2 = request(project, generation, 2, "/h2-origin");
+        h1_to_h2.origin_protocol = LiveHopProtocol::http_2;
+        h1_to_h2.origin_stream_id = 1;
+        h1_to_h2.normalization = LiveNormalization::h1_to_h2;
+        const auto third = live.start(h1_to_h2);
+        live.finish(third, LiveOutcome::incomplete, std::nullopt);
+
+        auto provisional = request(project, generation, 3, "/before-dial");
+        provisional.protocol = "HTTP/2";
+        provisional.client_stream_id = 5;
+        provisional.origin_protocol = LiveHopProtocol::unknown;
+        provisional.origin_stream_id = 0;
+        provisional.normalization = LiveNormalization::unknown;
+        const auto fourth = live.start(provisional);
+        check(project.live_journal().rows.back().start.origin_protocol ==
+                  LiveHopProtocol::unknown,
+              "provisional H2 client is durable before origin dial");
+        rejected([&] { live.origin_negotiated(fourth, LiveHopProtocol::unknown, 0,
+                                              LiveNormalization::unknown); },
+                 "provisional origin is not a verified hop transition");
+        rejected([&] { live.origin_negotiated(fourth, LiveHopProtocol::http_2, 2,
+                                              LiveNormalization::none); },
+                 "HTTP/2 origin stream ID must be odd");
+        rejected([&] { live.origin_negotiated(fourth, LiveHopProtocol::http_1_1, 0,
+                                              LiveNormalization::none); },
+                 "cross-protocol origin requires normalization");
+        live.origin_negotiated(fourth, LiveHopProtocol::http_2, 1,
+                               LiveNormalization::none);
+        rejected([&] { live.origin_negotiated(fourth, LiveHopProtocol::http_1_1, 0,
+                                              LiveNormalization::h2_to_h1); },
+                 "origin hop may be committed only once");
+        live.finish(fourth, LiveOutcome::incomplete, std::nullopt);
+
+        auto no_origin = provisional;
+        no_origin.client_stream_id = 7;
+        no_origin.original_request.target = "/origin-failed";
+        const auto fifth = live.start(no_origin);
+        live.finish(fifth, LiveOutcome::incomplete, std::nullopt);
+        frozen = live.freeze();
+
+        auto invalid = h2_to_h1;
+        invalid.client_stream_id = 2;
+        rejected([&] { (void)live.start(invalid); },
+                 "even HTTP/2 client stream ID is rejected");
+        invalid = h1_to_h2;
+        invalid.normalization = LiveNormalization::none;
+        rejected([&] { (void)live.start(invalid); },
+                 "missing protocol normalization is rejected");
+    }
+    Project reopened(temporary.file, Project::Open::existing);
+    const auto journal = reopened.live_journal();
+    const auto saved = reopened.load_live(frozen);
+    check(journal.rows.size() == 5 && saved.rows == journal.rows &&
+              journal.rows[0].start.client_stream_id == 1 &&
+              journal.rows[0].start.origin_stream_id == 1 &&
+              journal.rows[0].start.normalization == LiveNormalization::none &&
+              journal.rows[1].start.client_stream_id == 3 &&
+              journal.rows[1].start.origin_protocol == LiveHopProtocol::http_1_1 &&
+              journal.rows[1].start.normalization == LiveNormalization::h2_to_h1 &&
+              journal.rows[2].start.client_stream_id == 0 &&
+              journal.rows[2].start.origin_stream_id == 1 &&
+              journal.rows[2].start.normalization == LiveNormalization::h1_to_h2 &&
+              journal.rows[3].start.client_stream_id == 5 &&
+              journal.rows[3].start.origin_protocol == LiveHopProtocol::http_2 &&
+              journal.rows[4].start.client_stream_id == 7 &&
+              journal.rows[4].start.origin_protocol == LiveHopProtocol::unknown,
+          "MXL3 journal and freeze preserve provisional and verified hop identity");
+}
+
+void provisional_h2_crash_reopen() {
+    TempProject temporary;
+    std::uint64_t admitted = 0;
+    {
+        Project project(temporary.file);
+        const auto generation = project.reserve_live_generation();
+        LiveHistory live(project, generation);
+        auto provisional = request(project, generation, 1, "/provisional-crash");
+        provisional.protocol = "HTTP/2";
+        provisional.client_stream_id = 1;
+        provisional.origin_protocol = LiveHopProtocol::unknown;
+        provisional.origin_stream_id = 0;
+        provisional.normalization = LiveNormalization::unknown;
+        admitted = live.start(provisional);
+        check(project.live_journal().rows.front().outcome == LiveOutcome::in_flight,
+              "provisional H2 row is durable while connection remains active");
+    }
+    Project reopened(temporary.file, Project::Open::existing);
+    const auto before_recovery = reopened.live_journal().rows.front();
+    check(before_recovery.id == admitted &&
+              before_recovery.outcome == LiveOutcome::in_flight &&
+              before_recovery.start.origin_protocol == LiveHopProtocol::unknown &&
+              before_recovery.start.origin_stream_id == 0,
+          "reopened project preserves exact provisional H2 row before recovery");
+    LiveHistory recovered(reopened, reopened.reserve_live_generation());
+    const auto row = recovered.snapshot().rows.front();
+    check(row.id == admitted && row.outcome == LiveOutcome::incomplete &&
+              row.start.origin_protocol == LiveHopProtocol::unknown,
+          "new writer recovers interrupted provisional H2 row without invented hop");
 }
 
 std::vector<unsigned char> payload(sqlite3* db, const char* query_text) {
@@ -554,13 +680,17 @@ std::vector<unsigned char> payload(sqlite3* db, const char* query_text) {
     return result;
 }
 
-void rewrite_as_legacy(sqlite3* db, const char* query_text, const char* update_text) {
+void rewrite_as_legacy(sqlite3* db, const char* query_text, const char* update_text,
+                       char version) {
     auto bytes = payload(db, query_text);
     check(bytes[0] == 'M' && bytes[1] == 'X' && bytes[2] == 'L' &&
-              bytes[3] == '2' && bytes.back() == 0,
-          "current fixture must contain an unexcluded MXL2 row");
-    bytes[3] = '1';
-    bytes.pop_back(); // MXL1 had no response exclusion field.
+              bytes[3] == '3' && bytes.size() > 18 && bytes[bytes.size() - 19] == 0 &&
+              (version == '1' || version == '2'),
+          "current fixture must contain an unexcluded MXL3 row");
+    bytes.resize(bytes.size() - 18); // MXL1/2 had no per-hop transport fields.
+    bytes[3] = static_cast<unsigned char>(version);
+    if (version == '1')
+        bytes.pop_back(); // MXL1 also had no response exclusion field.
     sqlite3_stmt* statement = nullptr;
     check(sqlite3_prepare_v2(db, update_text, -1, &statement, nullptr) == SQLITE_OK,
           "prepare legacy payload write");
@@ -569,10 +699,10 @@ void rewrite_as_legacy(sqlite3* db, const char* query_text, const char* update_t
               sqlite3_step(statement) == SQLITE_DONE &&
               sqlite3_changes(db) == 1 &&
               sqlite3_finalize(statement) == SQLITE_OK,
-          "write one MXL1 payload");
+          "write one legacy live payload");
 }
 
-void reopen_mxl1_history_without_new_marker() {
+void reopen_legacy_history_without_transport(char version, const char* protocol) {
     TempProject temporary;
     LiveRevision old_revision;
     {
@@ -580,6 +710,11 @@ void reopen_mxl1_history_without_new_marker() {
         const auto generation = project.reserve_live_generation();
         LiveHistory live(project, generation);
         auto start = request(project, generation, 1, "/legacy");
+        start.protocol = protocol;
+        if (start.protocol != "HTTP/1.1") {
+            start.origin_protocol = LiveHopProtocol::unknown;
+            start.normalization = LiveNormalization::unknown;
+        }
         const auto id = live.start(start);
         live.request_transmitted(id, start.original_request);
         live.response_received(id, response(200, 2, 2));
@@ -589,12 +724,12 @@ void reopen_mxl1_history_without_new_marker() {
     }
     sqlite3* db = nullptr;
     check(sqlite3_open(temporary.file.string().c_str(), &db) == SQLITE_OK,
-          "open MXL1 migration fixture");
+          "open legacy live migration fixture");
     rewrite_as_legacy(db, "SELECT payload FROM live_journal LIMIT 1",
-                      "UPDATE live_journal SET payload=?");
+                      "UPDATE live_journal SET payload=?", version);
     rewrite_as_legacy(db, "SELECT payload FROM live_revision_entry LIMIT 1",
-                      "UPDATE live_revision_entry SET payload=?");
-    check(sqlite3_close(db) == SQLITE_OK, "close MXL1 migration fixture");
+                      "UPDATE live_revision_entry SET payload=?", version);
+    check(sqlite3_close(db) == SQLITE_OK, "close legacy live migration fixture");
     Project reopened(temporary.file, Project::Open::existing);
     const auto journal = reopened.live_journal();
     const auto frozen = reopened.load_live(old_revision);
@@ -603,13 +738,22 @@ void reopen_mxl1_history_without_new_marker() {
               !frozen.rows.front().response_capture_excluded &&
               journal.rows.front().received_response &&
               journal.rows.front().received_response->headers.size() == 5 &&
-              frozen.rows.front().received_response->status == 200,
-          "MXL1 journal and frozen rows reopen with false marker and intact response pair");
+              frozen.rows.front().received_response->status == 200 &&
+              journal.rows.front().start.client_stream_id == 0 &&
+              journal.rows.front().start.protocol == protocol &&
+              journal.rows.front().start.origin_stream_id == 0 &&
+              journal.rows.front().start.origin_protocol ==
+                  (std::string_view{protocol} == "HTTP/1.1" ? LiveHopProtocol::http_1_1
+                                                             : LiveHopProtocol::unknown) &&
+              journal.rows.front().start.normalization ==
+                  (std::string_view{protocol} == "HTTP/1.1" ? LiveNormalization::none
+                                                             : LiveNormalization::unknown),
+          "legacy journal and frozen rows reopen without inventing origin transport");
     const auto next_generation = reopened.reserve_live_generation();
     LiveHistory live(reopened, next_generation);
     const auto rewritten = live.freeze();
     check(reopened.load_live(rewritten).rows.front() == journal.rows.front(),
-          "legacy row can be frozen into the current MXL2 format without data loss");
+          "legacy row can be frozen into the current MXL3 format without data loss");
 }
 
 void reject_incomplete_live_schema() {
@@ -695,10 +839,14 @@ int main() {
         frozen_revision_limit();
         generated_proxy_error();
         response_capture_exclusion_is_durable();
-        reopen_mxl1_history_without_new_marker();
+        transport_stream_identity_is_durable();
+        provisional_h2_crash_reopen();
+        reopen_legacy_history_without_transport('1', "HTTP/1.1");
+        reopen_legacy_history_without_transport('2', "HTTP/1.0");
+        reopen_legacy_history_without_transport('2', "HTTP/2");
         reject_incomplete_live_schema();
         migrate_v5_without_losing_saved_history();
-        std::cout << "live pairs, response exclusion, MXL1 reopen, recovery and v5 migration passed\n";
+        std::cout << "live pairs, MXL3 transport, MXL1/2 reopen, recovery and v5 migration passed\n";
     } catch (const std::exception& error) {
         std::cerr << "live_history: " << error.what() << '\n';
         return 1;

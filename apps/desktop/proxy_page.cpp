@@ -877,12 +877,17 @@ void ProxyPage::applyHistory(const QJsonObject& value) {
                 focus = row;
             else if (!jumpExchange && selected == id)
                 focus = row;
+            const auto clientProtocol = exchange.value("protocol").toString();
+            const auto originProtocol = exchange.value("origin_protocol").toString("HTTP/1.1");
+            const auto protocolPair = clientProtocol == originProtocol
+                                          ? clientProtocol
+                                          : clientProtocol + " → " + originProtocol;
             const QStringList columns{QString::number(id), original.value("method").toString(),
                                       exchange.value("destination").toString(), target,
                                       response.isEmpty() ? QString("—")
                                                                 : QString::number(response.value("status").toInteger()),
                                       exchange.value("outcome").toString(),
-                                      exchange.value("protocol").toString(),
+                                      protocolPair,
                                       durationText(exchange.value("duration_ms"))};
             for (int column = 0; column < columns.size(); ++column) {
                 auto* cell = new QTableWidgetItem(columns.at(column));
@@ -937,11 +942,21 @@ void ProxyPage::showHistoryComparison(int row) {
                                      value.value("outcome").toString(),
                                      QString::number(value.value("started_ms").toInteger()),
                                      durationText(value.value("duration_ms"))));
-    const QString metadata = QString("%1  %2  ·  %3  ·  connection %4")
+    QString metadata = QString("%1  %2 → %3  ·  %4  ·  connection %5")
                                  .arg(value.value("scheme").toString(),
                                       value.value("protocol").toString(),
+                                      value.value("origin_protocol").toString("HTTP/1.1"),
                                       value.value("destination").toString())
                                  .arg(value.value("connection_id").toInteger());
+    if (const auto stream = value.value("client_stream_id").toInteger(); stream > 0)
+        metadata += QString("  ·  client stream %1").arg(stream);
+    if (const auto stream = value.value("origin_stream_id").toInteger(); stream > 0)
+        metadata += QString("  ·  origin stream %1").arg(stream);
+    if (const auto normalization = value.value("normalization").toString();
+        !normalization.isEmpty() && normalization != "none")
+        metadata += "  ·  " + normalization;
+    if (value.value("protocol").toString() == "HTTP/2")
+        metadata += "  ·  :authority value not retained";
     const auto source = QStringList{metadata} +
                         messageLines(value.value("original_request").toObject(), false) +
                         QStringList{""} +

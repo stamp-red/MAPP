@@ -19,6 +19,9 @@ class LiveHistory final : public LiveCapture {
     LiveHistory(Project& project, std::uint64_t generation,
                 std::size_t capacity = 1024);
     std::uint64_t start(LiveExchangeStart request) override;
+    void origin_negotiated(std::uint64_t id, LiveHopProtocol protocol,
+                           std::uint32_t stream_id,
+                           LiveNormalization normalization) override;
     void request_observed(std::uint64_t id, LiveBody body) override;
     void request_transmitted(std::uint64_t id, LiveRequest request) override;
     void response_received(std::uint64_t id, LiveResponse response) override;
