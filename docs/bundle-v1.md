@@ -98,6 +98,17 @@ Use one [`ExportReview`](../libs/evidence/include/mapp/export_review.hpp) per re
 
 Run `cmake --build --preset core-debug --target test_bundle_review` and `ctest --preset core-debug -R '^bundle_review$' --no-tests=error` for the [synthetic review checks](../tests/bundle_review.cpp).
 
+## Prepare a review packet
+
+A local packet pairs a named selection with one question. For example, “Delivery options” might ask “Did pickup replace express?” If the selection contains three records but the question compares rows 4 and 1, keep row 3 outside the bundle. The local inventory lists included texts by source ordinal, omitted records and field categories, and relevant notebook results by result number. The comparison still uses row 4 as A and row 1 as B.
+
+1. Give [`ReviewPacket`](../libs/evidence/include/mapp/packet.hpp) the selected rows from one frozen revision, both source ordinals and any selected notebook notes. Keep these inputs alive during each call. The selection accepts up to 4,096 rows and notes combined. The local name and question each accept up to 1,024 UTF-8 bytes.
+2. Choose each complete text explicitly. Both start withheld. Only nonempty Lines v1 notes citing this project, revision and ordered pair are relevant. To share one, review its text separately and supply its result number. The selection name, question, source identifiers, omitted field values, authors and tags stay local.
+3. Call `prepare` on each edit. Show the inventory and the recipient preview together. An ambiguous reference or an unrelated commentary choice stops preparation. A withheld or unavailable text leaves no approvable bundle. This workflow requires reproducible evidence.
+4. Call `approve` with that exact preview, then `approved_bytes` with the current selection. Changes to the inventory or approved content invalidate approval. Use `invalidate` on cancellation or when changing recipients. Only the returned frame goes to the recipient.
+
+Run `cmake --build --preset core-debug --target test_bundle_packet` and `ctest --preset core-debug -R '^bundle_packet$' --no-tests=error` for the [mixed selection example](../tests/bundle_packet.cpp).
+
 ## Recompute the result
 
 1. Split each text at LF or CRLF, consuming the longest terminator. Emit the content of each terminated line, even when empty, then any nonempty suffix. Preserve lone CR, case, spacing, a leading BOM, Unicode composition and repeats. Compare line content by exact UTF-8 bytes.

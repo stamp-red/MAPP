@@ -405,7 +405,7 @@ Record the reference version, test data, platforms, expected result and observed
 
 ### Evidence, exports and reports
 
-- [ ] [MAP-145] **M4** · Let reviewers organize a local packet by question and include only the approved evidence necessary to reproduce it.
+- [x] [MAP-145] **M4** · Let reviewers organize a local packet by question and include only the approved evidence necessary to reproduce it. [Prepare a review packet](docs/bundle-v1.md#prepare-a-review-packet)
 - [ ] [MAP-146] **M4** · Add a read-only recipient experience with a manifest summary, compatibility status and a direct route from each conclusion to its source.
 - [ ] [MAP-147] **M4** · Provide offline print styling, headings, pagination and a plain-text alternative for a reviewed report.
 - [ ] [MAP-148] **M5** · Connect aggregate report measures to a read-only row-level explanation with filters for unpaired, ambiguous and confirmed records.

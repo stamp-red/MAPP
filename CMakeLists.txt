@@ -63,6 +63,9 @@ mapp_add_openssl()
 
 add_library(mapp_evidence STATIC libs/evidence/src/bundle.cpp libs/evidence/src/projection.cpp)
 target_include_directories(mapp_evidence PUBLIC libs/evidence/include)
+# Packet planning reads frozen Revision and ComparisonNote values without linking project storage.
+target_include_directories(mapp_evidence PRIVATE libs/project/include)
+target_sources(mapp_evidence PRIVATE libs/evidence/src/packet.cpp)
 target_link_libraries(mapp_evidence PUBLIC mapp_model PRIVATE mapp_compare mapp_import OpenSSL::Crypto)
 add_dependencies(mapp_evidence mapp_openssl_build)
 target_sources(mapp_evidence PRIVATE libs/evidence/src/frame.cpp libs/evidence/src/export_review.cpp)
@@ -294,6 +297,10 @@ if(BUILD_TESTING)
     add_executable(mapp_bundle_reference reference/bundle.cpp)
     add_test(NAME bundle_reference COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/bundle_reference.py" "$<TARGET_FILE:mapp_bundle_reference>")
+
+    add_executable(test_bundle_packet tests/bundle_packet.cpp)
+    target_link_libraries(test_bundle_packet PRIVATE mapp_evidence mapp_project)
+    add_test(NAME bundle_packet COMMAND test_bundle_packet)
 
     add_executable(test_bundle_projection tests/bundle_projection.cpp)
     target_link_libraries(test_bundle_projection PRIVATE mapp_evidence mapp_import)
