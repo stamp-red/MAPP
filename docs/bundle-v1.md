@@ -45,6 +45,18 @@ Bundle v1 uses a flat directory conventionally named `<label>.mappbundle`. The l
 
 Review both sequences and any commentary specifically for this recipient. Local retention approval alone grants no permission to share. Leave out paths, project IDs, original archives and unreviewed content. If either complete sequence cannot be shared, the comparison lacks the required evidence. Never substitute an empty file, nearby excerpt or a saved verdict.
 
+## Bundle-local references
+
+The sender calls [`project_lines`](../libs/evidence/include/mapp/projection.hpp) with a frozen selection for one recipient. The caller must keep the selected text and review decisions unchanged during this synchronous call. The output owns its bytes and occurrence index.
+
+- **Choose the two sequences.** Each field defaults to omission. Explicitly approve both complete texts. A missing or withheld side stops projection. An approved zero-byte sequence has no lines.
+- **Review commentary separately.** An omitted note contributes no bytes, filename or digest. Only the exact approved text goes into `commentary.txt`. A selected but missing or empty note stops projection.
+- **Keep local context private.** For a saved observation, `RecipientText::saved` takes only available saved text. Original octets, row numbers, route labels, fields and case metadata stay local. The selection needs no source path, workstation name, project ID or notebook author. Review the text itself for private details before approving it. Projection preserves every approved byte and does no pattern-based redaction.
+
+The manifest names the members. An occurrence uses the side and a one-based ordinal within its member. For example, the two copies of `standard` in the public fixture resolve separately as left 1 and left 2. `LineProjection::resolve` returns the occurrence with its half-open byte range and terminator, or no occurrence for an invalid ID. Ranges start at zero in the named member. A recipient can reconstruct the same IDs from the two sequences alone. No extra index file travels with the bundle.
+
+The [synthetic test](../tests/bundle_projection.cpp) scans the whole frame and member names for eight excluded markers, varies local metadata and resolves every line against the emitted bytes. Run `cmake --build --preset core-debug --target test_bundle_projection` and `ctest --preset core-debug -R '^bundle_projection$' --no-tests=error`.
+
 ## Recompute the result
 
 1. Split each text at LF or CRLF, consuming the longest terminator. Emit the content of each terminated line, even when empty, then any nonempty suffix. Preserve lone CR, case, spacing, a leading BOM, Unicode composition and repeats. Compare line content by exact UTF-8 bytes.
