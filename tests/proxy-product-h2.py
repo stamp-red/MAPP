@@ -7,6 +7,8 @@ involved. This test never exposes the synthetic bearer in output.
 import hashlib
 import importlib.util
 import base64
+import http.client
+import json
 from collections import Counter
 import queue
 import subprocess
@@ -56,19 +58,31 @@ def client(proxy, origin_port, token, ca, before_ready=None, expected_status=Non
         assert output[-1] == 'VERIFIED TLS h2 localhost', output
         rows = [line.split() for line in output if line.startswith('RESULT ')]
         reset_rows = [line.split() for line in output if line.startswith('RESET ')]
-        assert {int(row[1]) for row in reset_rows} == set(expected_reset), output
-        assert {int(row[1]) for row in rows} == {1, 3} - set(expected_reset), output
-        expected = expected_status if expected_status is not None else {
-            stream: '200' for stream in {1, 3} - set(expected_reset)}
-        assert {int(row[1]): row[2] for row in rows} == expected, output
+        if mode == 'client-slow-stop':
+            assert not rows and not reset_rows and \
+                   any(line.startswith('SIBLING_COMPLETE 1 ') for line in output) and \
+                   any(line.startswith('STOPPED_FLOW 1 ') for line in output), output
+        elif mode == 'client-overflow-length':
+            result_status = {int(row[1]): row[2] for row in rows}
+            resets = {int(row[1]) for row in reset_rows}
+            assert result_status.get(3) == '200' and (
+                (1 in resets and 1 not in result_status) or
+                (not resets and result_status.get(1) in ('400', '413'))), output
+        else:
+            assert {int(row[1]) for row in reset_rows} == set(expected_reset), output
+            assert {int(row[1]) for row in rows} == {1, 3} - set(expected_reset), output
+            expected = expected_status if expected_status is not None else {
+                stream: '200' for stream in {1, 3} - set(expected_reset)}
+            assert {int(row[1]): row[2] for row in rows} == expected, output
         entered = True
         yield rows, '\n'.join(output)
     finally:
         if peer.poll() is None:
             try:
                 if entered:
-                    peer.stdin.write('CLOSE\n')
-                    peer.stdin.flush()
+                    if mode != 'client-slow-stop':
+                        peer.stdin.write('CLOSE\n')
+                        peer.stdin.flush()
                     peer.stdin.close()
                     peer.wait(timeout=5)
                 else:
@@ -195,10 +209,126 @@ try:
                    rows[4]['received_response']['body']['observed_bytes'] == len(body) and \
                    rows[4]['delivered_response']['body']['observed_bytes'] == \
                    len(edited_h1_response), rows[4]
+            with client(proxy, port, token, temp / 'public-ca.crt',
+                        expected_status={1: '502', 3: '200'},
+                        mode='client-origin-reset') as (peer_rows, peer_output):
+                assert peer_rows[0][3:] == ['0', digest(b'')], peer_output
+                assert peer_rows[1][3:] == [str(len(body)), digest(body)], peer_output
+                rows = outcomes(proxy, ['complete'] * 5 + ['incomplete', 'complete'])
+            assert rows[5]['protocol'] == 'HTTP/2' and \
+                   rows[5]['origin_protocol'] == 'HTTP/2' and \
+                   rows[5]['transmitted_request']['body']['known_total'] == 0 and \
+                   rows[5]['received_response'] is None and \
+                   rows[5]['delivered_response']['status'] == 502 and \
+                   rows[5]['delivered_response']['body']['availability'] == 'none', rows[5]
+            assert rows[6]['received_response']['status'] == 200 and \
+                   rows[6]['delivered_response']['status'] == 200, rows[6]
+            edited_h2_response = b'edited-h2-to-h2-response\x00\xff'
+            def review_h2_response(_peer):
+                queued = product.wait_for_intercepts(proxy, 1)['queued'][0]
+                assert (queued['phase'], queued['client_stream_id'], queued['status']) == (
+                    'response', 1, 200), queued
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    observed = proxy.command('HISTORY', 'history')['rows']
+                    if len(observed) == 9 and observed[8]['outcome'] == 'complete':
+                        break
+                    time.sleep(0.02)
+                assert len(observed) == 9 and observed[8]['outcome'] == 'complete', observed
+                assert observed[7]['received_response']['status'] == 200 and \
+                       observed[7]['delivered_response'] is None, observed[7]
+                prepared = proxy.command(f'INTERCEPT PREPARE {queued["id"]} 1',
+                                         'intercept-edit')
+                assert prepared['revision'] == 1, prepared
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    viewed = proxy.command(f'INTERCEPT VIEW {queued["id"]} 1',
+                                           'intercept-view')
+                    if viewed['body_ready']:
+                        break
+                    time.sleep(0.02)
+                assert viewed['body_ready'] and \
+                       base64.b64decode(viewed['source_body_b64']) == body, viewed
+                edited = proxy.command(f'INTERCEPT EDIT {queued["id"]} 1 STATUS 202',
+                                       'intercept-edit')
+                assert edited['revision'] == 2, edited
+                edited = proxy.command(
+                    f'INTERCEPT EDIT {queued["id"]} 2 BODY '
+                    f'{base64.b64encode(edited_h2_response).decode()}', 'intercept-edit')
+                assert edited['revision'] == 3 and edited['body_ready'], edited
+                assert proxy.command(f'INTERCEPT FORWARD {queued["id"]}',
+                                     'intercept-action')['affected'] == 1
+            with client(proxy, port, token, temp / 'public-ca.crt',
+                        review_h2_response, {1: '202', 3: '200'},
+                        mode='client-h2-response-edit') as (peer_rows, peer_output):
+                assert peer_rows[0][3:] == [str(len(edited_h2_response)),
+                                            digest(edited_h2_response)], peer_output
+                assert peer_rows[1][3:] == [str(len(body)), digest(body)], peer_output
+                rows = outcomes(proxy, ['complete'] * 5 +
+                                ['incomplete', 'complete', 'complete', 'complete'])
+            assert rows[7]['received_response']['status'] == 200 and \
+                   rows[7]['delivered_response']['status'] == 202 and \
+                   rows[7]['received_response']['body']['observed_bytes'] == len(body) and \
+                   rows[7]['delivered_response']['body']['observed_bytes'] == \
+                   len(edited_h2_response), rows[7]
+            with client(proxy, port, token, temp / 'public-ca.crt',
+                        mode='client-h2-trailers') as (peer_rows, peer_output):
+                assert all(row[3:] == [str(len(body)), digest(body)]
+                           for row in peer_rows), peer_output
+                assert 'TRAILER 1 x-origin-end complete' in peer_output, peer_output
+                rows = outcomes(proxy, ['complete'] * 5 + ['incomplete'] +
+                                ['complete'] * 5)
+            assert [row['client_stream_id'] for row in rows[9:]] == [1, 3] and \
+                   all(row['origin_protocol'] == 'HTTP/2' for row in rows[9:]), rows[9:]
+            assert rows[10]['original_request']['body']['observed_bytes'] == 25600 and \
+                   rows[10]['transmitted_request']['body']['observed_bytes'] == 25600, rows[10]
+            with client(proxy, port, token, temp / 'public-ca.crt',
+                        expected_status={3: '200'}, expected_reset=(1,),
+                        mode='client-bad-origin-length') as (peer_rows, peer_output):
+                assert peer_rows[0][3:] == [str(len(body)), digest(body)], peer_output
+                rows = outcomes(proxy, ['complete'] * 5 + ['incomplete'] +
+                                ['complete'] * 5 + ['incomplete', 'complete'])
+            assert rows[11]['received_response']['status'] == 200 and \
+                   rows[11]['received_response']['body']['availability'] == \
+                   'incomplete_transfer' and \
+                   (rows[11]['delivered_response'] is None or
+                    rows[11]['delivered_response']['body']['availability'] ==
+                    'incomplete_transfer'), rows[11]
+            try:
+                product.inspected_request(proxy.port, port, temp / 'public-ca.crt',
+                                          'GET', '/bad-length')
+            except (http.client.IncompleteRead, ConnectionError, OSError):
+                pass
+            else:
+                raise AssertionError('malformed H2 origin length looked complete to H1 client')
+            rows = outcomes(proxy, ['complete'] * 5 + ['incomplete'] +
+                            ['complete'] * 5 + ['incomplete', 'complete', 'incomplete'])
+            assert rows[13]['protocol'] == 'HTTP/1.1' and \
+                   rows[13]['origin_protocol'] == 'HTTP/2' and \
+                   rows[13]['received_response']['body']['availability'] == \
+                   'incomplete_transfer', rows[13]
+            with client(proxy, port, token, temp / 'public-ca.crt',
+                        expected_status={1: '502', 3: '200'},
+                        mode='client-origin-goaway') as (peer_rows, peer_output):
+                assert peer_rows[0][3:] == ['0', digest(b'')], peer_output
+                assert peer_rows[1][3:] == [str(len(body)), digest(body)], peer_output
+                rows = outcomes(proxy, ['complete'] * 5 + ['incomplete'] +
+                                ['complete'] * 5 + ['incomplete', 'complete',
+                                                   'incomplete', 'incomplete', 'complete'])
+            assert rows[14]['received_response'] is None and \
+                   rows[14]['delivered_response']['status'] == 502 and \
+                   rows[14]['origin_protocol'] == 'HTTP/2', rows[14]
             proxy.command('STOP', 'stopped')
-            print('H1_H2_AND_H2_H2_PASS', digest(body), digest(upload),
-                  [(row['client_stream_id'], row['origin_stream_id']) for row in rows],
-                  flush=True)
+            revision = proxy.command('FREEZE', 'frozen')['revision']
+        reopened = subprocess.run(
+            [product.MAPP, 'proxy', 'reopen', '--project',
+             str(temp / 'h2-origin.db'), '--revision', str(revision)],
+            text=True, capture_output=True, timeout=10)
+        assert reopened.returncode == 0 and \
+               json.loads(reopened.stdout)['rows'] == rows, reopened.stderr
+        print('H1_H2_AND_H2_H2_PASS', digest(body), digest(upload),
+              [(row['client_stream_id'], row['origin_stream_id']) for row in rows],
+              flush=True)
 finally:
     origin.terminate()
     try:
@@ -215,8 +345,22 @@ finally:
         ('POST', '/portable-upload', '25600', digest(bytes(range(256)) * 100)),
         ('GET', '/ok', '0', digest(b'')),
         ('POST', '/binary', '25600', digest(b'P' * 25600)),
+        ('GET', '/abort', '0', digest(b'')),
+        ('POST', '/binary', '25600', digest(b'P' * 25600)),
+        ('GET', '/portable-get', '0', digest(b'')),
+        ('POST', '/binary', '25600', digest(b'P' * 25600)),
+        ('GET', '/with-trailer', '0', digest(b'')),
+        ('POST', '/binary', '25600', digest(b'P' * 25600)),
+        ('GET', '/bad-length', '0', digest(b'')),
+        ('GET', '/goaway', '0', digest(b'')),
+        ('POST', '/binary', '25600', digest(b'P' * 25600)),
+        ('POST', '/binary', '25600', digest(b'P' * 25600)),
+        ('GET', '/bad-length', '0', digest(b'')),
     ])
     assert observations == expected, (observations, errors)
+    assert [line.split()[2:] for line in output.splitlines()
+            if line.startswith('ORIGIN_TRAILER ')] == [
+                ['x-tail', 'owned-h2-tail']], output
 
 with product.product_directory() as temp, product.fixture.OriginFixture(
         'portable-h2-to-h1', 'inspection_origin_valid') as owned_h1:
@@ -312,9 +456,138 @@ with product.product_directory() as temp, product.fixture.OriginFixture(
                    row['received_response']['body']['observed_bytes'] ==
                    row['delivered_response']['body']['observed_bytes']
                    for row in rows), rows
+        proxy.command('INTERCEPT OFF', 'intercept-action')
+        with client(proxy, owned_h1.port('https'), token, temp / 'public-ca.crt',
+                    expected_status={1: '502', 3: '200'},
+                    mode='client-nine-interim') as (peer_rows, peer_output):
+            assert peer_rows[0][3:] == ['0', digest(b'')], peer_output
+            assert peer_rows[1][3:] == ['4', digest(b'\x00\xffOK')], peer_output
+            rows = outcomes(proxy, ['complete', 'complete', 'incomplete', 'complete'])
+        assert rows[2]['received_response'] is None and \
+               rows[2]['delivered_response']['status'] == 502 and \
+               rows[2]['delivered_response']['body']['availability'] == 'none', rows[2]
+        assert [entry.request_line for entry in owned_h1.transcript.snapshot()] == [
+            b'GET /ok HTTP/1.1\r\n', b'POST /binary HTTP/1.1\r\n',
+            b'GET /response-9-interim HTTP/1.1\r\n', b'POST /binary HTTP/1.1\r\n']
+        with client(proxy, owned_h1.port('https'), token, temp / 'public-ca.crt',
+                    mode='client-trailers') as (peer_rows, peer_output):
+            assert peer_rows[0][3:] == ['5', digest(b'hello')], peer_output
+            assert peer_rows[1][3:] == ['4', digest(b'\x00\xffOK')], peer_output
+            assert 'TRAILER 1 x-end yes' in peer_output, peer_output
+            rows = outcomes(proxy, ['complete', 'complete', 'incomplete',
+                                    'complete', 'complete', 'complete'])
+        transcript = owned_h1.transcript.snapshot()
+        assert transcript[5].trailers == (('x-tail', 'owned-h2-tail'),), transcript[5]
+        assert rows[4]['received_response']['body']['observed_bytes'] == 5 and \
+               rows[4]['delivered_response']['body']['observed_bytes'] == 5, rows[4]
         proxy.command('STOP', 'stopped')
         print('H2_H1_PASS', [(row['client_stream_id'], row['outcome']) for row in rows],
               digest(transcript[1].body), flush=True)
+
+with product.product_directory() as temp, product.fixture.OriginFixture(
+        'portable-h2-slow-consumer', 'inspection_origin_valid') as owned_large:
+    token = temp / 'token.txt'
+    token.write_text(product.TOKEN, encoding='ascii')
+    product.secure_token_file(token)
+    large_body = product.fixture.large_binary_body()
+    with product.ProductProxy(temp / 'slow-consumer.db', token, owned_large,
+                              temp / 'ca', temp / 'public-ca.crt',
+                              roles['trust_certificate']) as proxy:
+        def release_first_stream(peer):
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                observed = proxy.command('HISTORY', 'history')['rows']
+                if len(observed) == 2 and observed[1]['outcome'] == 'complete':
+                    break
+                time.sleep(0.02)
+            assert len(observed) == 2 and observed[1]['outcome'] == 'complete', observed
+            assert observed[0]['delivered_response'] is None or \
+                   observed[0]['delivered_response']['body']['availability'] == \
+                   'incomplete_transfer', observed[0]
+            if observed[0]['delivered_response'] is not None:
+                assert observed[0]['delivered_response']['body']['observed_bytes'] <= 65535
+            status = proxy.command('STATUS', 'status')
+            assert status['capture_failures'] == 0 and \
+                   status['capture_admission_failures'] == 0 and \
+                   status['pending_intercepts'] == 0, status
+            peer.stdin.write('CREDIT 1\n')
+            peer.stdin.flush()
+        with client(proxy, owned_large.port('https'), token,
+                    temp / 'public-ca.crt', release_first_stream,
+                    mode='client-slow') as (peer_rows, peer_output):
+            assert peer_rows[0][3:] == [str(len(large_body)), digest(large_body)], \
+                peer_output
+            assert peer_rows[1][3:] == ['4', digest(b'\x00\xffOK')], peer_output
+            assert 'SIBLING_COMPLETE 1 ' in peer_output, peer_output
+            rows = history(proxy, 2)
+        assert [row['client_stream_id'] for row in rows] == [1, 3] and \
+               all(row['origin_protocol'] == 'HTTP/1.1' for row in rows), rows
+        assert rows[0]['received_response']['body']['observed_bytes'] == len(large_body) and \
+               rows[0]['delivered_response']['body']['observed_bytes'] == len(large_body), rows[0]
+        assert rows[0]['received_response']['body']['availability'] == \
+               'omitted_by_policy' and \
+               rows[0]['delivered_response']['body']['availability'] == \
+               'omitted_by_policy', rows[0]
+        assert [entry.request_line for entry in owned_large.transcript.snapshot()] == [
+            b'GET /large-binary HTTP/1.1\r\n', b'POST /binary HTTP/1.1\r\n']
+        proxy.command('STOP', 'stopped')
+        print('H2_SLOW_CONSUMER_PASS', len(large_body), digest(large_body), flush=True)
+
+with product.product_directory() as temp, product.fixture.OriginFixture(
+        'portable-h2-stalled-stop', 'inspection_origin_valid') as owned_stopped:
+    token = temp / 'token.txt'
+    token.write_text(product.TOKEN, encoding='ascii')
+    product.secure_token_file(token)
+    with product.ProductProxy(temp / 'stalled-stop.db', token, owned_stopped,
+                              temp / 'ca', temp / 'public-ca.crt',
+                              roles['trust_certificate']) as proxy:
+        def stop_stalled_stream(peer):
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                observed = proxy.command('HISTORY', 'history')['rows']
+                if len(observed) == 2 and observed[1]['outcome'] == 'complete':
+                    break
+                time.sleep(0.02)
+            assert len(observed) == 2 and observed[1]['outcome'] == 'complete', observed
+            assert observed[0]['outcome'] == 'in_flight', observed[0]
+            stopped = proxy.command('STOP', 'stopped')
+            assert stopped['state'] == 'stopped' and stopped['active'] == 0, stopped
+            peer.stdin.write('STOP\n')
+            peer.stdin.flush()
+        with client(proxy, owned_stopped.port('https'), token,
+                    temp / 'public-ca.crt', stop_stalled_stream,
+                    mode='client-slow-stop') as (_peer_rows, peer_output):
+            assert 'STOPPED_FLOW 1 ' in peer_output, peer_output
+            rows = outcomes(proxy, ['cancelled', 'complete'])
+        assert rows[0]['delivered_response'] is None or \
+               rows[0]['delivered_response']['body']['availability'] == \
+               'incomplete_transfer', rows[0]
+        print('H2_STALLED_STOP_PASS', [row['outcome'] for row in rows], flush=True)
+
+with product.product_directory() as temp, product.fixture.OriginFixture(
+        'portable-h2-overflow-length', 'inspection_origin_valid') as owned_overflow:
+    token = temp / 'token.txt'
+    token.write_text(product.TOKEN, encoding='ascii')
+    product.secure_token_file(token)
+    with product.ProductProxy(temp / 'overflow-length.db', token, owned_overflow,
+                              temp / 'ca', temp / 'public-ca.crt',
+                              roles['trust_certificate']) as proxy:
+        assert owned_overflow.accepted_connections('https') == 0
+        with client(proxy, owned_overflow.port('https'), token,
+                    temp / 'public-ca.crt', mode='client-overflow-length') as (
+                        peer_rows, peer_output):
+            assert any(row[1] == '3' and row[3:] == ['4', digest(b'\x00\xffOK')]
+                       for row in peer_rows), peer_output
+            rows = history(proxy, 1)
+        assert rows[0]['client_stream_id'] == 3 and \
+               rows[0]['original_request']['target'] == '/binary', rows
+        assert [entry.request_line for entry in owned_overflow.transcript.snapshot()] == [
+            b'POST /binary HTTP/1.1\r\n']
+        # One authorized CONNECT verification socket plus stream 3's origin
+        # socket; the malformed stream never opens a per-stream origin leg.
+        assert owned_overflow.accepted_connections('https') == 2
+        proxy.command('STOP', 'stopped')
+        print('H2_OVERFLOW_LENGTH_DENIED_PASS', flush=True)
 
 with product.product_directory() as temp, product.fixture.OriginFixture(
         'portable-h2-response-edit', 'inspection_origin_valid') as owned_response:

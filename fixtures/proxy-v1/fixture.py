@@ -342,6 +342,15 @@ class _OriginHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             self.connection.shutdown(socket.SHUT_RDWR)
             return
+        if path == "/response-9-interim":
+            # A finite owned malformed peer probes the HTTP/2 bridge's
+            # informational-response work bound without an external target.
+            interim = b"HTTP/1.1 103 Early Hints\r\n\r\n"
+            self.connection.sendall(
+                interim * 9 + b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+                b"Connection: close\r\n\r\nOK")
+            self.close_connection = True
+            return
         if path == "/response-trailer":
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")

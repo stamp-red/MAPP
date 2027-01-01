@@ -947,7 +947,7 @@ struct H2ClientConnection : std::enable_shared_from_this<H2ClientConnection> {
     void start();
     void shutdown();
     void on_event(detail::H2Wire::Event event);
-    void reject(std::int32_t stream_id, unsigned status);
+    bool reject(std::int32_t stream_id, unsigned status);
     void remove(std::int32_t stream_id);
 };
 
@@ -998,6 +998,7 @@ struct H2Stream : std::enable_shared_from_this<H2Stream> {
     bool client_wire_finished = false;
     bool origin_h2 = false;
     std::size_t h2_interim_count = 0;
+    std::size_t h1_interim_count = 0;
     bool closed = false;
     std::string scoped_host;
     std::uint16_t scoped_port = 0;
@@ -1295,13 +1296,16 @@ void H2ClientConnection::shutdown() {
     }
 }
 
-void H2ClientConnection::reject(std::int32_t id, unsigned status) {
+bool H2ClientConnection::reject(std::int32_t id, unsigned status) {
     if (!wire || stopped)
-        return;
+        return false;
     const auto text = std::to_string(status);
     if (!wire->response(id, {{":status", text}, {"content-length", "0"}}) ||
-        !wire->finish_body(id))
+        !wire->finish_body(id)) {
         (void)wire->reset(id, NGHTTP2_INTERNAL_ERROR);
+        return false;
+    }
+    return true;
 }
 
 void H2ClientConnection::remove(std::int32_t id) { streams.erase(id); }
@@ -1485,6 +1489,8 @@ void H2Stream::on_request_headers(detail::H2Wire::Event event) {
 }
 
 void H2Stream::on_request_data(std::string data) {
+    if (rejecting)
+        return;
     if (closed || request_ended ||
         (!body_preparing && data.size() > 65535 - pending_request_bytes) ||
         request_observed + data.size() > max_transfer_body_bytes ||
@@ -1522,6 +1528,8 @@ void H2Stream::on_request_data(std::string data) {
 }
 
 void H2Stream::on_request_end() {
+    if (rejecting)
+        return;
     if (closed || request_ended) {
         close();
         return;
@@ -1541,6 +1549,8 @@ void H2Stream::on_request_end() {
 }
 
 void H2Stream::on_request_trailers(detail::H2Wire::Event event) {
+    if (rejecting)
+        return;
     if (closed || request_ended || !event.end_stream ||
         event.header_category != NGHTTP2_HCAT_HEADERS) {
         close();
@@ -1601,7 +1611,7 @@ void H2Stream::connect_origin() {
             *origin_socket, run->upstream_config ? &*run->upstream_config : nullptr,
             *origin_route, origin, run->credential_provider,
             [self](UpstreamError error) {
-                if (self->closed)
+                if (self->closed || self->rejecting)
                     return;
                 self->origin_operation.reset();
                 if (error != UpstreamError::none) {
@@ -1670,7 +1680,7 @@ void H2Stream::handshake_origin() {
     }
     auto self = shared_from_this();
     origin_tls->async_handshake(ssl::stream_base::client, [self](const ErrorCode& error) {
-        if (self->closed)
+        if (self->closed || self->rejecting)
             return;
         auto connection = self->client.lock();
         auto session = connection ? connection->session.lock() : nullptr;
@@ -2159,6 +2169,10 @@ void H2Stream::read_h1_response_header() {
                 unambiguous_framing(parsed) &&
                 !unsafe_connection_nominations(parsed.base())) {
                 // Informational headers do not replace the final paired row.
+                if (++self->h1_interim_count > 8) {
+                    self->reject(502);
+                    return;
+                }
                 self->read_h1_response_header();
                 return;
             }
@@ -2294,7 +2308,7 @@ void H2Stream::read_h1_response_chunk() {
 }
 
 void H2Stream::on_origin(detail::H2Wire::Event event) {
-    if (closed)
+    if (closed || rejecting)
         return;
     auto connection = client.lock();
     auto session = connection ? connection->session.lock() : nullptr;
@@ -2589,7 +2603,7 @@ void H2Stream::feed_response() {
 }
 
 void H2Stream::on_client_drained(std::size_t bytes) {
-    if (closed)
+    if (closed || rejecting)
         return;
     if (!(body_ready && intercept_phase == ScopePhase::response) &&
         origin_wire && !origin_wire->consume_stream(origin_id, bytes)) {
@@ -2623,22 +2637,57 @@ void H2Stream::on_client_written(detail::H2Wire::Event event) {
                response_sent - last_response_sent_capture >= 256 * 1024) {
         capture_response_delivered(false);
     }
-    if (client_wire_finished && origin_wire_finished)
+    if (client_wire_finished && rejecting)
+        close(mapp::LiveOutcome::incomplete);
+    else if (client_wire_finished && origin_wire_finished)
         close(mapp::LiveOutcome::complete);
     else if (client_wire_finished && !request_ended)
         close(mapp::LiveOutcome::incomplete);
 }
 
 void H2Stream::reject(unsigned status) {
-    if (closed)
+    if (closed || rejecting)
         return;
+    if (client_response_submitted) {
+        close(mapp::LiveOutcome::incomplete);
+        return;
+    }
     rejecting = true;
     auto connection = client.lock();
-    if (connection)
-        connection->reject(client_id, status);
-    // This local status is queued but may still fail on the TLS write. Keep
-    // the paired row incomplete without claiming a delivered response.
-    close(mapp::LiveOutcome::incomplete);
+    if (!connection || !connection->wire) {
+        close(mapp::LiveOutcome::incomplete);
+        return;
+    }
+    if (origin_operation) {
+        origin_operation->cancel();
+        origin_operation.reset();
+    }
+    if (origin_wire) {
+        origin_wire->shutdown();
+        origin_wire.reset();
+    }
+    ErrorCode ignored;
+    if (origin_socket) {
+        origin_socket->cancel(ignored);
+        origin_socket->shutdown(tcp::socket::shutdown_both, ignored);
+        origin_socket->close(ignored);
+    }
+    if (intercept_id)
+        if (auto session = connection->session.lock())
+            if (auto run = session->owner.lock())
+                run->forget_intercept(*intercept_id);
+    intercept_id.reset();
+    intercept_timer.cancel();
+    response = std::make_unique<Response>();
+    response->version(11);
+    response->result(status);
+    response->content_length(0);
+    client_response_submitted = true;
+    response_body_final_submitted = true;
+    if (!connection->reject(client_id, status))
+        close(mapp::LiveOutcome::incomplete);
+    // Keep the stream until the final local status frame is TLS-written. A
+    // failed client write must never appear as a delivered local response.
 }
 
 void H2Stream::close(mapp::LiveOutcome outcome) {

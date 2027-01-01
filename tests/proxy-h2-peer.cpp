@@ -57,6 +57,10 @@ std::string digest(std::string_view bytes) {
 struct Body {
     std::string bytes;
     std::size_t offset = 0;
+    bool trailers = false;
+    bool trailers_submitted = false;
+    std::string trailer_name = "x-tail";
+    std::string trailer_value = "owned-h2-tail";
 };
 
 struct Stream {
@@ -64,6 +68,7 @@ struct Stream {
     std::string path;
     std::string status;
     std::string body;
+    std::vector<std::pair<std::string, std::string>> trailers;
     Body outgoing;
     bool complete = false;
     bool reset = false;
@@ -75,17 +80,31 @@ struct Peer {
     std::map<std::int32_t, Stream> streams;
     std::vector<std::int32_t> ended_requests;
     bool server = false;
+    bool manual_flow = false;
+    bool allow_slow_credit = false;
+    std::int32_t slow_stream_id = 0;
+    std::size_t pending_slow_credit = 0;
 
-    explicit Peer(bool is_server) : server(is_server) {
+    explicit Peer(bool is_server, bool slow_flow = false)
+        : server(is_server), manual_flow(slow_flow) {
         nghttp2_session_callbacks* callbacks = nullptr;
         if (nghttp2_session_callbacks_new(&callbacks) != 0)
             throw std::bad_alloc();
         nghttp2_session_callbacks_set_on_header_callback(callbacks, on_header);
         nghttp2_session_callbacks_set_on_frame_recv_callback(callbacks, on_frame);
         nghttp2_session_callbacks_set_on_data_chunk_recv_callback(callbacks, on_data);
+        nghttp2_option* option = nullptr;
+        if (manual_flow) {
+            if (nghttp2_option_new(&option) != 0) {
+                nghttp2_session_callbacks_del(callbacks);
+                throw std::bad_alloc();
+            }
+            nghttp2_option_set_no_auto_window_update(option, 1);
+        }
         const auto result = server
             ? nghttp2_session_server_new(&session, callbacks, this)
-            : nghttp2_session_client_new(&session, callbacks, this);
+            : nghttp2_session_client_new2(&session, callbacks, this, option);
+        nghttp2_option_del(option);
         nghttp2_session_callbacks_del(callbacks);
         if (result != 0)
             throw std::runtime_error("nghttp2 session creation failed");
@@ -116,6 +135,8 @@ struct Peer {
         if (field == ":method") stream.method = contents;
         if (field == ":path") stream.path = contents;
         if (field == ":status") stream.status = contents;
+        if (frame->headers.cat == NGHTTP2_HCAT_HEADERS)
+            stream.trailers.emplace_back(field, contents);
         return 0;
     }
 
@@ -138,16 +159,25 @@ struct Peer {
         return 0;
     }
 
-    static int on_data(nghttp2_session*, std::uint8_t, std::int32_t stream_id,
+    static int on_data(nghttp2_session* session, std::uint8_t, std::int32_t stream_id,
                        const std::uint8_t* data, std::size_t length, void* user) {
         auto& self = *static_cast<Peer*>(user);
-        if (length > 1024 * 1024 - self.streams[stream_id].body.size())
+        const auto limit = self.manual_flow ? 4 * 1024 * 1024 : 1024 * 1024;
+        if (length > limit - self.streams[stream_id].body.size())
             return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
         self.streams[stream_id].body.append(reinterpret_cast<const char*>(data), length);
+        if (self.manual_flow) {
+            if (nghttp2_session_consume_connection(session, length) != 0)
+                return NGHTTP2_ERR_CALLBACK_FAILURE;
+            if (stream_id == self.slow_stream_id && !self.allow_slow_credit)
+                self.pending_slow_credit += length;
+            else if (nghttp2_session_consume_stream(session, stream_id, length) != 0)
+                return NGHTTP2_ERR_CALLBACK_FAILURE;
+        }
         return 0;
     }
 
-    static nghttp2_ssize read_body(nghttp2_session*, std::int32_t,
+    static nghttp2_ssize read_body(nghttp2_session* session, std::int32_t stream_id,
                                   std::uint8_t* buffer, std::size_t length,
                                   std::uint32_t* flags, nghttp2_data_source* source,
                                   void*) {
@@ -155,8 +185,22 @@ struct Peer {
         const auto count = (std::min)(length, body.bytes.size() - body.offset);
         std::memcpy(buffer, body.bytes.data() + body.offset, count);
         body.offset += count;
-        if (body.offset == body.bytes.size())
+        if (body.offset == body.bytes.size()) {
             *flags |= NGHTTP2_DATA_FLAG_EOF;
+            if (body.trailers) {
+                *flags |= NGHTTP2_DATA_FLAG_NO_END_STREAM;
+                if (!body.trailers_submitted) {
+                    const std::vector<std::pair<std::string, std::string>> trailer = {
+                        {body.trailer_name, body.trailer_value},
+                    };
+                    const auto trailer_nv = names(trailer);
+                    if (nghttp2_submit_trailer(session, stream_id, trailer_nv.data(),
+                                               trailer_nv.size()) != 0)
+                        return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
+                    body.trailers_submitted = true;
+                }
+            }
+        }
         return static_cast<nghttp2_ssize>(count);
     }
 
@@ -179,8 +223,31 @@ struct Peer {
             std::lock_guard lock(output_mutex);
             std::cout << "ORIGIN " << id << ' ' << stream.method << ' ' << stream.path
                       << ' ' << stream.body.size() << ' ' << digest(stream.body) << std::endl;
+            for (const auto& [name, value] : stream.trailers)
+                std::cout << "ORIGIN_TRAILER " << id << ' ' << name << ' '
+                          << value << std::endl;
         }
-        stream.outgoing.bytes.assign(origin_body.data(), origin_body.size());
+        if (stream.path == "/abort") {
+            if (nghttp2_submit_rst_stream(session, NGHTTP2_FLAG_NONE, id,
+                                          NGHTTP2_INTERNAL_ERROR) != 0)
+                throw std::runtime_error("owned origin reset submission failed");
+            return;
+        }
+        if (stream.path == "/goaway") {
+            if (nghttp2_submit_goaway(session, NGHTTP2_FLAG_NONE, 0,
+                                      NGHTTP2_NO_ERROR, nullptr, 0) != 0)
+                throw std::runtime_error("owned origin GOAWAY submission failed");
+            return;
+        }
+        if (stream.path == "/bad-length")
+            stream.outgoing.bytes = "X";
+        else
+            stream.outgoing.bytes.assign(origin_body.data(), origin_body.size());
+        if (stream.path == "/with-trailer") {
+            stream.outgoing.trailers = true;
+            stream.outgoing.trailer_name = "x-origin-end";
+            stream.outgoing.trailer_value = "complete";
+        }
         if (stream.path == "/portable-get" || stream.path == "/ok") {
             const std::vector<std::pair<std::string, std::string>> interim = {
                 {":status", "103"}, {"link", "</fictional>; rel=preload"},
@@ -192,7 +259,8 @@ struct Peer {
         }
         const std::vector<std::pair<std::string, std::string>> fields = {
             {":status", "200"}, {"content-type", "application/octet-stream"},
-            {"content-length", std::to_string(stream.outgoing.bytes.size())},
+            {"content-length", stream.path == "/bad-length" ? "2" :
+                               std::to_string(stream.outgoing.bytes.size())},
         };
         const auto nv = names(fields);
         nghttp2_data_provider2 provider{};
@@ -203,17 +271,22 @@ struct Peer {
     }
 
     std::int32_t submit_request(const std::string& method, const std::string& path,
-                                const std::string& authority, std::string body) {
+                                const std::string& authority, std::string body,
+                                bool trailing = false,
+                                std::string_view length_override = {}) {
+        const auto length_value = length_override.empty()
+            ? std::to_string(body.size()) : std::string(length_override);
         const std::vector<std::pair<std::string, std::string>> fields = {
             {":method", method}, {":scheme", "https"}, {":authority", authority},
             {":path", path}, {"content-type", "application/octet-stream"},
-            {"content-length", std::to_string(body.size())},
+            {"content-length", length_value},
         };
         const auto nv = names(fields);
         nghttp2_data_provider2 provider{};
         const auto next = static_cast<std::int32_t>(nghttp2_session_get_next_stream_id(session));
         auto& stream = streams[next];
         stream.outgoing.bytes = std::move(body);
+        stream.outgoing.trailers = trailing;
         provider.source.ptr = &stream.outgoing;
         provider.read_callback = read_body;
         const auto assigned = nghttp2_submit_request2(session, nullptr, nv.data(), nv.size(),
@@ -346,10 +419,26 @@ void client(const char* proxy_port, const char* origin_port,
     require_h2(tls.native_handle());
     if (SSL_get_verify_result(tls.native_handle()) != X509_V_OK)
         throw std::runtime_error("client TLS verification failed");
-    Peer peer(false);
-    const auto first = peer.submit_request("GET", "/ok", authority, {});
+    const bool slow_flow = mode == "client-slow" || mode == "client-slow-stop";
+    Peer peer(false, slow_flow);
+    const auto first = peer.submit_request(
+        "GET", mode == "client-origin-reset" ? "/abort" :
+               mode == "client-origin-goaway" ? "/goaway" :
+               mode == "client-h2-response-edit" ? "/portable-get" :
+               mode == "client-nine-interim" ? "/response-9-interim" :
+               mode == "client-trailers" ? "/response-trailer" :
+               mode == "client-h2-trailers" ? "/with-trailer" :
+               mode == "client-bad-origin-length" ? "/bad-length" :
+               mode == "client-overflow-length" ? "/bad-request-length" :
+               slow_flow ? "/large-binary" : "/ok",
+        authority, {}, false,
+        mode == "client-overflow-length" ? "18446744073709551616" : "");
+    if (slow_flow)
+        peer.slow_stream_id = first;
     const auto upload = std::string(25600, 'P');
-    const auto second = peer.submit_request("POST", "/binary", authority, upload);
+    const auto second = peer.submit_request("POST", "/binary", authority, upload,
+                                            mode == "client-trailers" ||
+                                            mode == "client-h2-trailers");
     peer.send(tls);
     if (mode == "client-rst" || mode == "client-goaway") {
         std::cout << "READY" << std::endl;
@@ -375,6 +464,33 @@ void client(const char* proxy_port, const char* origin_port,
         const auto received = tls.read_some(asio::buffer(buffer));
         peer.receive({buffer.data(), received});
         peer.send(tls);
+        if (slow_flow && !peer.allow_slow_credit &&
+            peer.streams[second].complete && !peer.streams[first].complete) {
+            std::cout << "SIBLING_COMPLETE " << first << ' '
+                      << peer.streams[first].body.size() << std::endl;
+            std::string command;
+            std::getline(std::cin, command);
+            if (mode == "client-slow-stop") {
+                if (command != "STOP")
+                    throw std::runtime_error("owned H2 stop barrier missing");
+                boost::system::error_code closed;
+                for (int attempt = 0; attempt < 8 && !closed; ++attempt)
+                    (void)tls.read_some(asio::buffer(buffer), closed);
+                if (!closed)
+                    throw std::runtime_error("stopped proxy left H2 TLS stream open");
+                std::cout << "STOPPED_FLOW " << first << ' '
+                          << peer.streams[first].body.size() << std::endl;
+                std::cout << "VERIFIED TLS h2 localhost" << std::endl;
+                return;
+            }
+            if (command != "CREDIT 1" || peer.pending_slow_credit == 0 ||
+                nghttp2_session_consume_stream(peer.session, first,
+                                               peer.pending_slow_credit) != 0)
+                throw std::runtime_error("owned H2 flow-credit barrier failed");
+            peer.pending_slow_credit = 0;
+            peer.allow_slow_credit = true;
+            peer.send(tls);
+        }
     }
     for (const auto id : {first, second}) {
         const auto& stream = peer.streams.at(id);
@@ -382,11 +498,22 @@ void client(const char* proxy_port, const char* origin_port,
             std::cout << "RESET " << id << ' ' << stream.reset_code << std::endl;
             continue;
         }
-        if ((stream.status != "200" && stream.status != "202") ||
-            stream.body.empty())
-            throw std::runtime_error("owned HTTP/2 client did not receive an origin response");
+        const bool local_failure = (mode == "client-origin-reset" ||
+                                    mode == "client-origin-goaway" ||
+                                    mode == "client-nine-interim") && id == first &&
+                                   stream.status == "502" && stream.body.empty();
+        const bool denied_length = mode == "client-overflow-length" && id == first &&
+                                   (stream.status == "400" || stream.status == "413") &&
+                                   stream.body.empty();
+        if (!local_failure && !denied_length &&
+            ((stream.status != "200" && stream.status != "202") || stream.body.empty()))
+            throw std::runtime_error("owned HTTP/2 response mismatch stream " +
+                                     std::to_string(id) + " status " + stream.status +
+                                     " bytes " + std::to_string(stream.body.size()));
         std::cout << "RESULT " << id << ' ' << stream.status << ' '
                   << stream.body.size() << ' ' << digest(stream.body) << std::endl;
+        for (const auto& [name, value] : stream.trailers)
+            std::cout << "TRAILER " << id << ' ' << name << ' ' << value << std::endl;
     }
     std::cout << "UPLOAD " << upload.size() << ' ' << digest(upload) << std::endl;
     std::cout << "VERIFIED TLS h2 localhost" << std::endl;
@@ -409,7 +536,17 @@ int main(int argc, char** argv) {
                  (std::string_view(argv[1]) == "client" ||
                   std::string_view(argv[1]) == "client-drop" ||
                   std::string_view(argv[1]) == "client-rst" ||
-                  std::string_view(argv[1]) == "client-goaway"))
+                  std::string_view(argv[1]) == "client-goaway" ||
+                  std::string_view(argv[1]) == "client-origin-reset" ||
+                  std::string_view(argv[1]) == "client-origin-goaway" ||
+                  std::string_view(argv[1]) == "client-h2-response-edit" ||
+                  std::string_view(argv[1]) == "client-nine-interim" ||
+                  std::string_view(argv[1]) == "client-slow" ||
+                  std::string_view(argv[1]) == "client-slow-stop" ||
+                  std::string_view(argv[1]) == "client-trailers" ||
+                  std::string_view(argv[1]) == "client-h2-trailers" ||
+                  std::string_view(argv[1]) == "client-bad-origin-length" ||
+                  std::string_view(argv[1]) == "client-overflow-length"))
             client(argv[2], argv[3], argv[4], argv[5], argv[1]);
         else
             throw std::runtime_error("usage: proxy-h2-peer origin cert key | client proxy_port origin_port token_file ca_file");
