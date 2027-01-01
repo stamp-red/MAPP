@@ -44,7 +44,7 @@ class RegionLabel final : public QLabel {
         }
     }
 };
-}
+} // namespace
 void trackAccessibleRows(QTableView* table) {
     // An inactive platform bridge skips cache invalidation for interfaces already
     // queried. Discard cells tied to old model indexes after a pairing or fold changes.
@@ -84,7 +84,7 @@ class Evidence final : public QAbstractTableModel {
     }
     std::pair<size_t, size_t> originalOrdinals(int row) const {
         return row < 0 || row >= rowCount() ? std::pair<size_t, size_t>{}
-                                          : std::pair{rows[row].a, rows[row].b};
+                                            : std::pair{rows[row].a, rows[row].b};
     }
     void transpose() {
         swapped = !swapped;

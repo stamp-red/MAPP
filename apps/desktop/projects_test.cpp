@@ -3575,12 +3575,13 @@ void ProjectTest::staleLargeImportDoesNotCrossProjects() {
     struct WorkerGate {
         std::latch waiting{1};
         std::once_flag released;
-        void release() { std::call_once(released, [this] { waiting.count_down(); }); }
+        void release() {
+            std::call_once(released, [this] { waiting.count_down(); });
+        }
     } gate;
     std::latch entered{1};
     std::atomic<bool> observedStop{false};
-    LargeLoader loader = [&](const QString&, std::stop_token token)
-        -> std::optional<Snapshot> {
+    LargeLoader loader = [&](const QString&, std::stop_token token) -> std::optional<Snapshot> {
         entered.count_down();
         gate.waiting.wait();
         observedStop.store(token.stop_requested(), std::memory_order_release);
@@ -3883,8 +3884,8 @@ void ProjectTest::profileReopen() {
         checkRows();
     }
     qInfo() << "Display scale" << w.devicePixelRatioF() << "before close: rows"
-            << table->model()->rowCount() << "current" << table->currentIndex().row()
-            << "pairing" << pairing->currentIndex();
+            << table->model()->rowCount() << "current" << table->currentIndex().row() << "pairing"
+            << pairing->currentIndex();
     // No interaction with the comparison table following the profile round trip.
     key(Qt::Key_W, ctrl);
     QVERIFY(w.statusBar()->currentMessage().startsWith("Project closed."));
