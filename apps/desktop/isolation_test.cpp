@@ -199,7 +199,8 @@ void exercise(const QTemporaryDir& root, bool alternate, Trace& trace) {
             for (auto* entry : section->actions())
                 menu.append(entry->text());
         QVERIFY(!menu.isEmpty());
-        observer.record({action, w.windowTitle(), rows.revision().number, rows.total(), cells(rows),
+        const auto revision = static_cast<qint64>(rows.revision().number);
+        observer.record({action, w.windowTitle(), revision, rows.total(), cells(rows),
                          history->currentIndex().row(), filter->text(), preview->toPlainText(),
                          w.statusBar()->currentMessage(), menu});
         observer.record({"autocomplete", filter->completer() != nullptr});

@@ -7,6 +7,7 @@
 #include "mapp/verify.hpp"
 #include "privacy-input.hpp"
 #include "workspace.hpp"
+#include <QAccessible>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
@@ -157,6 +158,8 @@ class ProjectTest : public QObject {
     void recovery();
     void privacyLifecycle();
     void comparisonTabs();
+    void profileReopen_data();
+    void profileReopen();
     void workspaceReset();
     void secondWriter();
     void errors();
@@ -3572,12 +3575,13 @@ void ProjectTest::staleLargeImportDoesNotCrossProjects() {
     struct WorkerGate {
         std::latch waiting{1};
         std::once_flag released;
-        void release() { std::call_once(released, [this] { waiting.count_down(); }); }
+        void release() {
+            std::call_once(released, [this] { waiting.count_down(); });
+        }
     } gate;
     std::latch entered{1};
     std::atomic<bool> observedStop{false};
-    LargeLoader loader = [&](const QString&, std::stop_token token)
-        -> std::optional<Snapshot> {
+    LargeLoader loader = [&](const QString&, std::stop_token token) -> std::optional<Snapshot> {
         entered.count_down();
         gate.waiting.wait();
         observedStop.store(token.stop_requested(), std::memory_order_release);
@@ -3776,6 +3780,132 @@ void ProjectTest::comparisonTabs() {
     QVERIFY(blocked && !blocked->isEnabled());
     QVERIFY(notebook->findChild<QLabel*>("snapshotReference")->text().contains("Close a tab"));
     QTest::keyClick(notebook, Qt::Key_Escape);
+}
+
+void ProjectTest::profileReopen_data() {
+    QTest::addColumn<bool>("switchProfiles");
+    QTest::addColumn<int>("selectedRow");
+    QTest::newRow("direct-reopen") << false << 1;
+    QTest::newRow("profile-round-trip") << true << 1;
+    QTest::newRow("profile-round-trip-required") << true << 2;
+}
+
+void ProjectTest::profileReopen() {
+    QFETCH(bool, switchProfiles);
+    QFETCH(int, selectedRow);
+    applyTheme();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto path = root.filePath("delivery.db");
+    Preferences prefs(root.filePath("preferences.json"));
+    Workspace w(prefs);
+    focus(w);
+    const auto ctrl = Qt::ControlModifier;
+    const auto ctrlShift = ctrl | Qt::ShiftModifier;
+    auto key = [](Qt::Key code, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+        QVERIFY(QApplication::focusWidget());
+        QTest::keyClick(QApplication::focusWidget(), code, modifiers);
+        QCoreApplication::processEvents();
+    };
+    auto chooseProject = [&](Qt::Key action) {
+        bool entered = false;
+        QTimer timer;
+        timer.setSingleShot(true);
+        QObject::connect(&timer, &QTimer::timeout, &w, [&] {
+            auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            entered = true;
+            dialog->setTextValue(path);
+            dialog->accept();
+        });
+        timer.start(30);
+        key(action, ctrlShift);
+        QVERIFY(entered);
+        QVERIFY(!QApplication::activeModalWidget());
+        QTRY_VERIFY(w.isActiveWindow());
+    };
+    chooseProject(Qt::Key_N);
+    key(Qt::Key_D, ctrl);
+    commit(w, QMessageBox::Save);
+    focus(w);
+    const auto revision = model(w).revision();
+    QCOMPARE(revision.number, 1);
+    QCOMPARE(model(w).rowCount(), 2);
+    key(Qt::Key_H, ctrl);
+    QVERIFY(history(w)->hasFocus());
+    QCOMPARE(history(w)->currentIndex().row(), 0);
+    key(Qt::Key_A, Qt::AltModifier);
+    key(Qt::Key_Down);
+    key(Qt::Key_B, Qt::AltModifier);
+    key(Qt::Key_Return, ctrl);
+    key(Qt::Key_J, ctrl);
+
+    auto* table = w.findChild<QTableView*>("comparison");
+    auto* profiles = w.findChild<QTabBar*>("profiles");
+    auto* pairing = w.findChild<QComboBox*>("pairing");
+    auto* slotInfo = w.findChild<QLabel*>("slots");
+    QVERIFY(table && profiles && pairing && slotInfo);
+    const auto assigned = slotInfo->text();
+    QVERIFY(assigned.contains("A   #1") && assigned.contains("B   #2"));
+    QCOMPARE(assigned.count("Available"), 2);
+    QCOMPARE(table->model()->rowCount(), 3);
+    QCOMPARE(table->currentIndex().row(), 1);
+    QCOMPARE(pairing->currentIndex(), 1);
+    auto checkRows = [&] {
+        QCOMPARE(table->model()->rowCount(), 3);
+        auto* api = QAccessible::queryAccessibleInterface(table);
+        QVERIFY(api && api->tableInterface());
+        auto* accessible = api->tableInterface();
+        QCOMPARE(accessible->rowCount(), 3);
+        const QStringList expected{"− Omitted. A line 1", "○ Optional. A line 2. B line 1",
+                                   "● Required. A line 3. B line 2"};
+        for (int row = 0; row < expected.size(); ++row) {
+            auto* cell = accessible->cellAt(row, 2);
+            QVERIFY(cell);
+            QCOMPARE(cell->text(QAccessible::Name), expected.at(row));
+        }
+    };
+    checkRows();
+    if (selectedRow == 2)
+        key(Qt::Key_Down);
+    QCOMPARE(table->currentIndex().row(), selectedRow);
+    if (switchProfiles) {
+        profiles->setFocus();
+        QVERIFY(profiles->hasFocus());
+        key(Qt::Key_Right);
+        key(Qt::Key_Right);
+        QCOMPARE(profiles->tabText(profiles->currentIndex()), "Distinct values");
+        QVERIFY(!table->isVisible());
+        key(Qt::Key_Left);
+        key(Qt::Key_Left);
+        QCOMPARE(profiles->tabText(profiles->currentIndex()), "Ordered lines");
+        QVERIFY(profiles->hasFocus());
+        QCOMPARE(pairing->currentIndex(), 1);
+        checkRows();
+    }
+    qInfo() << "Display scale" << w.devicePixelRatioF() << "before close: rows"
+            << table->model()->rowCount() << "current" << table->currentIndex().row() << "pairing"
+            << pairing->currentIndex();
+    // No interaction with the comparison table following the profile round trip.
+    key(Qt::Key_W, ctrl);
+    QVERIFY(w.statusBar()->currentMessage().startsWith("Project closed."));
+    QCOMPARE(table->model()->rowCount(), 0);
+    QVERIFY(!profiles->isEnabled());
+    chooseProject(Qt::Key_O);
+    // Inspect the restored view before issuing any further input.
+    qInfo() << "Reopened: rows" << table->model()->rowCount() << "current"
+            << table->currentIndex().row() << "profiles enabled" << profiles->isEnabled()
+            << "pairing" << pairing->currentIndex() << "slots" << slotInfo->text();
+    QCOMPARE(model(w).revision(), revision);
+    QCOMPARE(slotInfo->text(), assigned);
+    QVERIFY(profiles->isEnabled());
+    QCOMPARE(profiles->tabText(profiles->currentIndex()), "Ordered lines");
+    QVERIFY(table->isVisible());
+    QCOMPARE(pairing->currentIndex(), 1);
+    QCOMPARE(pairing->currentText(), "Match A line 2 with B line 1");
+    checkRows();
+    QCOMPARE(table->currentIndex().row(), selectedRow);
+    QVERIFY(table->selectionModel()->isRowSelected(selectedRow, {}));
 }
 
 void ProjectTest::workspaceReset() {

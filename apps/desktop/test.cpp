@@ -2291,6 +2291,7 @@ void DesktopTest::profiles() {
     QCOMPARE(label(w, "summary"), "Different  ·  1 deletion");
     QCOMPARE(pairing->currentIndex(), 1);
     QVERIFY(!table->selectionModel()->hasSelection());
+    QCOMPARE(table->currentIndex().row(), 1);
     QCOMPARE(label(w, "title"), revision);
     QCOMPARE(label(w, "slots"), assigned);
     QCOMPARE(cell(1, 0), "2");

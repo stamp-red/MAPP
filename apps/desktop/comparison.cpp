@@ -44,7 +44,7 @@ class RegionLabel final : public QLabel {
         }
     }
 };
-}
+} // namespace
 void trackAccessibleRows(QTableView* table) {
     // An inactive platform bridge skips cache invalidation for interfaces already
     // queried. Discard cells tied to old model indexes after a pairing or fold changes.
@@ -81,6 +81,10 @@ class Evidence final : public QAbstractTableModel {
         const bool originalLeft = a != swapped;
         const auto n = originalLeft ? rows[row].a : rows[row].b;
         return n ? &(originalLeft ? left : right)->at(n - 1) : nullptr;
+    }
+    std::pair<size_t, size_t> originalOrdinals(int row) const {
+        return row < 0 || row >= rowCount() ? std::pair<size_t, size_t>{}
+                                            : std::pair{rows[row].a, rows[row].b};
     }
     void transpose() {
         swapped = !swapped;
@@ -353,6 +357,7 @@ void Comparison::clear(QString message) {
     rawA.clear();
     rawB.clear();
     preferred = Tie::first;
+    orderedAnchor = {};
     discardResult();
     values->hide();
     table->show();
@@ -424,6 +429,10 @@ void Comparison::offerProfileChange() {
 void Comparison::selectProfile(int index) {
     if (!profiles->isEnabledTo(this))
         return;
+    // currentChanged is emitted after the profile index changes. Capture
+    // the old row from the evidence itself, before discarding its model.
+    if (table->currentIndex().isValid())
+        orderedAnchor = evidence->originalOrdinals(table->currentIndex().row());
     discardResult();
     const auto pin = profile_pin(savedProfiles.at(size_t(index)));
     const bool lines = pin.id == SavedProfile::lines_v1;
@@ -573,7 +582,23 @@ void Comparison::ordered() {
     evidence->right = std::move(std::get<Source>(r));
     evidence->result = std::move(*exact);
     describeLines();
-    evidence->draw(preferred == Tie::last ? 1 : 0);
+    const auto defaultRow = evidence->draw(preferred == Tie::last ? 1 : 0);
+    if (profiles->isEnabledTo(this) && evidence->rowCount()) {
+        // Re-establish the actual cursor so a completed result can be saved
+        // without clicking the table. Keep the profile tabs' focus and the
+        // cleared selection highlight. Bundle inspection has no profile tabs.
+        int row = defaultRow;
+        if (orderedAnchor.first || orderedAnchor.second) {
+            for (int i = 0; i < evidence->rowCount(); ++i) {
+                if (evidence->originalOrdinals(i) == orderedAnchor) {
+                    row = i;
+                    break;
+                }
+            }
+        }
+        table->selectionModel()->setCurrentIndex(evidence->index(row, 1),
+                                                 QItemSelectionModel::NoUpdate);
+    }
     complete = true;
 }
 

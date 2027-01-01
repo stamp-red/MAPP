@@ -386,7 +386,7 @@ Record the reference version, test data, platforms, expected result and observed
 
 - [x] [MAP-130] **M3** · Let users choose history columns and persistent multi-column sorting with deterministic tie handling and a reset to the default layout.
 - [x] [MAP-131] **M3** · Restore project-specific tabs, pane proportions, selected occurrences and window placement with a keyboard-accessible reset.
-- [ ] [MAP-215] **M3** · Restore the completed comparison and selected pairing when reopening a project after switching profiles. [Reproduction and expected result in #372](https://github.com/stamp-red/MAPP/issues/372)
+- [x] [MAP-215] **M3** · Restore the completed comparison and selected pairing when reopening a project after switching profiles. [Reproduction and expected result in #372](https://github.com/stamp-red/MAPP/issues/372)
 - [x] [MAP-132] **M3** · Detect a second writer, offer a read-only session and describe how to recover from an abandoned project lock.
 - [x] [MAP-133] **M3** · Use a shared command registry for menus, shortcuts and the command palette with contextual availability and conflict resolution. [Keyboard shortcuts](docs/desktop.md#keyboard-shortcuts)
 - [x] [MAP-134] **M4** · Build project-local collections of references to observations, comparison revisions and notes with ordering and clear handling of unavailable sources. [Collections](docs/desktop.md#collections)

@@ -4,6 +4,7 @@
 #include <QWidget>
 #include <functional>
 #include <string_view>
+#include <utility>
 
 class QLabel;
 class QLineEdit;
@@ -55,6 +56,8 @@ class Comparison final : public QWidget {
     bool unavailable = false;
     bool complete = false;
     mapp::Tie preferred = mapp::Tie::first;
+    // The current Ordered lines row, in original (not transposed) input ordinals.
+    std::pair<size_t, size_t> orderedAnchor{};
     QLabel *summary, *certainty, *linksLabel;
     QComboBox* pairing;
     QPushButton* recover;
