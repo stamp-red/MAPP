@@ -13,6 +13,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QLockFile>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -154,6 +155,8 @@ class ProjectTest : public QObject {
     void textSearch();
     void savedSearch();
     void storageRetention();
+    void deleteProject();
+    void deletionGuards();
     void inaccessibleRetention();
     void staleLargeImportDoesNotCrossProjects_data();
     void staleLargeImportDoesNotCrossProjects();
@@ -375,6 +378,217 @@ void ProjectTest::savedSearch() {
         term->setText("sample-only");
         run(1);
     }
+}
+
+void ProjectTest::deleteProject() {
+    applyTheme();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto path = root.filePath("Delivery.mapp");
+    const auto other = root.filePath("Other.mapp");
+    const auto original = root.filePath("input.txt");
+    const auto backup = root.filePath("Delivery.mapp.bak");
+    const auto exported = root.filePath("export.txt");
+    writeFile(original, "original");
+    writeFile(exported, "export");
+    for (const auto& file : {path, other}) {
+        mapp::Project writer(QFile(file).filesystemFileName());
+        QVERIFY(writer.save(file == path ? texts("ice", "snow") : texts("snow", "ice")));
+    }
+    QVERIFY(QFile::copy(path, backup));
+    const auto saved = contents(path);
+    const auto otherBytes = contents(other);
+    Preferences prefs(root.filePath("preferences.json"));
+    QVERIFY(prefs.edit("appearance.theme", Scope::user, "", std::string("dark")).isEmpty());
+    Workspace a(prefs), b(prefs);
+    QAction* action = nullptr;
+    for (auto* item : a.findChildren<QAction*>())
+        if (item->text() == "Delete local project…")
+            action = item;
+    QVERIFY(action && !action->isEnabled());
+    QVERIFY(a.openProject(path));
+    QVERIFY(b.openProject(other));
+    const auto id = model(a).revision().project;
+    const auto second = model(b).revision().project;
+    QVERIFY(prefs.edit(visibleRows, Scope::project, id, std::int64_t{80}).isEmpty());
+    QVERIFY(prefs.edit(visibleRows, Scope::project, second, std::int64_t{90}).isEmpty());
+    a.closeProject();
+    const auto layout = prefs.workspacePath(id);
+    const auto policy = prefs.retentionPath(id);
+    const auto searches = prefs.searchPath(id);
+    QVERIFY(QDir().mkpath(QFileInfo(policy).absolutePath()));
+    QVERIFY(QDir().mkpath(QFileInfo(searches).absolutePath()));
+    writeFile(policy, "[1,500]");
+    writeFile(prefs.retentionPath(second), "[1,800]");
+    writeFile(searches, "{\"version\":1,\"project\":\"" + QByteArray::fromStdString(id) +
+                            "\",\"searches\":{}}");
+    QVERIFY(a.openProject(path));
+    focus(a);
+    const auto before = state(a);
+    const auto active = state(b);
+    const auto settings = contents(prefs.storagePath());
+    const auto tabs = contents(layout);
+    QVERIFY(!tabs.isEmpty());
+    QVERIFY(action->isEnabled());
+    action->trigger();
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    auto* dialog = QApplication::activeModalWidget();
+    QCOMPARE(dialog->objectName(), "deleteProject");
+    QVERIFY(dialog->findChild<QLabel*>("deleteTarget")->text().contains("Delivery.mapp"));
+    QVERIFY(!dialog->findChild<QPushButton*>("deleteNow")->isEnabled());
+    auto* cancel = dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Cancel);
+    QVERIFY(cancel->isDefault());
+    if (auto folder = qEnvironmentVariable("MAPP_SHOTS"); !folder.isEmpty()) {
+        QTest::qWait(60);
+        QVERIFY(dialog->grab().save(folder + "/delete-project.png"));
+    }
+    QTest::keyClick(dialog, Qt::Key_Escape);
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    QCOMPARE(state(a), before);
+    QCOMPARE(contents(path), saved);
+    QCOMPARE(contents(layout), tabs);
+    QCOMPARE(contents(prefs.storagePath()), settings);
+
+    action->trigger();
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    dialog = QApplication::activeModalWidget();
+    auto* remove = dialog->findChild<QPushButton*>("deleteNow");
+    auto* progress = dialog->findChild<QLabel*>("deleteProgress");
+    dialog->findChild<QCheckBox*>("confirmDeletion")->click();
+    QVERIFY(remove->isEnabled());
+    QLockFile busy(policy + ".lock");
+    QVERIFY(busy.tryLock());
+    remove->click();
+    QCOMPARE(remove->text(), "Retry");
+    QVERIFY(progress->text().contains("Retention"));
+    QVERIFY(progress->text().contains("Workspace"));
+    QVERIFY(!QFile::exists(layout));
+    QCOMPARE(contents(path), saved);
+    QCOMPARE(contents(policy), "[1,500]");
+    busy.unlock();
+    // Neither a replacement with identical bytes nor a new file under a
+    // previously completed name belongs to the confirmed set.
+    const auto held = root.filePath("held-policy.json");
+    QVERIFY(QFile::rename(policy, held));
+    writeFile(policy, "[1,500]");
+    remove->click();
+    QCOMPARE(contents(policy), "[1,500]");
+    QVERIFY(QFile::rename(policy, root.filePath("replacement.json")));
+    QVERIFY(QFile::rename(held, policy));
+    writeFile(layout, tabs);
+    remove->click();
+    QCOMPARE(contents(layout), tabs);
+    QVERIFY(QFile::rename(layout, root.filePath("replacement-layout.json")));
+    QLockFile configBusy(prefs.storagePath() + ".lock");
+    QVERIFY(configBusy.tryLock());
+    remove->click();
+    QCOMPARE(contents(path), saved);
+    QCOMPARE(contents(prefs.storagePath()), settings);
+    QVERIFY(!QFile::exists(policy));
+    QVERIFY(!QFile::exists(searches));
+    configBusy.unlock();
+    remove->click();
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    QVERIFY(!action->isEnabled());
+    QVERIFY(model(a).revision().project.empty());
+    QCOMPARE(model(a).rowCount(), 0);
+    QCOMPARE(previewId(a), "empty");
+    QVERIFY(!a.windowTitle().contains(QString::fromStdString(id)));
+    QVERIFY(a.statusBar()->currentMessage().contains("backups retained"));
+    for (const auto& gone :
+         {path, path + "-journal", path + "-wal", path + "-shm", layout, policy, searches})
+        QVERIFY(!QFile::exists(gone));
+    QCOMPARE(state(b), active);
+    QCOMPARE(contents(other), otherBytes);
+    QCOMPARE(contents(backup), saved);
+    QCOMPARE(contents(original), "original");
+    QCOMPARE(contents(exported), "export");
+    QCOMPARE(contents(prefs.retentionPath(second)), "[1,800]");
+    Preferences reopened(prefs.storagePath());
+    QVERIFY(!reopened.stored(visibleRows, Scope::project, id));
+    QVERIFY(reopened.stored(visibleRows, Scope::project, second) == Value{std::int64_t{90}});
+    QVERIFY(reopened.stored("appearance.theme", Scope::user, "") == Value{std::string("dark")});
+    QVERIFY(!contents(prefs.storagePath()).contains(QByteArray::fromStdString(id)));
+}
+
+void ProjectTest::deletionGuards() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    Preferences prefs(root.filePath("preferences.json"));
+    const auto path = root.filePath("guard.mapp");
+    Workspace writer(prefs), reader(prefs);
+    QVERIFY(writer.createProject(path));
+    focus(writer);
+    const auto id = model(writer).revision().project;
+    const auto policy = prefs.retentionPath(id);
+    QTimer::singleShot(0, &reader, [&] {
+        auto* prompt = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        QVERIFY(prompt);
+        for (auto* button : prompt->buttons())
+            if (button->text() == "Open read-only")
+                return button->click();
+        prompt->reject();
+    });
+    QVERIFY(reader.openProject(path));
+    auto action = [](Workspace& w) -> QAction* {
+        for (auto* item : w.findChildren<QAction*>())
+            if (item->text() == "Delete local project…")
+                return item;
+        return nullptr;
+    };
+    QVERIFY(action(reader) && !action(reader)->isEnabled());
+    QVERIFY(action(writer) && action(writer)->isEnabled());
+    action(writer)->trigger();
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    auto* dialog = QApplication::activeModalWidget();
+    dialog->findChild<QCheckBox*>("confirmDeletion")->click();
+    auto* remove = dialog->findChild<QPushButton*>("deleteNow");
+    remove->click();
+    QVERIFY(dialog->findChild<QLabel*>("deleteProgress")->text().contains("other view"));
+    QCOMPARE(model(reader).revision().project, id);
+    reader.closeProject();
+    const auto saved = contents(path);
+    writeFile(path + "-shm", "preserve");
+    remove->click();
+    QCOMPARE(contents(path), saved);
+    QCOMPARE(contents(path + "-shm"), "preserve");
+    QVERIFY(QFile::rename(path + "-shm", root.filePath("independent-shm")));
+#ifndef Q_OS_WIN
+    // A replacement lock directory must never stand in for the writer's actual lease.
+    const auto locks = QDir(root.path()).entryList({".mapp-writer-*"}, QDir::Hidden | QDir::Dirs);
+    QCOMPARE(locks.size(), 1);
+    const auto lock = root.filePath(locks.first());
+    const auto originalLock = root.filePath("original-lock");
+    QVERIFY(QDir().rename(lock, originalLock));
+    QVERIFY(QDir().mkdir(lock));
+    remove->click();
+    QCOMPARE(contents(path), saved);
+    QVERIFY(QDir().rename(lock, root.filePath("replacement-lock")));
+    QVERIFY(QDir().rename(originalLock, lock));
+    const auto held = root.filePath("original.mapp");
+    QVERIFY(QFile::rename(path, held));
+    QVERIFY(QFile::copy(held, path));
+    remove->click();
+    QCOMPARE(contents(path), saved);
+    QCOMPARE(contents(held), saved);
+    QVERIFY(QFile::rename(path, root.filePath("copy.mapp")));
+    QVERIFY(QFile::rename(held, path));
+    // Preserve independent data even if its parent is linked into a settings slot.
+    const auto outside = root.filePath("independent");
+    QVERIFY(QDir().mkpath(outside));
+    QVERIFY(QFile::link(outside, QFileInfo(policy).absolutePath()));
+    writeFile(outside + "/" + QFileInfo(policy).fileName(), "[1,400]");
+    remove->click();
+    QCOMPARE(contents(policy), "[1,400]");
+    QCOMPARE(contents(path), saved);
+#endif
+    QTest::keyClick(dialog, Qt::Key_Escape);
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    action(writer)->trigger();
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    QVERIFY(writer.createProject(root.filePath("replacement.mapp")));
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    QCOMPARE(contents(path), saved);
 }
 
 void ProjectTest::textSearch() {

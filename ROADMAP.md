@@ -395,7 +395,7 @@ Record the reference version, test data, platforms, expected result and observed
 ### Privacy, backups and recovery
 
 - [x] [MAP-137] **M3** · Show what MAPP stores, where it lives and how much space each category uses. Preview a retention change before applying it. [Storage and retention](docs/desktop.md#storage-and-retention)
-- [ ] [MAP-138] **M3** · Add confirmation, cancellation and retry for partial deletion. State what remains outside MAPP and avoid physical erasure claims.
+- [x] [MAP-138] **M3** · Add confirmation, cancellation and retry for partial deletion. State what remains outside MAPP and avoid physical erasure claims. [Delete a local project](docs/desktop.md#delete-a-local-project)
 - [ ] [MAP-139] **M3** · Support explicit copy actions with a plain-text preview, field exclusions and a warning for user-written content.
 - [ ] [MAP-140] **M3** · Offer a minimal diagnostic file with versions, counts and reason codes. Explain omissions before the user saves it.
 - [ ] [MAP-141] **M3** · Provide on-demand backup, validation and restore without overwriting an open project. Identify backups separately from portable evidence.

@@ -213,6 +213,7 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     add(projects, "project.recover", "Recover last commit", "Ctrl+Shift+R",
         [this] { recoverProject(); });
     add(projects, "project.storage", "Storage and retention…", "", [this] { showStorage(); });
+    add(projects, "write.delete", "Delete local project…", "", [this] { deleteProject(); });
     add(projects, "project.close", "Close project", "Ctrl+W", [this] { closeProject(); });
     add(projects, "write.snapshot", "Save comparison snapshot…", "Ctrl+Alt+N",
         [this] { saveNote(); });

@@ -297,6 +297,14 @@ The local file `preferences.json.retention/<project-id>.json` stores a version a
 
 Run `build/ui/apps/desktop/test_projects storageRetention inaccessibleRetention` to check a synthetic import, canceled and applied previews, a fresh process, separate projects, malformed or inaccessible policy folders and unchanged originals.
 
+## Delete a local project
+
+Open the project for editing and choose **Project → Delete local project**. Check the full path and project ID. **Cancel** is the default. Escape or Cancel before confirmation leaves the project and its settings untouched. To proceed, acknowledge that MAPP cannot undo the deletion and choose **Delete project**. Close other views of this project first. Read-only windows cannot delete a project.
+
+The command removes the local layout, retention policy, saved searches and project preference overrides for this ID. Copies with the same ID share these settings on this installation. The selected database goes last, including its revisions, history and notebook. Closing the view releases its in-memory search index. MAPP keeps no recent-project list. User preferences, keyboard shortcuts, unrelated projects, original inputs, exports and independent copies **including backups** remain. MAPP does not search for copies or guarantee physical erasure.
+
+If cleanup stops, the dialog reports the step and any completed removals. Check access, close other views and choose **Retry**. Cancel stops further work and cannot undo completed steps. Changed or unrecognized files require a new review. Leave SQLite recovery files and writer locks in place. If the final database removal fails after closing, reopen the original file for editing, verify its path and repeat the confirmation.
+
 ## Preferences
 
 Open History → Preferences with Ctrl+, choose User or the open Project, and select a setting. Enter 10–500 for **Visible rows**. Changes remain in a local draft while switching settings and scopes. Reset setting or reset category stages the removal of explicit overrides only in the selected scope. The preview shows stored and effective values before and after, including their sources, even if a reset does not change the effective numeric value. Apply saves all staged changes together, and Cancel or closing the dialog discards them without writing either scope. If preferences changed since the draft was opened, reopen the dialog. The label beside the History filter shows the current effective value and its source, following the [V2 registry](settings.md). Applying a user value updates inheriting windows; applying a project override changes only that project. History column layouts can also be reset here; use the dedicated editor to customize them. Appearance changes apply to all windows. The keymap and project default row setting remain stored preferences.

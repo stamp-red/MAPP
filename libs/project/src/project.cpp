@@ -570,6 +570,36 @@ bool Project::read_only() const noexcept {
     return sqlite3_db_readonly(storage->db, "main") == 1;
 }
 
+bool Project::can_remove(const std::filesystem::path& file) const {
+    if (read_only() || !storage->writer.owns(file))
+        return false;
+    // A neighbouring filename alone does not establish ownership. Let SQLite finish
+    // any recovery before proceeding, never unlink a journal or WAL by hand.
+    for (auto suffix : {"-journal", "-wal", "-shm"}) {
+        auto side = file;
+        side += suffix;
+        std::error_code error;
+        if (std::filesystem::symlink_status(side, error).type() !=
+            std::filesystem::file_type::not_found)
+            return false;
+    }
+    try {
+        return read_existing_id(file) == id() && storage->writer.owns(file);
+    } catch (const ProjectError&) {
+        return false;
+    }
+}
+
+bool Project::remove_local(std::unique_ptr<Project> writer, const std::filesystem::path& file) {
+    if (!writer || !writer->can_remove(file))
+        return false;
+    auto& db = writer->storage->db;
+    if (sqlite3_close(db) != SQLITE_OK)
+        return false;
+    db = nullptr;
+    return writer->storage->writer.remove(file);
+}
+
 std::variant<har::ArchiveError, EventRevision> Project::import_events(std::istream& source,
                                                                       const events::Review& review,
                                                                       har::Limits limits,

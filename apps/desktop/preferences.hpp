@@ -40,6 +40,7 @@ class Preferences final : public QObject {
                   std::optional<Value> value) const;
     QString resetCategory(Draft& draft, mapp::SettingCategory category, Scope scope) const;
     QString apply(Draft draft);
+    QString forgetProject(const std::string& project);
     explicit Preferences(QString filename);
     static Preferences& local();
     const mapp::SettingsRegistry registry = mapp::SettingsRegistry::builtins();
