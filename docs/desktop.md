@@ -63,6 +63,8 @@ build/ui/apps/desktop/mapp_desktop --bundle delivery.mappbundle
 
 The direct command starts without a workspace or project. Use a regular file, up to 21,504 bytes. The sample directory, symbolic links and summary text files are unsuitable. The reader keeps one snapshot in memory. Close it with Escape to release the view and its contents. It creates no project, history entry or temporary copy. The operating system or file picker can remember a path.
 
+Use Command (⌘) for the Ctrl shortcuts below on macOS.
+
 1. Check the version and file count. **Manifest** lists the rules, input names and commentary choice. **Stored result** shows the sender's text. Any commentary appears separately. **Result reproduced** means the recomputed result matches the stored result. The two texts can still differ. The reader cannot establish authorship.
 2. On **Lines v1 · Recomputed**, follow A and B in order with Up and Down. Repeated lines can have multiple optimal matches. Use Ctrl+J to switch between the two displayed pairings. Each link counts one retained pair. Omitted and added rows account for deletions and insertions in that pairing.
 3. Choose **Source A** (Ctrl+1) or **Source B** (Ctrl+2) to jump to the selected occurrence in the complete input. A gap has no line on that side. The jump uses the [escaped bytes](#review-an-export) view to preserve positions across control characters. Uncheck **Escaped bytes** for plain text. **Comparison** (Ctrl+0) returns to the same row.
