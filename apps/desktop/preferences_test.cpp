@@ -16,6 +16,7 @@ QTEST_MAIN(PreferencesTest)
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QFile>
 #include <QHeaderView>
 #include <QKeySequenceEdit>
 #include <QLabel>
@@ -138,14 +139,17 @@ void PreferencesTest::matrix() {
         // Each stage exits completely before the next process is launched.
         for (auto stage : {"start", "reverse", "normal", "clean"}) {
             QProcess process;
+            const auto report = dir.filePath(QString("matrix-%1.txt").arg(stage));
             auto env = QProcessEnvironment::systemEnvironment();
             env.insert("MAPP_MATRIX_DIR", dir.path());
             env.insert("MAPP_MATRIX_STAGE", stage);
             process.setProcessEnvironment(env);
             process.setProcessChannelMode(QProcess::MergedChannels);
-            process.start(QCoreApplication::applicationFilePath(), {"matrix"});
+            process.start(QCoreApplication::applicationFilePath(), {"matrix", "-o", report + ",txt"});
             QVERIFY(process.waitForFinished());
-            auto out = process.readAll();
+            QFile logged(report);
+            QVERIFY(logged.open(QIODevice::ReadOnly));
+            auto out = logged.readAll();
             for (const auto& marker : mapp::fixtures::privacy::markers)
                 QVERIFY(!out.contains(QByteArray::fromStdString(std::string(marker.bytes))));
             qInfo().noquote() << out;

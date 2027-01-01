@@ -115,7 +115,7 @@ jobs:
       - name: Verify actual Windows Qt desktop and installed workspace
         shell: pwsh
         env:
-          QT_QPA_PLATFORM: offscreen
+          QT_QPA_PLATFORM: windows
           QT_ROOT: ${{ steps.qt.outputs.qt-root-dir }}
         run: |
           $ErrorActionPreference = 'Stop'
