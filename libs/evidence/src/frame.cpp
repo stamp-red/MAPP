@@ -1,4 +1,5 @@
 #include "mapp/frame.hpp"
+#include "html.hpp"
 #include "mapp/utf8.hpp"
 
 #include <algorithm>
@@ -199,31 +200,6 @@ std::optional<std::string> ValidatedFrame::render_html(std::string_view name) co
     const auto text = member(name);
     if (!text)
         return {};
-    // Put data only in a text node. The code element also preserves a leading LF
-    // that an HTML reader would drop immediately after an opening pre tag.
-    std::string html = "<pre><code>";
-    for (char c : *text) {
-        switch (c) {
-        case '&':
-            html += "&amp;";
-            break;
-        case '<':
-            html += "&lt;";
-            break;
-        case '>':
-            html += "&gt;";
-            break;
-        case '\r':
-            html += "&#13;";
-            break;
-        case '\0':
-            html += "\\x00";
-            break;
-        default:
-            html += c;
-        }
-    }
-    html += "</code></pre>";
-    return html;
+    return detail::preformatted(*text);
 }
 } // namespace mapp::evidence

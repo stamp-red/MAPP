@@ -1,6 +1,7 @@
 #include "mapp/accounting.hpp"
 #include "mapp/detail/classify.hpp"
 #include "mapp/import_revision.hpp"
+#include "mapp/report.hpp"
 #include "workspace.hpp"
 #include <QAccessible>
 #include <QScopeGuard>
@@ -23,6 +24,7 @@ class DesktopTest : public QObject {
     void linkStates();
     void emptyViews();
     void readingView();
+    void offlineReport();
     void navigation();
     void savedFields();
     void document();
@@ -65,6 +67,7 @@ QTEST_MAIN(DesktopTest)
 #include <QStatusBar>
 #include <QTabBar>
 #include <QTableView>
+#include <QTextBrowser>
 #include <QTreeWidget>
 
 using namespace desktop;
@@ -2712,4 +2715,51 @@ void DesktopTest::otherInputs() {
     w.openPair(empty.fileName(), empty.fileName());
     compare();
     QCOMPARE(label(w, "summary"), "Agree  ·  0 changes");
+}
+
+void DesktopTest::offlineReport() {
+    using namespace mapp::evidence;
+    using enum Disclosure;
+    // Open the delivered document with all resource requests intercepted.
+    class Reader : public QTextBrowser {
+      public:
+        int requests = 0;
+        QVariant loadResource(int, const QUrl&) override {
+            ++requests;
+            return {};
+        }
+    };
+    for (auto mode : {ExportMode::reproducible, ExportMode::summary}) {
+        FrozenSelection selected{{"Express", include},
+                                 {"Pickup", include},
+                                 {"<img src='https://invalid.example/x'>", include}};
+        QStringList targets{"#result"};
+        if (mode == ExportMode::summary)
+            selected.right.decision = omit;
+        else
+            targets << "#left" << "#right";
+        targets << "#commentary" << "#question";
+        ExportReview review;
+        QVERIFY(review.approve(review.prepare(selected, mode)));
+        const auto report = render_report(review, selected, mode);
+        QVERIFY(report);
+        Reader reader;
+        reader.resize(380, 200);
+        reader.setTextInteractionFlags(Qt::TextBrowserInteraction | Qt::LinksAccessibleByKeyboard);
+        reader.setHtml(QString::fromStdString(*report));
+        reader.show();
+        reader.setFocus();
+        QCoreApplication::processEvents();
+        QVERIFY(reader.toPlainText().contains("<img src="));
+        const auto top = reader.verticalScrollBar()->value();
+        for (const auto& target : targets) {
+            QTest::keyClick(&reader, Qt::Key_Tab);
+            QTest::keyClick(&reader, Qt::Key_Return);
+            QCoreApplication::processEvents();
+            QCOMPARE(reader.source(), QUrl(target));
+            if (target == "#result")
+                QVERIFY(reader.verticalScrollBar()->value() > top);
+        }
+        QCOMPARE(reader.requests, 0);
+    }
 }

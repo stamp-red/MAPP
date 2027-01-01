@@ -151,7 +151,7 @@ Use a documented subset of [HTTP Archive (HAR)](https://webperfwg.org/specs/HAR/
 - [x] [MAP-055] Support two explicit modes. A reproducible bundle includes sufficient sanitized input. A summary includes a clear limitation when independent recomputation is impossible. [Choose an export mode](docs/bundle-v1.md#choose-an-export-mode)
 - [x] [MAP-058] Add an offline verifier that reports missing inputs, unsupported profiles, integrity failures and disagreement with stored results separately. [Verify a frame offline](docs/bundle-v1.md#verify-a-frame-offline)
 - [ ] [MAP-059] Record local export events and distinguish removing a project entry from removing an external copy.
-- [ ] [MAP-060] Provide a simple accessible HTML reading view with no scripts or remote resources.
+- [x] [MAP-060] Provide a simple accessible HTML reading view with no scripts or remote resources. [Read an offline report](docs/bundle-v1.md#read-an-offline-report)
 
 **Exit demonstration** — A second person verifies a bundle on a fresh machine without access to the project. Removing a necessary input produces an incomplete result. A synthetic value excluded by policy appears nowhere in the candidate export.
 
