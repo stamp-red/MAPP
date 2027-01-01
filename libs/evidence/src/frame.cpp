@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <set>
 #include <system_error>
 #include <utility>
 
@@ -21,21 +22,46 @@ std::string_view take(std::string_view& text, char delimiter) {
     return field;
 }
 
-bool references_match(std::string_view manifest, bool commentary) {
+std::optional<unsigned> manifest_version(std::string_view manifest, bool commentary) {
     // Match the declared file roles. Rule support and conclusions are separate checks.
-    if (take(manifest, '\n') != "mappbundle 1")
-        return false;
+    auto declaration = take(manifest, '\n');
+    if (take(declaration, ' ') != "mappbundle" || declaration.empty() || declaration.front() == '0')
+        return {};
+    unsigned version = 0;
+    const auto end = declaration.data() + declaration.size();
+    const auto [ptr, error] = std::from_chars(declaration.data(), end, version);
+    if (error != std::errc{} || ptr != end)
+        return {};
     for (std::string_view key : {"profile ", "options "}) {
         const auto row = take(manifest, '\n');
         if (!row.starts_with(key) || row.size() == key.size() ||
             !std::ranges::all_of(row.substr(key.size()),
                                  [](char c) { return c >= '!' && c <= '~'; }))
-            return false;
+            return {};
     }
     if (take(manifest, '\n') != "left left.txt" || take(manifest, '\n') != "right right.txt" ||
-        take(manifest, '\n') != "result result.txt")
-        return false;
-    return manifest == (commentary ? "commentary reviewed commentary.txt\n" : "commentary none\n");
+        take(manifest, '\n') != "result result.txt" ||
+        take(manifest, '\n') !=
+            (commentary ? "commentary reviewed commentary.txt" : "commentary none"))
+        return {};
+    if (manifest.empty())
+        return version;
+    if (version == 1)
+        return {};
+
+    // Future fields are opaque and may never redefine a known role.
+    std::set<std::string_view> keys{"mappbundle", "profile", "options",   "left",
+                                    "right",      "result",  "commentary"};
+    while (!manifest.empty()) {
+        auto value = take(manifest, '\n');
+        const auto key = take(value, ' ');
+        if (key.empty() ||
+            key.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-_") != key.npos ||
+            !keys.insert(key).second || value.empty() ||
+            std::ranges::any_of(value, [](unsigned char ch) { return ch < 32 || ch == 127; }))
+            return {};
+    }
+    return version;
 }
 
 std::optional<FrameError> check_text(std::string_view text, bool sequence) {
@@ -54,7 +80,7 @@ std::optional<FrameError> check_text(std::string_view text, bool sequence) {
 }
 } // namespace
 
-FrameValidation validate_frame(std::string_view bytes) {
+FrameInspection inspect_frame(std::string_view bytes) {
     if (bytes.size() > max_bundle_bytes)
         return FrameError::size_limit;
     auto header = bytes.substr(0, max_inventory_bytes);
@@ -107,6 +133,7 @@ FrameValidation validate_frame(std::string_view bytes) {
     if (offset != bytes.size())
         return FrameError::size_mismatch;
 
+    std::optional<unsigned> version;
     for (const auto& entry : bundle.members) {
         const auto text = bytes.substr(entry.offset, entry.size);
         const bool sequence = entry.name == "left.txt" || entry.name == "right.txt";
@@ -114,11 +141,40 @@ FrameValidation validate_frame(std::string_view bytes) {
             return *error;
         if (!sequence && text.empty())
             return FrameError::invalid_length;
-        if (entry.name == "manifest.txt" && !references_match(text, count == 5))
-            return FrameError::invalid_manifest;
+        if (entry.name == "manifest.txt")
+            version = manifest_version(text, count == 5);
     }
+    if (!version)
+        return FrameError::invalid_manifest;
     bundle.bytes = bytes;
+    if (*version > 1)
+        return NewerBundle(*version, ValidatedFrame(std::move(bundle)));
     return ValidatedFrame(std::move(bundle));
+}
+
+FrameValidation validate_frame(std::string_view bytes) {
+    auto inspection = inspect_frame(bytes);
+    if (auto* current = std::get_if<ValidatedFrame>(&inspection))
+        return std::move(*current);
+    if (auto* error = std::get_if<FrameError>(&inspection))
+        return *error;
+    return FrameError::unsupported_version;
+}
+
+NewerBundle::NewerBundle(unsigned version, ValidatedFrame contents)
+    : number(version), frame(std::move(contents)) {}
+
+std::string NewerBundle::reason() const {
+    return "Read-only preview. Bundle v" + std::to_string(number) +
+           " is newer than supported v1. Unknown fields are preserved. "
+           "Verification, recomputation and saving are disabled.";
+}
+
+std::optional<std::string> NewerBundle::render_html(std::string_view name) const {
+    const auto fragment = frame.render_html(name);
+    if (!fragment)
+        return {};
+    return "<p>" + reason() + "</p>" + *fragment;
 }
 
 ValidatedFrame::ValidatedFrame(SerializedBundle bundle) : data(std::move(bundle)) {}
