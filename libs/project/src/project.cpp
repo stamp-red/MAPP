@@ -271,6 +271,35 @@ bool migrate(sqlite3* db, Project::Open mode) {
                     "INSERT OR IGNORE INTO service_retention VALUES(1,1,720,24,168,720);"
                     "PRAGMA user_version=11;");
     }
+    if (version < 12) {
+        execute(db, R"sql(
+            CREATE TABLE live_ws_meta(
+                id INTEGER PRIMARY KEY CHECK(id=1), evicted INTEGER NOT NULL
+            );
+            INSERT INTO live_ws_meta VALUES(1,0);
+            CREATE TABLE live_ws_message(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                generation INTEGER NOT NULL CHECK(generation>0),
+                connection_id INTEGER NOT NULL CHECK(connection_id>0),
+                exchange_id INTEGER NOT NULL REFERENCES live_journal(id) ON DELETE CASCADE,
+                ordinal INTEGER NOT NULL CHECK(ordinal>0),
+                direction INTEGER NOT NULL CHECK(direction IN (0,1)),
+                text INTEGER NOT NULL CHECK(text IN (0,1)),
+                original_size INTEGER NOT NULL CHECK(original_size>=0),
+                transmitted_size INTEGER NOT NULL DEFAULT 0 CHECK(transmitted_size>=0),
+                original_availability INTEGER NOT NULL CHECK(original_availability IN (1,2,3)),
+                transmitted_availability INTEGER NOT NULL DEFAULT 0
+                    CHECK(transmitted_availability IN (0,1,2,3)),
+                original_content BLOB NOT NULL,
+                transmitted_content BLOB NOT NULL DEFAULT X'',
+                outcome INTEGER NOT NULL DEFAULT 0 CHECK(outcome BETWEEN 0 AND 4),
+                started_at_ms INTEGER NOT NULL CHECK(started_at_ms>=0),
+                duration_ms REAL,
+                UNIQUE(exchange_id,ordinal)
+            );
+            PRAGMA user_version=12;
+        )sql");
+    }
     return version > 0 && version < Project::schema_version;
 }
 
@@ -567,6 +596,14 @@ Project::Project(const std::filesystem::path& file, Open mode,
         Statement live_revision_columns(db, "SELECT id,evicted FROM live_revision LIMIT 0");
         Statement live_entry_columns(
             db, "SELECT rev,ordinal,payload FROM live_revision_entry LIMIT 0");
+        Statement ws_metadata(db, "SELECT id,evicted FROM live_ws_meta");
+        require(ws_metadata.next() && ws_metadata.integer(0) == 1 &&
+                ws_metadata.integer(1) >= 0 && !ws_metadata.next());
+        Statement ws_columns(db, "SELECT id,generation,connection_id,exchange_id,ordinal,"
+                                 "direction,text,original_size,transmitted_size,"
+                                 "original_availability,transmitted_availability,"
+                                 "original_content,transmitted_content,outcome,started_at_ms,"
+                                 "duration_ms FROM live_ws_message LIMIT 0");
         if (auto key = latest(); upgraded && key)
             (void)load(*key);
     }
@@ -967,6 +1004,8 @@ void require_no_other_history(sqlite3* db) {
     require(scalar(db, "SELECT count(*) FROM event_revision") == 0 &&
             scalar(db, "SELECT count(*) FROM live_revision") == 0 &&
             scalar(db, "SELECT count(*) FROM live_journal") == 0 &&
+            scalar(db, "SELECT count(*) FROM live_ws_message") == 0 &&
+            scalar(db, "SELECT evicted FROM live_ws_meta") == 0 &&
             scalar(db, "SELECT generation FROM live_meta") == 0 &&
             scalar(db, "SELECT evicted FROM live_meta") == 0);
 }
@@ -1186,6 +1225,191 @@ LiveSnapshot Project::live_journal() const {
                 rows.integer(2) == static_cast<int>(row.outcome));
         previous = row.id;
         result.rows.push_back(std::move(row));
+    }
+    return result;
+}
+
+namespace {
+constexpr std::size_t max_ws_retained_content = 64 * 1024;
+constexpr std::uint64_t max_ws_message_bytes = 1024 * 1024;
+
+void validate_ws_content(std::uint64_t size, LiveWsAvailability availability,
+                         const std::string& content, bool may_be_absent) {
+    require(size <= max_ws_message_bytes && content.size() <= max_ws_retained_content);
+    switch (availability) {
+    case LiveWsAvailability::none:
+        require(may_be_absent && size == 0 && content.empty());
+        break;
+    case LiveWsAvailability::retained:
+        require(content.size() == size);
+        break;
+    case LiveWsAvailability::omitted_by_policy:
+        require(content.empty());
+        break;
+    case LiveWsAvailability::truncated_by_limit:
+        require(size > content.size() && content.size() == max_ws_retained_content);
+        break;
+    }
+}
+
+void validate_ws_message(const LiveWsMessage& message, std::string_view project) {
+    require(message.project_id == project && message.generation > 0 &&
+            message.connection_id > 0 && message.exchange_id > 0 && message.ordinal > 0 &&
+            message.started_at.time_since_epoch().count() >= 0 &&
+            std::in_range<std::int64_t>(message.generation) &&
+            std::in_range<std::int64_t>(message.connection_id) &&
+            std::in_range<std::int64_t>(message.exchange_id) &&
+            std::in_range<std::int64_t>(message.ordinal) &&
+            std::in_range<std::int64_t>(message.original_size) &&
+            std::in_range<std::int64_t>(message.transmitted_size));
+    validate_ws_content(message.original_size, message.original_availability,
+                        message.original_content, false);
+    validate_ws_content(message.transmitted_size, message.transmitted_availability,
+                        message.transmitted_content, true);
+    if (message.outcome == LiveWsOutcome::in_flight)
+        require(message.transmitted_availability == LiveWsAvailability::none &&
+                !message.duration_ms);
+    else if (message.outcome == LiveWsOutcome::forwarded)
+        require(message.transmitted_availability != LiveWsAvailability::none);
+    if (message.duration_ms)
+        require(std::isfinite(*message.duration_ms) && *message.duration_ms >= 0);
+}
+
+constexpr auto ws_select =
+    "SELECT id,generation,connection_id,exchange_id,ordinal,direction,text,"
+    "original_size,transmitted_size,original_availability,transmitted_availability,"
+    "original_content,transmitted_content,outcome,started_at_ms,duration_ms "
+    "FROM live_ws_message";
+
+LiveWsMessage read_ws_message(Statement& row, std::string_view project) {
+    LiveWsMessage message;
+    require(row.integer(0) > 0 && row.integer(1) > 0 && row.integer(2) > 0 &&
+            row.integer(3) > 0 && row.integer(4) > 0 && row.integer(7) >= 0 &&
+            row.integer(8) >= 0 && row.integer(14) >= 0);
+    message.id = static_cast<std::uint64_t>(row.integer(0));
+    message.project_id = project;
+    message.generation = static_cast<std::uint64_t>(row.integer(1));
+    message.connection_id = static_cast<std::uint64_t>(row.integer(2));
+    message.exchange_id = static_cast<std::uint64_t>(row.integer(3));
+    message.ordinal = static_cast<std::uint64_t>(row.integer(4));
+    message.direction = tag(row.integer(5), LiveWsDirection::origin_to_client);
+    require(row.integer(6) == 0 || row.integer(6) == 1);
+    message.text = row.integer(6) == 1;
+    message.original_size = static_cast<std::uint64_t>(row.integer(7));
+    message.transmitted_size = static_cast<std::uint64_t>(row.integer(8));
+    message.original_availability =
+        tag(row.integer(9), LiveWsAvailability::truncated_by_limit);
+    message.transmitted_availability =
+        tag(row.integer(10), LiveWsAvailability::truncated_by_limit);
+    message.original_content = row.bytes(11);
+    message.transmitted_content = row.bytes(12);
+    message.outcome = tag(row.integer(13), LiveWsOutcome::incomplete);
+    message.started_at = std::chrono::sys_time<std::chrono::milliseconds>{
+        std::chrono::milliseconds{row.integer(14)}};
+    if (!row.is_null(15)) message.duration_ms = row.duration(15);
+    validate_ws_message(message, project);
+    return message;
+}
+} // namespace
+
+LiveWsMessage Project::begin_live_ws(LiveWsMessage message, std::size_t capacity) {
+    validate_ws_message(message, id());
+    require(message.id == 0 && message.outcome == LiveWsOutcome::in_flight &&
+            capacity > 0 && capacity <= 512);
+    auto db = storage->db;
+    Transaction tx(db);
+    const auto parent = journal_row(db, message.exchange_id);
+    require(parent.outcome == LiveOutcome::in_flight &&
+            parent.start.project_id == id() &&
+            parent.start.generation == message.generation &&
+            parent.start.connection_id == message.connection_id &&
+            parent.start.protocol == "HTTP/1.1" &&
+            parent.received_response && parent.received_response->status == 101);
+    while (scalar(db, "SELECT count(*) FROM live_ws_message") >=
+           static_cast<std::int64_t>(capacity)) {
+        std::int64_t oldest_id = 0;
+        {
+            Statement oldest(db, "SELECT id FROM live_ws_message WHERE outcome<>0 "
+                                 "ORDER BY id LIMIT 1");
+            require(oldest.next());
+            oldest_id = oldest.integer(0);
+        }
+        Statement erase(db, "DELETE FROM live_ws_message WHERE id=? AND outcome<>0");
+        erase.number(1, oldest_id);
+        erase.write();
+        require(sqlite3_changes(db) == 1);
+        execute(db, "UPDATE live_ws_meta SET evicted=evicted+1 WHERE id=1");
+    }
+    Statement insert(db, "INSERT INTO live_ws_message("
+                         "generation,connection_id,exchange_id,ordinal,direction,text,"
+                         "original_size,original_availability,original_content,started_at_ms) "
+                         "VALUES(?,?,?,?,?,?,?,?,?,?)");
+    insert.number(1, static_cast<std::int64_t>(message.generation));
+    insert.number(2, static_cast<std::int64_t>(message.connection_id));
+    insert.number(3, static_cast<std::int64_t>(message.exchange_id));
+    insert.number(4, static_cast<std::int64_t>(message.ordinal));
+    insert.number(5, static_cast<int>(message.direction));
+    insert.number(6, message.text ? 1 : 0);
+    insert.number(7, static_cast<std::int64_t>(message.original_size));
+    insert.number(8, static_cast<int>(message.original_availability));
+    insert.blob(9, message.original_content);
+    insert.number(10, message.started_at.time_since_epoch().count());
+    insert.write();
+    require(sqlite3_last_insert_rowid(db) > 0);
+    message.id = static_cast<std::uint64_t>(sqlite3_last_insert_rowid(db));
+    tx.commit();
+    return message;
+}
+
+LiveWsMessage Project::update_live_ws(const LiveWsMessage& message) {
+    validate_ws_message(message, id());
+    require(message.id > 0 && message.outcome != LiveWsOutcome::in_flight);
+    auto db = storage->db;
+    Transaction tx(db);
+    const auto sql = std::string(ws_select) + " WHERE id=?";
+    Statement prior_row(db, sql.c_str());
+    prior_row.number(1, static_cast<std::int64_t>(message.id));
+    require(prior_row.next());
+    const auto prior = read_ws_message(prior_row, id());
+    require(!prior_row.next() && prior.outcome == LiveWsOutcome::in_flight &&
+            prior.id == message.id && prior.project_id == message.project_id &&
+            prior.generation == message.generation &&
+            prior.connection_id == message.connection_id &&
+            prior.exchange_id == message.exchange_id && prior.ordinal == message.ordinal &&
+            prior.direction == message.direction && prior.text == message.text &&
+            prior.original_size == message.original_size &&
+            prior.original_availability == message.original_availability &&
+            prior.original_content == message.original_content &&
+            prior.started_at == message.started_at);
+    Statement update(db, "UPDATE live_ws_message SET transmitted_size=?,"
+                         "transmitted_availability=?,transmitted_content=?,outcome=?,"
+                         "duration_ms=? WHERE id=? AND outcome=0");
+    update.number(1, static_cast<std::int64_t>(message.transmitted_size));
+    update.number(2, static_cast<int>(message.transmitted_availability));
+    update.blob(3, message.transmitted_content);
+    update.number(4, static_cast<int>(message.outcome));
+    if (message.duration_ms) update.real(5, *message.duration_ms);
+    update.number(6, static_cast<std::int64_t>(message.id));
+    update.write();
+    require(sqlite3_changes(db) == 1);
+    tx.commit();
+    return message;
+}
+
+LiveWsSnapshot Project::live_ws_journal() const {
+    auto db = storage->db;
+    LiveWsSnapshot result;
+    const auto evicted = scalar(db, "SELECT evicted FROM live_ws_meta WHERE id=1");
+    require(evicted >= 0 && std::in_range<std::size_t>(evicted));
+    result.evicted = static_cast<std::size_t>(evicted);
+    Statement rows(db, ws_select);
+    std::uint64_t previous = 0;
+    while (rows.next()) {
+        require(result.messages.size() < 512);
+        auto message = read_ws_message(rows, id());
+        require(message.id > previous);
+        previous = message.id;
+        result.messages.push_back(std::move(message));
     }
     return result;
 }
