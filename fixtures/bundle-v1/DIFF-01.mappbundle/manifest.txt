@@ -1,0 +1,7 @@
+mappbundle 1
+profile lines-v1
+options endings=lf-or-crlf,order=sequence,repeats=keep,values=exact
+left left.txt
+right right.txt
+result result.txt
+commentary reviewed commentary.txt

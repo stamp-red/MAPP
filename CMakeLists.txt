@@ -283,6 +283,10 @@ if(BUILD_TESTING)
     add_test(NAME reference COMMAND ${CMAKE_COMMAND}
         "-DREFERENCE=$<TARGET_FILE:mapp_reference>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference.cmake")
 
+    add_executable(mapp_bundle_reference reference/bundle.cpp)
+    add_test(NAME bundle_reference COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/bundle_reference.py" "$<TARGET_FILE:mapp_bundle_reference>")
+
     add_executable(test_alignment tests/alignment.cpp)
     target_link_libraries(test_alignment PRIVATE mapp_compare)
     add_test(NAME binary_reference COMMAND mapp_reference --binary-corpus binary.txt)

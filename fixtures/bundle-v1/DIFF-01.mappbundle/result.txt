@@ -1,0 +1,8 @@
+completion exact
+conclusion different
+left 3
+right 2
+retained 2
+deletions 1
+insertions 0
+The ordered line values differ.
