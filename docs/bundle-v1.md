@@ -135,7 +135,7 @@ Use the same approved [offline report](#read-an-offline-report) for screen and p
 
 Print styles request light paper, repeating table headings, unsplit short rows and page numbers. Pagination and page counters depend on the print engine. Check print preview before sharing and turn off browser-added headers and footers that could include a local path. Keep the approved bundle to verify the result independently.
 
-For a UTF-8 alternative pass `ReportFormat::plain_text` as the fourth argument to `render_report`. Supply the same export mode and current selection. The text version labels every row with its filename, ordinal and ending. A line beginning with `| ` belongs to reviewed commentary. Both formats show backslashes as `\\` and ASCII control bytes as `\xNN`, preserving line feeds between commentary lines. Neither format recovers omitted text when the approval covers only a summary.
+For a UTF-8 alternative pass `ReportFormat::plain_text` as the fourth argument to `render_report`. Supply the same export mode and current selection. The text version labels every row with its filename, ordinal and ending. A line beginning with `| ` belongs to reviewed commentary. Both formats show backslashes as `\\` and ASCII control bytes as `\xNN`, preserving line feeds between commentary lines. NEL (U+0085), LINE SEPARATOR (U+2028) and PARAGRAPH SEPARATOR (U+2029) appear as `\u0085`, `\u2028` and `\u2029` rather than starting a new line. For example, a literal backslash followed by `u2028` appears as `\\u2028`. These display escapes do not change the approved bytes. Neither format recovers omitted text when the approval covers only a summary.
 
 Generate these examples with the [test executable](../tests/bundle_report.cpp) built above.
 

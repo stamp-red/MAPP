@@ -409,7 +409,7 @@ Record the reference version, test data, platforms, expected result and observed
 - [x] [MAP-145] **M4** · Let reviewers organize a local packet by question and include only the approved evidence necessary to reproduce it. [Prepare a review packet](docs/bundle-v1.md#prepare-a-review-packet)
 - [x] [MAP-146] **M4** · Add a read-only recipient experience with a manifest summary, compatibility status and a direct route from each conclusion to its source. [Open a received bundle](docs/desktop.md#open-a-received-bundle)
 - [x] [MAP-147] **M4** · Provide offline print styling, headings, pagination and a plain-text alternative for a reviewed report. [Print a reviewed report](docs/bundle-v1.md#print-a-reviewed-report)
-- [ ] [MAP-216] **M4** · Keep Unicode line and paragraph separators and NEL visible as content in [offline evidence reports](docs/bundle-v1.md#read-an-offline-report). Preserve one labeled logical line per Lines v1 occurrence and the intended line breaks in approved commentary.
+- [x] [MAP-216] **M4** · Keep Unicode line and paragraph separators and NEL visible as content in [offline evidence reports](docs/bundle-v1.md#read-an-offline-report). Preserve one labeled logical line per Lines v1 occurrence and the intended line breaks in approved commentary.
 - [ ] [MAP-148] **M5** · Connect aggregate report measures to a read-only row-level explanation with filters for unpaired, ambiguous and confirmed records.
 - [ ] [MAP-149] **M5** · Include report definitions, row associations, assumptions and attainable examples in portable evidence.
 - [x] [MAP-171] **M4** · Give recipients portable tabular and structured exports with visible selection scope, omissions and a documented schema. [Observation exports](docs/observations-v1.md)

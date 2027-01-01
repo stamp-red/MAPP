@@ -2735,10 +2735,16 @@ void DesktopTest::printReport() {
     auto sequence = [&](std::string prefix, std::string_view ending) {
         std::string text;
         for (int i = 1; i <= 256; ++i) {
-            const auto row = prefix + std::to_string(i);
+            auto row = prefix + std::to_string(i);
+            auto displayed = row;
+            // Keep real separators and literal escape-shaped text in one screen/print row.
+            if (i == 1) {
+                row += "café\u0085\u2028\u2029東京 \\u2028";
+                displayed += "café\\u0085\\u2028\\u2029東京 \\\\u2028";
+            }
             text += row;
             text += ending;
-            expected << QString::fromStdString(row);
+            expected << QString::fromStdString(displayed);
         }
         return text;
     };
@@ -2790,6 +2796,36 @@ void DesktopTest::printReport() {
                 QVERIFY(doc.pageCount() > 2);
                 QVERIFY(previous > 2 * doc.pageSize().height());
             }
+        }
+    }
+
+    // Reviewed notes are available in both modes, with only their intended LF
+    // line breaks. Exercise the same encoded note through screen and print.
+    const FrozenSelection withNote{
+        {"Before-note", include},
+        {"After-note", include},
+        {"first\nnote café\u0085\u2028\u2029東京 \\u0085 \\u2028 \\u2029\nlast", include}};
+    const auto displayedNote = QString::fromStdString(
+        "first\nnote café\\u0085\\u2028\\u2029東京 \\\\u0085 \\\\u2028 \\\\u2029\nlast");
+    for (auto mode : {ExportMode::reproducible, ExportMode::summary}) {
+        ExportReview review;
+        QVERIFY(review.approve(review.prepare(withNote, mode)));
+        const auto report = render_report(review, withNote, mode);
+        QVERIFY(report);
+        for (auto media : {QStringLiteral("screen"), QStringLiteral("print")}) {
+            QTextDocument doc;
+            doc.setMetaInformation(QTextDocument::CssMedia, media);
+            doc.setHtml(QString::fromStdString(*report));
+            if (media == "print")
+                doc.setPageSize({560, 700});
+            else
+                doc.setTextWidth(560);
+            const auto text = doc.toPlainText();
+            QVERIFY(text.contains(displayedNote));
+            QVERIFY(text.contains("Reviewed commentary"));
+            QVERIFY(!text.contains("No commentary is included."));
+            QCOMPARE(text.contains("Before-note"), mode == ExportMode::reproducible);
+            QCOMPARE(text.contains("After-note"), mode == ExportMode::reproducible);
         }
     }
 }
