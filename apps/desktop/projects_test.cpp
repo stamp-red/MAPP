@@ -1,5 +1,6 @@
 #include "backup.hpp"
 #include "collections.hpp"
+#include "mapp/frame.hpp"
 #include "mapp/import_revision.hpp"
 #include "mapp/project.hpp"
 #include "privacy-markers.hpp"
@@ -26,6 +27,7 @@
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollBar>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStatusBar>
@@ -171,6 +173,7 @@ class ProjectTest : public QObject {
     void storageRetention();
     void deleteProject();
     void deletionGuards();
+    void exportPreview();
     void diagnostics();
     void revisionBackup();
     void interruptedBackup();
@@ -2410,6 +2413,232 @@ void ProjectTest::historyFilter() {
     mapp::Project reopened(QFile(path).filesystemFileName(), mapp::Project::Open::existing);
     QCOMPARE(reopened.latest().value(), revision);
     QVERIFY(reopened.load(revision).rows == saved.rows);
+}
+
+void ProjectTest::exportPreview() {
+    using namespace mapp::evidence;
+    const auto left = QByteArray("standard\r\nstandard\nexpress\t\\") + QByteArray("\0", 1) +
+                      QByteArray::fromHex("e2808b");
+    const auto right = QByteArray("standard\nexpress");
+    const auto file = QStringLiteral("delivery.mappbundle");
+    if (qEnvironmentVariableIsSet("MAPP_CHECK_RECIPIENT")) {
+        // This fresh process sees just the exported file in its working directory.
+        QCOMPARE(QDir().entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot),
+                 QStringList{file});
+        const auto data = contents(file);
+        auto inspected = validate_frame(data.toStdString());
+        auto* frame = std::get_if<ValidatedFrame>(&inspected);
+        QVERIFY(frame);
+        QCOMPARE(frame->bundle().members.size(), 5u);
+        QVERIFY(frame->member("left.txt") == left.toStdString());
+        QVERIFY(frame->member("right.txt") == right.toStdString());
+        QVERIFY(frame->member("commentary.txt") == "Check the delivery options.");
+        for (const auto& member : frame->bundle().members)
+            QVERIFY(content_digest(*frame->member(member.name)) == member.sha256);
+        return;
+    }
+
+    applyTheme();
+    QTemporaryDir root, recipient;
+    QVERIFY(root.isValid() && recipient.isValid());
+    const auto settings = root.filePath("preferences.json");
+    Preferences prefs(settings);
+    QVERIFY(prefs.edit("appearance.theme", Scope::user, "", std::string("dark")).isEmpty());
+    const auto path = root.filePath("delivery.db");
+    const auto target = recipient.filePath(file);
+    {
+        mapp::Project db(QFile(path).filesystemFileName());
+        auto source = texts(left.toStdString(), right.toStdString());
+        source.rows.front().evidence = mapp::har::PreservedBytes{"private octets"};
+        const auto revision = db.save(source).value();
+        QVERIFY(
+            db.save_note({revision, 1, 2, {}, "Private name", "Author", "local", "First draft"}));
+        QVERIFY(db.save_note({revision, 2, 1, {}, "Reversed", "Reviewer", "", "Wrong order"}));
+    }
+    Workspace w(prefs);
+    QVERIFY(w.openProject(path));
+    focus(w);
+    auto open = [&] {
+        QTest::keyClick(history(w), Qt::Key_E, Qt::ControlModifier);
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        QCOMPARE(QApplication::activeModalWidget()->objectName(), "exportPreview");
+    };
+    QTest::keyClick(history(w), Qt::Key_A, Qt::AltModifier);
+    QTest::keyClick(history(w), Qt::Key_Down);
+    QTest::keyClick(history(w), Qt::Key_B, Qt::AltModifier);
+    open();
+    auto* dialog = QApplication::activeModalWidget();
+    auto* mode = dialog->findChild<QComboBox*>("exportMode");
+    auto* a = dialog->findChild<QCheckBox*>("exportA");
+    auto* b = dialog->findChild<QCheckBox*>("exportB");
+    auto* annotation = dialog->findChild<QComboBox*>("exportAnnotation");
+    auto* note = dialog->findChild<QPlainTextEdit*>("exportCommentary");
+    auto* destination = dialog->findChild<QLineEdit*>("exportPath");
+    auto* prepare = dialog->findChild<QPushButton*>("previewExport");
+    auto* approve = dialog->findChild<QCheckBox*>("approveExport");
+    auto* save = dialog->findChild<QPushButton*>("saveExport");
+    auto* explanation = dialog->findChild<QLabel*>("exportExplanation");
+    auto* inventory = dialog->findChild<QTreeWidget*>();
+    auto* content = dialog->findChild<QPlainTextEdit*>("recipientContents");
+    auto* exact = dialog->findChild<QCheckBox*>("escapedBytes");
+    QVERIFY(mode && a && b && annotation && note && destination && prepare && approve && save &&
+            explanation && inventory && content && exact);
+    QVERIFY(!a->isChecked() && !b->isChecked() && !approve->isEnabled() && !save->isEnabled());
+    QCOMPARE(annotation->count(), 3);
+    QCOMPARE(annotation->currentIndex(), 0);
+    destination->setText(target);
+    QTest::keyClick(destination, Qt::Key_Return);
+    QVERIFY(explanation->text().contains("Both approved sequences are missing"));
+    QVERIFY(!approve->isEnabled());
+    a->click();
+    b->click();
+    prepare->click();
+    QCOMPARE(inventory->topLevelItemCount(), 5);
+    QVERIFY(!content->toPlainText().contains("commentary.txt"));
+    annotation->setCurrentIndex(1);
+    prepare->click();
+    QVERIFY(!approve->isEnabled());
+    annotation->setCurrentIndex(2);
+    QCOMPARE(note->toPlainText(), "First draft");
+    prepare->click();
+    approve->click();
+    QVERIFY(save->isEnabled());
+    note->setPlainText("Check the delivery options.");
+    QVERIFY(!approve->isEnabled() && !approve->isChecked() && !save->isEnabled());
+    QCOMPARE(inventory->topLevelItemCount(), 0);
+    QVERIFY(content->toPlainText().isEmpty() && !QFile::exists(target));
+
+    // Publication independently rechecks even a missed edit notification.
+    prepare->click();
+    approve->click();
+    {
+        const QSignalBlocker noEvents(note);
+        note->setPlainText("Changed without a signal");
+    }
+    save->click();
+    QVERIFY(!QFile::exists(target) && !approve->isChecked() && !save->isEnabled());
+    note->setPlainText("Check the delivery options.");
+
+    auto blocked = [&](const QString& name) {
+        destination->setText(name);
+        prepare->click();
+        approve->click();
+        save->click();
+        QVERIFY(dialog->isVisible());
+        QVERIFY(explanation->text().contains("Cannot save"));
+        QVERIFY(!save->isEnabled());
+    };
+    const auto occupied = root.filePath(file);
+    writeFile(occupied, "original");
+    blocked(occupied);
+    QCOMPARE(contents(occupied), "original");
+    QVERIFY(QDir().mkpath(settings + ".reviews"));
+    const auto reserved = settings + ".reviews/" + file;
+    blocked(reserved);
+    QVERIFY(!QFile::exists(reserved));
+    blocked(path);
+
+    destination->setText(QDir::root().filePath("Exports/" + file));
+    prepare->click();
+    QCOMPARE(inventory->topLevelItemCount(), 6);
+    inventory->setCurrentItem(inventory->topLevelItem(4));
+    exact->click();
+    if (const auto folder = qEnvironmentVariable("MAPP_SHOTS"); !folder.isEmpty()) {
+        QTest::qWait(60);
+        QVERIFY(dialog->grab().save(folder + "/export-preview.png"));
+    }
+    exact->click();
+    approve->click();
+    destination->setText(target);
+    QVERIFY(!save->isEnabled() && !approve->isEnabled());
+    prepare->click();
+    QVERIFY(dialog->findChild<QLabel*>("recipientTitle")->text().contains(file));
+    QVERIFY(exact->isChecked());
+    QVERIFY(content->toPlainText().startsWith("mapp-frame\\x201\\n\nentries\\x205\\n\n"));
+    inventory->setCurrentItem(inventory->topLevelItem(2));
+    QCOMPARE(content->toPlainText(),
+             "standard\\r\\n\nstandard\\n\nexpress\\t\\\\\\x00\\xe2\\x80\\x8b");
+    exact->click();
+    const QStringList names{"Frame inventory", "manifest.txt", "left.txt",
+                            "right.txt",       "result.txt",   "commentary.txt"};
+    QList<QByteArray> preview;
+    QByteArray full;
+    for (int i = 0; i < names.size(); ++i) {
+        auto* item = inventory->topLevelItem(i);
+        inventory->setCurrentItem(item);
+        QCOMPARE(item->text(0), names[i]);
+        QCOMPARE(item->text(1).toLongLong(), full.size());
+        const auto data = item->data(0, Qt::UserRole).toByteArray();
+        QCOMPARE(item->text(2).toLongLong(), data.size());
+        if (i)
+            QCOMPARE(dialog->findChild<QLabel*>("partDigest")->text(),
+                     "SHA-256  " +
+                         QString::fromStdString(content_digest(data.toStdString()).value()));
+        if (i != 2) // The text view normalizes the CRLF tested in escaped mode.
+            QCOMPARE(content->toPlainText().toUtf8(), data);
+        preview.append(data);
+        full += data;
+    }
+    QVERIFY(!full.contains("First draft") && !full.contains("Private name") &&
+            !full.contains("Author") && !full.contains("Local comparison") &&
+            !full.contains("delivery.db") && !full.contains("private octets") &&
+            !full.contains("Wrong order"));
+    QVERIFY(!QFile::exists(target));
+    QTest::keyClick(approve, Qt::Key_Space);
+    QTest::keyClick(save, Qt::Key_Space);
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    QCOMPARE(contents(target), full);
+    auto inspected = validate_frame(contents(target).toStdString());
+    auto* frame = std::get_if<ValidatedFrame>(&inspected);
+    QVERIFY(frame);
+    QCOMPARE(frame->bundle().members.size(), names.size() - 1);
+    int index = 1;
+    for (const auto& member : frame->bundle().members) {
+        QCOMPARE(QString::fromStdString(member.name), names[index]);
+        QCOMPARE(QByteArray::fromStdString(std::string(*frame->member(member.name))),
+                 preview[index]);
+        ++index;
+    }
+    QProcess reader;
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.insert("MAPP_CHECK_RECIPIENT", "1");
+    reader.setProcessEnvironment(environment);
+    reader.setWorkingDirectory(recipient.path());
+    reader.start(QCoreApplication::applicationFilePath(), {"exportPreview"});
+    QVERIFY(reader.waitForFinished());
+    QCOMPARE(reader.exitStatus(), QProcess::NormalExit);
+    QVERIFY2(reader.exitCode() == 0, reader.readAllStandardOutput().constData());
+
+    focus(w);
+    open();
+    dialog = QApplication::activeModalWidget();
+    dialog->findChild<QComboBox*>("exportAnnotation")->setCurrentIndex(2);
+    QCOMPARE(dialog->findChild<QPlainTextEdit*>("exportCommentary")->toPlainText(), "First draft");
+    dialog->findChild<QComboBox*>("exportAnnotation")->setCurrentIndex(0);
+    dialog->findChild<QCheckBox*>("exportA")->click();
+    const auto summaryPath = root.filePath("summary.txt");
+    dialog->findChild<QLineEdit*>("exportPath")->setText(summaryPath);
+    prepare = dialog->findChild<QPushButton*>("previewExport");
+    prepare->click();
+    QVERIFY(!dialog->findChild<QCheckBox*>("approveExport")->isEnabled());
+    mode = dialog->findChild<QComboBox*>("exportMode");
+    mode->setCurrentIndex(1);
+    prepare->click();
+    QVERIFY(dialog->findChild<QLabel*>("exportExplanation")->text().contains("conclusion changed"));
+    dialog->findChild<QCheckBox*>("escapedBytes")->click();
+    const auto summary =
+        dialog->findChild<QPlainTextEdit*>("recipientContents")->toPlainText().toUtf8();
+    QVERIFY(summary.contains("conclusion unknown"));
+    QVERIFY(!summary.contains("standard") && !summary.contains("Local comparison") &&
+            !summary.contains("First draft"));
+    dialog->findChild<QCheckBox*>("approveExport")->click();
+    dialog->findChild<QPushButton*>("saveExport")->click();
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    QCOMPARE(contents(summaryPath), summary);
+    focus(w);
+    open();
+    w.showSource(texts("new", "source"), {"other", 2}, "Replacement");
+    QTRY_VERIFY(!QApplication::activeModalWidget());
 }
 
 void ProjectTest::diagnostics() {

@@ -53,6 +53,7 @@ class Workspace final : public QMainWindow {
     enum class ImportFailure { none, textLimit, retention, largeStart, largeRead };
     ImportFailure importFailure = ImportFailure::none;
     void reviewDiagnostics();
+    void reviewExport();
     QLabel* visible;
     void settingsDialog();
     void showPreferences();
