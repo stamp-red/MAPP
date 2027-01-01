@@ -49,6 +49,7 @@ constexpr std::size_t max_header_bytes = 64 * 1024;
 // Transfer limits are independent of the capture policy. Each direction has
 // one fixed body buffer and the next read waits for the preceding write.
 constexpr std::size_t transfer_chunk_bytes = 16 * 1024;
+constexpr std::size_t max_intercept_body_bytes = 1024 * 1024;
 constexpr std::uint64_t max_transfer_body_bytes = 128 * 1024 * 1024;
 constexpr std::size_t max_buffered_forwarding_connections = 16;
 std::atomic<std::uint64_t> next_intercept_id{1};
@@ -283,6 +284,67 @@ std::string lower_ascii(std::string_view value) {
     return result;
 }
 
+template <class Message> bool unambiguous_framing(const Message& request);
+bool unsafe_connection_nominations(const http::fields& fields);
+
+bool editable_header_name(std::string_view name) {
+    if (name.empty() || name.size() > 128)
+        return false;
+    for (unsigned char c : name) {
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+              (c >= '0' && c <= '9') ||
+              std::string_view{"!#$%&'*+-.^_`|~"}.find(static_cast<char>(c)) !=
+                  std::string_view::npos))
+            return false;
+    }
+    const auto lower = lower_ascii(name);
+    // Routing, authentication to this proxy, hop semantics and framing are
+    // frozen after access and scope admission. Body replacement rebuilds CL.
+    for (auto locked : {"host", "proxy-authorization", "proxy-authenticate",
+                        "content-length", "transfer-encoding", "trailer", "connection",
+                        "proxy-connection", "keep-alive", "upgrade", "te", "expect",
+                        "content-encoding", "content-range"}) {
+        if (lower == locked)
+            return false;
+    }
+    return true;
+}
+
+bool editable_header_value(std::string_view value) {
+    return value.size() <= 4096 &&
+           std::all_of(value.begin(), value.end(),
+                       [](unsigned char c) { return c == '\t' || (c >= 0x20 && c <= 0x7e); });
+}
+
+std::vector<std::pair<std::string, std::string>> locked_fields(const http::fields& fields) {
+    std::vector<std::pair<std::string, std::string>> answer;
+    for (const auto& field : fields) {
+        const std::string name(field.name_string().data(), field.name_string().size());
+        if (!editable_header_name(name))
+            answer.emplace_back(lower_ascii(name),
+                                std::string(field.value().data(), field.value().size()));
+    }
+    std::sort(answer.begin(), answer.end());
+    return answer;
+}
+
+template <class Message>
+bool valid_edited_header(Message& candidate, const Message& previous) {
+    if (candidate.version() != previous.version() ||
+        locked_fields(candidate.base()) != locked_fields(previous.base()) ||
+        !unambiguous_framing(candidate) || unsafe_connection_nominations(candidate.base()))
+        return false;
+    for (const auto& field : candidate.base()) {
+        const std::string_view name(field.name_string().data(), field.name_string().size());
+        const std::string_view value(field.value().data(), field.value().size());
+        if (!editable_header_value(value) ||
+            (editable_header_name(name) && name.size() > 128))
+            return false;
+    }
+    std::string wire;
+    return serialize_queued_header(candidate, wire);
+}
+
 // HTTP/1.1 framing fields are checked before any origin dial. Repeated
 // Content-Length or mixed Content-Length/Transfer-Encoding is rejected even
 // if a parser could otherwise choose one interpretation.
@@ -424,6 +486,7 @@ struct Session : std::enable_shared_from_this<Session> {
     const std::chrono::milliseconds idle_timeout;
     std::optional<std::uint64_t> intercept_id;
     std::chrono::steady_clock::time_point paused_at{};
+    std::optional<mapp::LiveOutcome> pause_failure_outcome;
     ScopePhase intercept_phase = ScopePhase::request;
     std::shared_ptr<const AccessGate> access;
     std::shared_ptr<const ScopePolicy> scope;
@@ -436,6 +499,8 @@ struct Session : std::enable_shared_from_this<Session> {
     beast::flat_buffer upstream_buffer;
     std::unique_ptr<http::request_parser<http::buffer_body>> request_parser;
     std::unique_ptr<Request> request;
+    std::unique_ptr<Request> request_source;
+    std::unique_ptr<Request> request_original_metadata;
     std::unique_ptr<http::request_serializer<http::dynamic_body>> request_serializer;
     std::unique_ptr<http::response<http::empty_body>> continue_response;
     std::optional<Authorization> authorized_request;
@@ -443,6 +508,12 @@ struct Session : std::enable_shared_from_this<Session> {
     http::fields outbound_trailers;
     std::unique_ptr<http::response_parser<http::buffer_body>> response_parser;
     std::unique_ptr<Response> response;
+    std::unique_ptr<Response> response_source;
+    std::unique_ptr<Response> response_origin_metadata;
+    bool body_preparing = false;
+    bool body_ready = false;
+    std::string source_body;
+    std::string staged_body;
     std::vector<mapp::LiveHeader> origin_response_headers;
     bool origin_response_headers_set = false;
     std::unique_ptr<http::response_serializer<http::dynamic_body>> response_serializer;
@@ -503,6 +574,10 @@ struct Session : std::enable_shared_from_this<Session> {
     void begin_pause(std::uint64_t queue_id, ScopePhase phase,
                      std::chrono::milliseconds timeout);
     void resolve_pause(InterceptDecision decision, mapp::LiveOutcome outcome);
+    [[nodiscard]] bool can_prepare_body() const;
+    void read_prepared_body();
+    void write_prepared_request_body();
+    void write_prepared_response_body();
     void connect_origin();
     void connect_authorized_origin(void (Session::*on_ready)());
     void connect_tunnel();
@@ -832,6 +907,8 @@ bool Run::resolve_intercept(std::uint64_t id, InterceptDecision decision,
     if (found == pending_intercepts.end())
         return false;
     auto session = found->second.session.lock();
+    if (decision == InterceptDecision::forward && session && session->body_preparing)
+        return false;
     forget_intercept(id);
     if (session && !session->closed) {
         if (decision == InterceptDecision::forward && !accepting) {
@@ -857,8 +934,9 @@ std::size_t Run::resolve_all_intercepts(InterceptDecision decision,
     std::size_t resolved = 0;
     while (!pending_intercepts.empty()) {
         const auto id = pending_intercepts.begin()->first;
-        if (resolve_intercept(id, decision, outcome))
-            ++resolved;
+        if (!resolve_intercept(id, decision, outcome))
+            break;
+        ++resolved;
     }
     return resolved;
 }
@@ -952,6 +1030,17 @@ void Session::begin_pause(std::uint64_t queue_id, ScopePhase phase,
     intercept_id = queue_id;
     paused_at = std::chrono::steady_clock::now();
     intercept_phase = phase;
+    body_preparing = false;
+    body_ready = false;
+    source_body.clear();
+    staged_body.clear();
+    if (phase == ScopePhase::request && request) {
+        request_source = std::make_unique<Request>();
+        request_source->base() = request->base();
+    } else if (phase == ScopePhase::response && response) {
+        response_source = std::make_unique<Response>();
+        response_source->base() = response->base();
+    }
     timer.cancel();
     intercept_timer.expires_after(timeout);
     auto self = shared_from_this();
@@ -992,6 +1081,103 @@ void Session::resolve_pause(InterceptDecision decision, mapp::LiveOutcome outcom
         }
     } else {
         write_response(false);
+    }
+}
+
+bool Session::can_prepare_body() const {
+    if (!intercept_id || closed)
+        return false;
+    if (intercept_phase == ScopePhase::request) {
+        if (!request || !request_parser || request->chunked() || !trailer_names.empty())
+            return false;
+        const auto length = declared_content_length(*request);
+        return (length && *length <= max_intercept_body_bytes) || request_parser->is_done();
+    }
+    if (!response || !response_parser || !response_origin_metadata || head_request ||
+        response->chunked() ||
+        !response_trailer_names.empty() || response->result() == http::status::no_content ||
+        response->result() == http::status::not_modified ||
+        response->result() == http::status::reset_content)
+        return false;
+    const auto media = response_origin_metadata->base()[http::field::content_type];
+    if (lower_ascii(std::string_view(media.data(), media.size())).starts_with("text/event-stream"))
+        return false;
+    const auto length = declared_content_length(*response);
+    return (length && *length <= max_intercept_body_bytes) || response_parser->is_done();
+}
+
+void Session::read_prepared_body() {
+    if (closed || !intercept_id || !body_preparing)
+        return;
+    const bool is_request = intercept_phase == ScopePhase::request;
+    if ((is_request && request_parser->is_done()) ||
+        (!is_request && response_parser->is_done())) {
+        body_preparing = false;
+        body_ready = true;
+        staged_body = source_body;
+        if (is_request)
+            capture_original_request(true);
+        else
+            capture_received_response(*response, true);
+        return;
+    }
+    auto self = shared_from_this();
+    if (is_request) {
+        auto& body = request_parser->get().body();
+        body.data = request_bytes.data();
+        body.size = request_bytes.size();
+        with_client_stream([&](auto& stream) {
+            http::async_read_some(stream, client_buffer, *request_parser,
+                [self](const ErrorCode& error, std::size_t) {
+                    if (self->closed || !self->intercept_id || !self->body_preparing)
+                        return;
+                    const auto size = self->request_bytes.size() -
+                                      self->request_parser->get().body().size;
+                    if (size > max_intercept_body_bytes - self->source_body.size()) {
+                        self->pause_failure_outcome = mapp::LiveOutcome::incomplete;
+                        self->close();
+                        return;
+                    }
+                    self->source_body.append(self->request_bytes.data(), size);
+                    self->request_observed += size;
+                    if (error && error != http::error::need_buffer &&
+                        !(error == http::error::end_of_stream && self->request_parser->is_done())) {
+                        self->pause_failure_outcome = mapp::LiveOutcome::incomplete;
+                        self->close();
+                        return;
+                    }
+                    self->read_prepared_body();
+                });
+        });
+    } else {
+        auto& body = response_parser->get().body();
+        body.data = response_bytes.data();
+        body.size = response_bytes.size();
+        with_upstream_stream([&](auto& stream) {
+            http::async_read_some(stream, upstream_buffer, *response_parser,
+                [self](const ErrorCode& error, std::size_t) {
+                    if (self->closed || !self->intercept_id || !self->body_preparing)
+                        return;
+                    const auto size = self->response_bytes.size() -
+                                      self->response_parser->get().body().size;
+                    if (size > max_intercept_body_bytes - self->source_body.size()) {
+                        self->pause_failure_outcome = mapp::LiveOutcome::incomplete;
+                        self->capture_received_response(*self->response, false);
+                        self->close();
+                        return;
+                    }
+                    self->source_body.append(self->response_bytes.data(), size);
+                    self->response_observed += size;
+                    if (error && error != http::error::need_buffer &&
+                        !(error == http::error::end_of_stream && self->response_parser->is_done())) {
+                        self->pause_failure_outcome = mapp::LiveOutcome::incomplete;
+                        self->capture_received_response(*self->response, false);
+                        self->close();
+                        return;
+                    }
+                    self->read_prepared_body();
+                });
+        });
     }
 }
 
@@ -1213,9 +1399,11 @@ void Session::note_capture_failure(bool admission) {
 }
 
 bool Session::admit_capture() {
-    if (!capture || !capture_allowed)
-        return true;
     try {
+        request_original_metadata = std::make_unique<Request>();
+        request_original_metadata->base() = request->base();
+        if (!capture || !capture_allowed)
+            return true;
         mapp::LiveExchangeStart start;
         start.project_id = project_id;
         start.generation = generation;
@@ -1246,7 +1434,9 @@ void Session::capture_original_request(bool complete_body) {
         return;
     try {
         capture->request_observed(*exchange_id,
-                                  capture_body(*request, request_observed, complete_body));
+                                  capture_body(request_original_metadata ? *request_original_metadata
+                                                                         : *request,
+                                               request_observed, complete_body));
         last_original_capture = request_observed;
     } catch (...) {
         capture_gap = true;
@@ -1275,9 +1465,10 @@ void Session::capture_received_response(const Response& origin, bool complete_bo
     if (!capture || !exchange_id || capture_gap)
         return;
     try {
-        const bool no_body = head_request || origin.result() == http::status::no_content ||
-                             origin.result() == http::status::not_modified;
-        auto received = capture_response(origin, response_observed, complete_body, no_body);
+        const auto& observed = response_origin_metadata ? *response_origin_metadata : origin;
+        const bool no_body = head_request || observed.result() == http::status::no_content ||
+                             observed.result() == http::status::not_modified;
+        auto received = capture_response(observed, response_observed, complete_body, no_body);
         if (!origin_response_headers_set) {
             origin_response_headers = std::move(received.headers);
             if (response_capture_excluded)
@@ -1931,8 +2122,37 @@ void Session::write_origin_request() {
                 self->request_header_sent = true;
                 if (self->trailer_names.empty())
                     self->capture_transmitted_request(false);
-                self->stream_request_body();
+                if (self->body_ready)
+                    self->write_prepared_request_body();
+                else
+                    self->stream_request_body();
             });
+    });
+}
+
+void Session::write_prepared_request_body() {
+    auto self = shared_from_this();
+    const auto complete = [self](const ErrorCode& error, std::size_t transferred) {
+        if (self->closed)
+            return;
+        self->request_sent = (std::min)(transferred, self->staged_body.size());
+        if (error || self->request_sent != self->staged_body.size()) {
+            self->close();
+            return;
+        }
+        self->capture_original_request(true);
+        self->capture_transmitted_request();
+        self->request_parser.reset();
+        self->request_header_sent = false;
+        self->read_response();
+    };
+    if (staged_body.empty()) {
+        complete({}, 0);
+        return;
+    }
+    refresh_idle_timer();
+    with_upstream_stream([&](auto& stream) {
+        asio::async_write(stream, asio::buffer(staged_body), complete);
     });
 }
 
@@ -2043,6 +2263,12 @@ void Session::finish_request_stream() {
 void Session::read_response() {
     if (closed)
         return;
+    body_preparing = false;
+    body_ready = false;
+    source_body.clear();
+    staged_body.clear();
+    response_source.reset();
+    response_origin_metadata.reset();
     response_trailer_names.clear();
     outbound_response_trailers.clear();
     origin_response_headers.clear();
@@ -2093,6 +2319,8 @@ void Session::handle_response_header() {
     }
     response = std::make_unique<Response>();
     response->base() = header.base();
+    response_origin_metadata = std::make_unique<Response>();
+    response_origin_metadata->base() = response->base();
     if (scope && header.result_int() >= 200 && capture_allowed) {
         const auto decision = scope->evaluate(ScopeKind::capture, ScopePhase::response,
                                                project_id, generation,
@@ -2165,8 +2393,35 @@ void Session::write_response(bool interim) {
                     self->response_sent(true);
                     return;
                 }
-                self->stream_response_body();
+                if (self->body_ready)
+                    self->write_prepared_response_body();
+                else
+                    self->stream_response_body();
             });
+    });
+}
+
+void Session::write_prepared_response_body() {
+    auto self = shared_from_this();
+    const auto complete = [self](const ErrorCode& error, std::size_t transferred) {
+        if (self->closed)
+            return;
+        self->response_sent_bytes = (std::min)(transferred, self->staged_body.size());
+        if (error || self->response_sent_bytes != self->staged_body.size()) {
+            self->close();
+            return;
+        }
+        self->capture_received_response(*self->response, true);
+        self->response_parser.reset();
+        self->response_sent(false);
+    };
+    if (staged_body.empty()) {
+        complete({}, 0);
+        return;
+    }
+    refresh_idle_timer();
+    with_client_stream([&](auto& stream) {
+        asio::async_write(stream, asio::buffer(staged_body), complete);
     });
 }
 
@@ -2295,6 +2550,14 @@ void Session::response_sent(bool interim) {
     // Read-ahead from this origin must not be interpreted as the next
     // authorized request's response, which uses a fresh origin connection.
     upstream_buffer.consume(upstream_buffer.size());
+    body_preparing = false;
+    body_ready = false;
+    source_body.clear();
+    staged_body.clear();
+    request_source.reset();
+    response_source.reset();
+    request_original_metadata.reset();
+    response_origin_metadata.reset();
     request.reset();
     auto run = owner.lock();
     if (client_keep_alive && run && run->accepting) {
@@ -2362,10 +2625,11 @@ void Session::close() {
         capture_transmitted_request(false);
     if (response_header_sent && response) {
         if (response_parser)
-            capture_received_response(*response, false);
+            capture_received_response(*response, body_ready && response_parser->is_done());
         capture_delivered_response(false);
     }
-    finish_capture(was_paused ? mapp::LiveOutcome::cancelled : mapp::LiveOutcome::incomplete);
+    finish_capture(pause_failure_outcome.value_or(
+        was_paused ? mapp::LiveOutcome::cancelled : mapp::LiveOutcome::incomplete));
     if (tunnel_active) {
         tunnel_active = false;
         if (auto run = owner.lock())
@@ -2797,6 +3061,315 @@ QueuedRawResult Listener::read_queued_raw(const std::string& project_id,
     return *result;
 }
 
+InterceptView Listener::view_interception(const std::string& project_id,
+                                           std::uint64_t generation,
+                                           std::uint64_t item_id,
+                                           std::uint64_t expected_revision) const {
+    std::shared_ptr<Run> run;
+    {
+        std::lock_guard lock(impl_->state_mutex);
+        if (impl_->snapshot.state != ListenerState::running || !impl_->run)
+            return {InterceptEditError::not_running};
+        if (impl_->snapshot.project_id != project_id ||
+            impl_->snapshot.generation != generation)
+            return {InterceptEditError::stale_generation};
+        run = impl_->run;
+    }
+    auto result = std::make_shared<InterceptView>();
+    if (!run->intercept_on_worker([=](Run& owned) {
+            if (!owned.accepting || owned.project_id != project_id ||
+                owned.generation != generation) {
+                result->error = InterceptEditError::stale_generation;
+                return;
+            }
+            const auto found = owned.pending_intercepts.find(item_id);
+            if (found == owned.pending_intercepts.end()) {
+                result->error = InterceptEditError::not_found;
+                return;
+            }
+            const auto session = found->second.session.lock();
+            if (!session || session->closed || session->intercept_id != item_id ||
+                session->project_id != project_id || session->generation != generation) {
+                result->error = InterceptEditError::not_found;
+                return;
+            }
+            if (found->second.item.revision != expected_revision) {
+                result->error = InterceptEditError::stale_revision;
+                return;
+            }
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - session->paused_at);
+            if (elapsed >= owned.intercept_timeout || elapsed >= std::chrono::seconds{30}) {
+                result->error = InterceptEditError::not_found;
+                return;
+            }
+            bool good = false;
+            if (found->second.item.phase == ScopePhase::request && session->request_source &&
+                session->request)
+                good = serialize_queued_header(*session->request_source, result->source_header) &&
+                       serialize_queued_header(*session->request, result->staged_header);
+            if (found->second.item.phase == ScopePhase::response && session->response_source &&
+                session->response)
+                good = serialize_queued_header(*session->response_source, result->source_header) &&
+                       serialize_queued_header(*session->response, result->staged_header);
+            if (!good) {
+                result->error = InterceptEditError::unavailable;
+                return;
+            }
+            result->revision = found->second.item.revision;
+            result->display_ttl = (std::min)(owned.intercept_timeout - elapsed,
+                                              std::chrono::milliseconds{30000} - elapsed);
+            result->body_ready = session->body_ready;
+            result->body_preparing = session->body_preparing;
+            if (session->body_ready) {
+                result->source_body = session->source_body;
+                result->staged_body = session->staged_body;
+            }
+        }))
+        return {InterceptEditError::worker_unavailable};
+    return *result;
+}
+
+InterceptEditResult Listener::prepare_intercept_body(const std::string& project_id,
+                                                     std::uint64_t generation,
+                                                     std::uint64_t item_id,
+                                                     std::uint64_t expected_revision) {
+    std::shared_ptr<Run> run;
+    {
+        std::lock_guard lock(impl_->state_mutex);
+        if (impl_->snapshot.state != ListenerState::running || !impl_->run)
+            return {.error = InterceptEditError::not_running};
+        if (impl_->snapshot.project_id != project_id ||
+            impl_->snapshot.generation != generation)
+            return {.error = InterceptEditError::stale_generation};
+        run = impl_->run;
+    }
+    auto result = std::make_shared<InterceptEditResult>();
+    if (!run->intercept_on_worker([=](Run& owned) {
+            const auto found = owned.pending_intercepts.find(item_id);
+            if (!owned.accepting || owned.project_id != project_id ||
+                owned.generation != generation) {
+                result->error = InterceptEditError::stale_generation;
+                return;
+            }
+            if (found == owned.pending_intercepts.end()) {
+                result->error = InterceptEditError::not_found;
+                return;
+            }
+            const auto session = found->second.session.lock();
+            if (!session || session->closed || session->intercept_id != item_id ||
+                session->project_id != project_id || session->generation != generation) {
+                result->error = InterceptEditError::not_found;
+                return;
+            }
+            if (found->second.item.revision != expected_revision) {
+                result->error = InterceptEditError::stale_revision;
+                return;
+            }
+            result->revision = found->second.item.revision;
+            result->body_ready = session->body_ready;
+            if (session->body_ready || session->body_preparing)
+                return;
+            if (!session->can_prepare_body()) {
+                const auto length = found->second.item.phase == ScopePhase::request
+                    ? declared_content_length(*session->request)
+                    : declared_content_length(*session->response);
+                result->error = length && *length > max_intercept_body_bytes
+                    ? InterceptEditError::resource_limit : InterceptEditError::unavailable;
+                return;
+            }
+            const auto expected = found->second.item.phase == ScopePhase::request
+                ? declared_content_length(*session->request)
+                : declared_content_length(*session->response);
+            try {
+                session->source_body.reserve(static_cast<std::size_t>(expected.value_or(0)));
+                session->staged_body.reserve(static_cast<std::size_t>(expected.value_or(0)));
+            } catch (...) {
+                result->error = InterceptEditError::resource_limit;
+                return;
+            }
+            session->body_preparing = true;
+            session->read_prepared_body();
+            result->body_ready = session->body_ready;
+        }))
+        return {.error = InterceptEditError::worker_unavailable};
+    return *result;
+}
+
+InterceptEditResult Listener::edit_interception(const std::string& project_id,
+                                                std::uint64_t generation,
+                                                std::uint64_t item_id,
+                                                std::uint64_t expected_revision,
+                                                const InterceptEdit& edit) {
+    if (edit.value.size() > max_intercept_body_bytes || edit.name.size() > 128)
+        return {.error = InterceptEditError::resource_limit};
+    std::shared_ptr<Run> run;
+    {
+        std::lock_guard lock(impl_->state_mutex);
+        if (impl_->snapshot.state != ListenerState::running || !impl_->run)
+            return {.error = InterceptEditError::not_running};
+        if (impl_->snapshot.project_id != project_id ||
+            impl_->snapshot.generation != generation)
+            return {.error = InterceptEditError::stale_generation};
+        run = impl_->run;
+    }
+    auto result = std::make_shared<InterceptEditResult>();
+    if (!run->intercept_on_worker([=](Run& owned) {
+            if (!owned.accepting || owned.project_id != project_id ||
+                owned.generation != generation) {
+                result->error = InterceptEditError::stale_generation;
+                return;
+            }
+            const auto found = owned.pending_intercepts.find(item_id);
+            if (found == owned.pending_intercepts.end()) {
+                result->error = InterceptEditError::not_found;
+                return;
+            }
+            const auto session = found->second.session.lock();
+            if (!session || session->closed || session->intercept_id != item_id ||
+                session->project_id != project_id || session->generation != generation) {
+                result->error = InterceptEditError::not_found;
+                return;
+            }
+            if (found->second.item.revision != expected_revision) {
+                result->error = InterceptEditError::stale_revision;
+                return;
+            }
+            const auto elapsed = std::chrono::steady_clock::now() - session->paused_at;
+            if (elapsed >= owned.intercept_timeout || elapsed >= std::chrono::seconds{30}) {
+                result->error = InterceptEditError::not_found;
+                return;
+            }
+            const bool is_request = found->second.item.phase == ScopePhase::request;
+            const bool original_no_body = !is_request &&
+                (!session->response_origin_metadata || session->head_request ||
+                 session->response_origin_metadata->result() == http::status::no_content ||
+                 session->response_origin_metadata->result() == http::status::reset_content ||
+                 session->response_origin_metadata->result() == http::status::not_modified);
+            if ((is_request && (!session->request || !session->request_source)) ||
+                (!is_request && (!session->response || !session->response_source))) {
+                result->error = InterceptEditError::unavailable;
+                return;
+            }
+            if (edit.kind == InterceptEditKind::replace_body && !session->body_ready) {
+                result->error = InterceptEditError::unavailable;
+                return;
+            }
+            if ((edit.kind == InterceptEditKind::set_header ||
+                 edit.kind == InterceptEditKind::remove_header) &&
+                (!editable_header_name(edit.name) ||
+                 (edit.kind == InterceptEditKind::set_header &&
+                  !editable_header_value(edit.value)))) {
+                result->error = InterceptEditError::invalid_edit;
+                return;
+            }
+            if (edit.kind == InterceptEditKind::set_status &&
+                (is_request || original_no_body || edit.status < 200 || edit.status > 599 ||
+                 edit.status == 204 || edit.status == 205 || edit.status == 206 ||
+                 edit.status == 304 ||
+                 session->response->base().count(http::field::content_range))) {
+                result->error = InterceptEditError::invalid_edit;
+                return;
+            }
+            std::string next_body;
+            if (edit.kind == InterceptEditKind::replace_body)
+                next_body = edit.value;
+            else if (edit.kind == InterceptEditKind::revert && session->body_ready)
+                next_body = session->source_body;
+            auto apply = [&](auto& candidate, const auto& previous, const auto& source) {
+                using Message = std::decay_t<decltype(candidate)>;
+                if (edit.kind == InterceptEditKind::set_header)
+                    candidate.set(beast::string_view(edit.name.data(), edit.name.size()),
+                                  beast::string_view(edit.value.data(), edit.value.size()));
+                else if (edit.kind == InterceptEditKind::remove_header)
+                    candidate.erase(beast::string_view(edit.name.data(), edit.name.size()));
+                else if (edit.kind == InterceptEditKind::set_status) {
+                    if constexpr (std::is_same_v<Message, Response>)
+                        candidate.result(static_cast<http::status>(edit.status));
+                    else
+                        return false;
+                } else if (edit.kind == InterceptEditKind::replace_body) {
+                    if (candidate.base().count(http::field::content_range))
+                        return false;
+                    candidate.content_length(edit.value.size());
+                    candidate.erase(http::field::content_encoding);
+                    candidate.erase("Content-MD5");
+                    candidate.erase("Digest");
+                    candidate.erase("Content-Digest");
+                    candidate.erase("Repr-Digest");
+                    candidate.erase(http::field::etag);
+                } else if (edit.kind == InterceptEditKind::raw_header) {
+                    if (edit.value.size() < 4 ||
+                        edit.value.substr(edit.value.size() - 4) != "\r\n\r\n" ||
+                        edit.value.size() > max_header_bytes)
+                        return false;
+                    http::parser<std::is_same_v<Message, Request>, http::dynamic_body> parser;
+                    parser.header_limit(max_header_bytes);
+                    ErrorCode error;
+                    const auto used = parser.put(asio::buffer(edit.value), error);
+                    if (error || used != edit.value.size() || !parser.is_header_done())
+                        return false;
+                    if constexpr (std::is_same_v<Message, Request>) {
+                        if (parser.get().method() != previous.method() ||
+                            parser.get().target() != previous.target())
+                            return false;
+                    } else {
+                        const auto status = parser.get().result_int();
+                        if (status < 200 || status > 599 ||
+                            ((status == 204 || status == 205 || status == 206 ||
+                              status == 304) && status != previous.result_int()) ||
+                            (status != previous.result_int() &&
+                             (original_no_body ||
+                              previous.base().count(http::field::content_range))))
+                            return false;
+                    }
+                    candidate.base() = parser.get().base();
+                } else if (edit.kind == InterceptEditKind::revert) {
+                    candidate.base() = source.base();
+                } else {
+                    return false;
+                }
+                if (edit.kind == InterceptEditKind::replace_body) {
+                    std::string wire;
+                    return unambiguous_framing(candidate) &&
+                           !unsafe_connection_nominations(candidate.base()) &&
+                           serialize_queued_header(candidate, wire);
+                }
+                return valid_edited_header(candidate, previous) ||
+                       (edit.kind == InterceptEditKind::revert &&
+                        [&] { std::string wire; return serialize_queued_header(candidate, wire); }());
+            };
+            bool accepted = false;
+            if (is_request) {
+                auto candidate = std::make_unique<Request>();
+                candidate->base() = session->request->base();
+                accepted = apply(*candidate, *session->request, *session->request_source);
+                if (accepted)
+                    session->request.swap(candidate);
+            } else {
+                auto candidate = std::make_unique<Response>();
+                candidate->base() = session->response->base();
+                accepted = apply(*candidate, *session->response, *session->response_source);
+                if (accepted) {
+                    session->response.swap(candidate);
+                    found->second.item.status =
+                        static_cast<std::uint16_t>(session->response->result_int());
+                }
+            }
+            if (!accepted) {
+                result->error = InterceptEditError::invalid_edit;
+                return;
+            }
+            if (edit.kind == InterceptEditKind::replace_body ||
+                (edit.kind == InterceptEditKind::revert && session->body_ready))
+                session->staged_body.swap(next_body);
+            result->revision = ++found->second.item.revision;
+            result->body_ready = session->body_ready;
+        }))
+        return {.error = InterceptEditError::worker_unavailable};
+    return *result;
+}
+
 InterceptResult Listener::set_interception(std::uint64_t generation, bool enabled) {
     std::shared_ptr<Run> run;
     {
@@ -2837,6 +3410,12 @@ InterceptResult Listener::decide_interception(std::uint64_t generation, std::uin
     if (!run->intercept_on_worker([answer, id, decision](Run& owned) {
             if (!owned.accepting) {
                 answer->error = InterceptError::not_running;
+            } else if (const auto found = owned.pending_intercepts.find(id);
+                       found != owned.pending_intercepts.end() &&
+                       decision == InterceptDecision::forward &&
+                       !found->second.session.expired() &&
+                       found->second.session.lock()->body_preparing) {
+                answer->error = InterceptError::body_preparing;
             } else if (owned.resolve_intercept(
                            id, decision, decision == InterceptDecision::drop
                                              ? mapp::LiveOutcome::dropped
@@ -2866,6 +3445,15 @@ InterceptResult Listener::decide_all_interceptions(std::uint64_t generation,
             if (!owned.accepting) {
                 answer->error = InterceptError::not_running;
                 return;
+            }
+            if (decision == InterceptDecision::forward) {
+                for (const auto& [id, pending] : owned.pending_intercepts) {
+                    (void)id;
+                    if (auto session = pending.session.lock(); session && session->body_preparing) {
+                        answer->error = InterceptError::body_preparing;
+                        return;
+                    }
+                }
             }
             answer->affected = owned.resolve_all_intercepts(
                 decision, decision == InterceptDecision::drop ? mapp::LiveOutcome::dropped

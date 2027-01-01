@@ -56,7 +56,8 @@ constexpr std::string_view proxy_usage =
     "--certificate-file FILE --key-file FILE\n"
     "       mapp proxy credential erase-upstream|erase-identity --project FILE --ref ID\n"
     "Commands while serving: STATUS, SCOPE, HISTORY, FILTER TEXT, CLEAR, "
-    "INTERCEPT ON|OFF|LIST|FORWARD ID|DROP ID|FORWARD ALL|DROP ALL, "
+    "INTERCEPT ON|OFF|LIST|VIEW ID REV|PREPARE ID REV|EDIT ID REV ...|"
+    "FORWARD ID|DROP ID|FORWARD ALL|DROP ALL, "
     "STOP, START, FREEZE, QUIT\n"
     "Local loopback demo: keep project and CA state private; history includes route metadata.\n";
 
@@ -1079,6 +1080,7 @@ std::string_view intercept_error_name(proxy::InterceptError error) {
     case InterceptError::not_running: return "intercept-not-running";
     case InterceptError::stale_generation: return "intercept-stale-generation";
     case InterceptError::not_found: return "intercept-not-found";
+    case InterceptError::body_preparing: return "intercept-body-preparing";
     case InterceptError::worker_unavailable: return "intercept-worker-unavailable";
     }
     return "intercept-control-failed";
@@ -1105,6 +1107,7 @@ void write_intercept_snapshot(const proxy::InterceptSnapshot& snapshot) {
     const char* separator = "";
     for (const auto& item : snapshot.pending) {
         std::cout << separator << "{\"id\":" << item.id
+                  << ",\"revision\":" << item.revision
                   << ",\"generation\":" << item.generation
                   << ",\"connection_id\":" << item.connection_id
                   << ",\"phase\":";
@@ -1132,6 +1135,128 @@ std::optional<std::uint64_t> intercept_id(std::string_view text) {
     if (result.ec != std::errc{} || result.ptr != text.data() + text.size() || parsed == 0)
         return std::nullopt;
     return parsed;
+}
+
+std::string base64_encode(std::string_view bytes) {
+    constexpr std::string_view alphabet =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string output;
+    output.reserve(((bytes.size() + 2) / 3) * 4);
+    for (std::size_t i = 0; i < bytes.size(); i += 3) {
+        const auto a = static_cast<unsigned char>(bytes[i]);
+        const auto b = i + 1 < bytes.size() ? static_cast<unsigned char>(bytes[i + 1]) : 0;
+        const auto c = i + 2 < bytes.size() ? static_cast<unsigned char>(bytes[i + 2]) : 0;
+        output.push_back(alphabet[a >> 2]);
+        output.push_back(alphabet[((a & 3) << 4) | (b >> 4)]);
+        output.push_back(i + 1 < bytes.size() ? alphabet[((b & 15) << 2) | (c >> 6)] : '=');
+        output.push_back(i + 2 < bytes.size() ? alphabet[c & 63] : '=');
+    }
+    return output;
+}
+
+std::optional<std::string> base64_decode(std::string_view input) {
+    if (input == "~")
+        return std::string{};
+    if (input.empty() || input.size() % 4 || input.size() > 1398104)
+        return std::nullopt;
+    auto digit = [](char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        return -1;
+    };
+    std::string output;
+    output.reserve(input.size() / 4 * 3);
+    for (std::size_t i = 0; i < input.size(); i += 4) {
+        const int a = digit(input[i]);
+        const int b = digit(input[i + 1]);
+        const bool pad2 = input[i + 2] == '=';
+        const bool pad3 = input[i + 3] == '=';
+        const int c = pad2 ? 0 : digit(input[i + 2]);
+        const int d = pad3 ? 0 : digit(input[i + 3]);
+        if (a < 0 || b < 0 || c < 0 || d < 0 ||
+            (pad2 && !pad3) || ((pad2 || pad3) && i + 4 != input.size()) ||
+            (pad2 && (b & 15)) || (pad3 && !pad2 && (c & 3)))
+            return std::nullopt;
+        output.push_back(static_cast<char>((a << 2) | (b >> 4)));
+        if (!pad2)
+            output.push_back(static_cast<char>(((b & 15) << 4) | (c >> 2)));
+        if (!pad3)
+            output.push_back(static_cast<char>(((c & 3) << 6) | d));
+        if (output.size() > 1024 * 1024)
+            return std::nullopt;
+    }
+    return output;
+}
+
+std::string_view edit_error_name(proxy::InterceptEditError error) {
+    using proxy::InterceptEditError;
+    switch (error) {
+    case InterceptEditError::none: return "none";
+    case InterceptEditError::not_running: return "intercept-not-running";
+    case InterceptEditError::stale_generation: return "intercept-stale-generation";
+    case InterceptEditError::not_found: return "intercept-not-found";
+    case InterceptEditError::stale_revision: return "intercept-stale-revision";
+    case InterceptEditError::unavailable: return "intercept-body-unavailable";
+    case InterceptEditError::invalid_edit: return "intercept-invalid-edit";
+    case InterceptEditError::resource_limit: return "intercept-resource-limit";
+    case InterceptEditError::worker_unavailable: return "intercept-worker-unavailable";
+    }
+    return "intercept-edit-failed";
+}
+
+void write_intercept_edit(std::string_view action, const proxy::InterceptEditResult& result) {
+    if (!result) {
+        write_error(edit_error_name(result.error));
+        return;
+    }
+    std::cout << "{\"event\":\"intercept-edit\",\"action\":";
+    quote(std::cout, action);
+    std::cout << ",\"revision\":" << result.revision
+              << ",\"body_ready\":" << (result.body_ready ? "true" : "false")
+              << "}\n" << std::flush;
+}
+
+void write_intercept_view(const proxy::InterceptView& view) {
+    if (!view) {
+        write_error(edit_error_name(view.error));
+        return;
+    }
+    const auto first_difference = [](std::string_view a, std::string_view b) {
+        const auto n = (std::min)(a.size(), b.size());
+        std::size_t i = 0;
+        while (i < n && a[i] == b[i]) ++i;
+        return i;
+    };
+    std::cout << "{\"event\":\"intercept-view\",\"revision\":" << view.revision
+              << ",\"ttl_ms\":" << view.display_ttl.count()
+              << ",\"source_wire_available\":false,\"source_kind\":\"parsed-normalized\""
+              << ",\"source_header_b64\":";
+    quote(std::cout, base64_encode(view.source_header));
+    std::cout << ",\"staged_header_b64\":";
+    quote(std::cout, base64_encode(view.staged_header));
+    std::cout << ",\"header_changed\":"
+              << (view.source_header != view.staged_header ? "true" : "false")
+              << ",\"first_header_difference\":"
+              << first_difference(view.source_header, view.staged_header)
+              << ",\"body_preparing\":" << (view.body_preparing ? "true" : "false")
+              << ",\"body_ready\":" << (view.body_ready ? "true" : "false")
+              << ",\"source_body_b64\":";
+    if (view.body_ready) quote(std::cout, base64_encode(view.source_body));
+    else std::cout << "null";
+    std::cout << ",\"staged_body_b64\":";
+    if (view.body_ready) quote(std::cout, base64_encode(view.staged_body));
+    else std::cout << "null";
+    std::cout << ",\"body_changed\":"
+              << (view.body_ready && view.source_body != view.staged_body ? "true" : "false")
+              << ",\"first_body_difference\":";
+    if (view.body_ready)
+        std::cout << first_difference(view.source_body, view.staged_body);
+    else
+        std::cout << "null";
+    std::cout << "}\n" << std::flush;
 }
 
 void export_public_ca(const fs::path& file, const proxy::LocalCa& ca) {
@@ -1256,10 +1381,77 @@ int serve(const ServeOptions& options) {
     std::string command;
     while (std::getline(std::cin, command)) {
         try {
+            if (command.size() > 1398300) {
+                write_error("intercept-resource-limit");
+                continue;
+            }
             if (command == "STATUS") {
                 write_status(listener.status(), options, "status");
             } else if (command == "INTERCEPT LIST") {
                 write_intercept_snapshot(listener.interceptions());
+            } else if (command.starts_with("INTERCEPT VIEW ") ||
+                       command.starts_with("INTERCEPT PREPARE ")) {
+                std::istringstream input(command);
+                std::string prefix, action, id_text, revision_text, extra;
+                input >> prefix >> action >> id_text >> revision_text;
+                const auto id = intercept_id(id_text);
+                const auto revision = intercept_id(revision_text);
+                if (!id || !revision || input >> extra) {
+                    write_error("invalid-intercept-selector");
+                    continue;
+                }
+                if (action == "VIEW")
+                    write_intercept_view(listener.view_interception(
+                        config.project_id, config.generation, *id, *revision));
+                else
+                    write_intercept_edit("prepare", listener.prepare_intercept_body(
+                        config.project_id, config.generation, *id, *revision));
+            } else if (command.starts_with("INTERCEPT EDIT ")) {
+                std::istringstream input(command);
+                std::string prefix, action, id_text, revision_text, operation, extra;
+                input >> prefix >> action >> id_text >> revision_text >> operation;
+                const auto id = intercept_id(id_text);
+                const auto revision = intercept_id(revision_text);
+                proxy::InterceptEdit edit;
+                bool valid = id && revision;
+                if (operation == "HEADER") {
+                    std::string encoded;
+                    input >> edit.name >> encoded;
+                    const auto decoded = base64_decode(encoded);
+                    valid = valid && !edit.name.empty() && decoded.has_value();
+                    if (decoded) edit.value = *decoded;
+                    edit.kind = proxy::InterceptEditKind::set_header;
+                } else if (operation == "REMOVE") {
+                    input >> edit.name;
+                    valid = valid && !edit.name.empty();
+                    edit.kind = proxy::InterceptEditKind::remove_header;
+                } else if (operation == "STATUS") {
+                    std::string status_text;
+                    input >> status_text;
+                    const auto parsed = intercept_id(status_text);
+                    valid = valid && parsed && *parsed <= 65535;
+                    if (parsed && *parsed <= 65535)
+                        edit.status = static_cast<std::uint16_t>(*parsed);
+                    edit.kind = proxy::InterceptEditKind::set_status;
+                } else if (operation == "BODY" || operation == "RAW") {
+                    std::string encoded;
+                    input >> encoded;
+                    const auto decoded = base64_decode(encoded);
+                    valid = valid && decoded.has_value();
+                    if (decoded) edit.value = *decoded;
+                    edit.kind = operation == "BODY" ? proxy::InterceptEditKind::replace_body
+                                                     : proxy::InterceptEditKind::raw_header;
+                } else if (operation == "REVERT") {
+                    edit.kind = proxy::InterceptEditKind::revert;
+                } else {
+                    valid = false;
+                }
+                if (!valid || input >> extra) {
+                    write_error("invalid-intercept-edit-command");
+                    continue;
+                }
+                write_intercept_edit("edit", listener.edit_interception(
+                    config.project_id, config.generation, *id, *revision, edit));
             } else if (command == "INTERCEPT ON" || command == "INTERCEPT OFF") {
                 const bool enabled = command == "INTERCEPT ON";
                 write_intercept_action(enabled ? "on" : "off",

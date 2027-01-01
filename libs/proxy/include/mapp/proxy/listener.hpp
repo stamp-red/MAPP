@@ -128,11 +128,44 @@ struct StartResult {
 };
 
 enum class InterceptDecision { forward, drop };
+enum class InterceptEditKind { set_header, remove_header, set_status, replace_body, raw_header, revert };
+struct InterceptEdit {
+    InterceptEditKind kind = InterceptEditKind::revert;
+    std::string name;
+    std::string value; // Binary for replace_body and raw_header.
+    std::uint16_t status = 0;
+};
+enum class InterceptEditError {
+    none, not_running, stale_generation, not_found, stale_revision,
+    unavailable, invalid_edit, resource_limit, worker_unavailable,
+};
+struct InterceptEditResult {
+    InterceptEditError error = InterceptEditError::none;
+    std::uint64_t revision = 0;
+    bool body_ready = false;
+    [[nodiscard]] explicit operator bool() const noexcept { return error == InterceptEditError::none; }
+};
+struct InterceptView {
+    InterceptEditError error = InterceptEditError::none;
+    std::uint64_t revision = 0;
+    std::chrono::milliseconds display_ttl{0};
+    // Both headers are parser-normalized; original wire header octets are unavailable.
+    std::string source_header;
+    std::string staged_header;
+    bool body_ready = false;
+    bool body_preparing = false;
+    std::string source_body;
+    std::string staged_body;
+    InterceptView() = default;
+    InterceptView(InterceptEditError value) : error(value) {}
+    [[nodiscard]] explicit operator bool() const noexcept { return error == InterceptEditError::none; }
+};
 enum class InterceptError {
     none,
     not_running,
     stale_generation,
     not_found,
+    body_preparing,
     worker_unavailable,
 };
 
@@ -204,6 +237,19 @@ class Listener {
                                                    std::uint64_t expected_revision,
                                                    QueuedRawRepresentation representation,
                                                    std::size_t offset, std::size_t length) const;
+    [[nodiscard]] InterceptView view_interception(const std::string& project_id,
+                                                   std::uint64_t generation,
+                                                   std::uint64_t item_id,
+                                                   std::uint64_t expected_revision) const;
+    [[nodiscard]] InterceptEditResult prepare_intercept_body(const std::string& project_id,
+                                                              std::uint64_t generation,
+                                                              std::uint64_t item_id,
+                                                              std::uint64_t expected_revision);
+    [[nodiscard]] InterceptEditResult edit_interception(const std::string& project_id,
+                                                        std::uint64_t generation,
+                                                        std::uint64_t item_id,
+                                                        std::uint64_t expected_revision,
+                                                        const InterceptEdit& edit);
     [[nodiscard]] InterceptResult set_interception(std::uint64_t generation, bool enabled);
     [[nodiscard]] InterceptResult decide_interception(std::uint64_t generation,
                                                        std::uint64_t id,
