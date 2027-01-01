@@ -81,14 +81,14 @@ The CLI delivers steps 2 and 3 first using two plain text files. The full exerci
 | [M0 · Foundation](https://github.com/stamp-red/MAPP/issues/101) · 14 tasks | A public contract and a buildable repository | Maintainer decisions | Review the specification, task graph and coverage register. |
 | [M1 · 0.1](https://github.com/stamp-red/MAPP/issues/102) · 11 tasks | Compare two local files and explain ambiguity | M0 | Reproduce the example with native core tests on three platforms. |
 | [M2 · 0.2](https://github.com/stamp-red/MAPP/issues/103) · 30 tasks | Capture live HTTP/HTTPS traffic and import saved archives | M1 | Relay fixture traffic, record complete history and reopen the saved capture. |
-| [M3 · 0.3](https://github.com/stamp-red/MAPP/issues/104) · 64 tasks | Intercept, edit, replay and vary requests in the desktop workspace | M2 | Forward or drop queued messages, inspect HTTP/2 and WebSockets, run Intruder fixtures and compare responses. |
+| [M3 · 0.3](https://github.com/stamp-red/MAPP/issues/104) · 65 tasks | Intercept, edit, replay and vary requests in the desktop workspace | M2 | Forward or drop queued messages, inspect HTTP/2 and WebSockets, run Intruder fixtures and compare responses. |
 | [M4 · 0.4](https://github.com/stamp-red/MAPP/issues/105) · 24 tasks | Exchange a reviewed, reproducible evidence bundle | M3 | Verify a reviewed bundle offline on a clean installation. |
 | [M5 · 0.5](https://github.com/stamp-red/MAPP/issues/106) · 10 tasks | Compare reports when row identities are incomplete | M1, M4 for integration | Trace each report total to its rows and assumptions. |
 | [M6 · 0.6](https://github.com/stamp-red/MAPP/issues/107) · 21 tasks | Verify live proxy, Intruder and comparison workflows across platforms | M3–M5 | Run browser and protocol tests, measure proxy performance and build native packages. |
 | [M7 · 0.9](https://github.com/stamp-red/MAPP/issues/108) · 10 tasks | Run a public beta with measured usability and recovery tests | M3–M6 | Test all six cross-platform handoffs and rollback. |
 | [M8 · 1.0](https://github.com/stamp-red/MAPP/issues/109) · 10 tasks | Ship a stable file format, upgrade path and supported application | M7 | Publish the verified coverage register, including gaps. |
 
-The milestone summaries, [proxy tasks](#live-intercepting-proxy), [Intruder tasks](#intruder) and [desktop workflow tasks](#desktop-workflow-coverage) form one release plan. [MAP-090] depends on all 193 other tasks through 1.0, directly or through their prerequisites. Ten [later proposals](#after-10) and ten [installed Linux service tasks](#self-hosted-linux-service) stay outside that release. The service has its own acceptance and deployment decision gate. Re-estimate delivery after measuring the first CLI release and desktop prototype.
+The milestone summaries, [proxy tasks](#live-intercepting-proxy), [Intruder tasks](#intruder) and [desktop workflow tasks](#desktop-workflow-coverage) form one release plan. [MAP-090] depends on all 194 other tasks through 1.0, directly or through their prerequisites. Ten [later proposals](#after-10) and ten [installed Linux service tasks](#self-hosted-linux-service) stay outside that release. The service has its own acceptance and deployment decision gate. Re-estimate delivery after measuring the first CLI release and desktop prototype.
 
 ### M0 · Foundation
 
@@ -386,6 +386,7 @@ Record the reference version, test data, platforms, expected result and observed
 
 - [x] [MAP-130] **M3** · Let users choose history columns and persistent multi-column sorting with deterministic tie handling and a reset to the default layout.
 - [x] [MAP-131] **M3** · Restore project-specific tabs, pane proportions, selected occurrences and window placement with a keyboard-accessible reset.
+- [ ] [MAP-215] **M3** · Restore the completed comparison and selected pairing when reopening a project after switching profiles. [Reproduction and expected result in #372](https://github.com/stamp-red/MAPP/issues/372)
 - [x] [MAP-132] **M3** · Detect a second writer, offer a read-only session and describe how to recover from an abandoned project lock.
 - [x] [MAP-133] **M3** · Use a shared command registry for menus, shortcuts and the command palette with contextual availability and conflict resolution. [Keyboard shortcuts](docs/desktop.md#keyboard-shortcuts)
 - [x] [MAP-134] **M4** · Build project-local collections of references to observations, comparison revisions and notes with ordering and clear handling of unavailable sources. [Collections](docs/desktop.md#collections)
@@ -978,7 +979,7 @@ Review the roadmap after each milestone. Link completed items to the pull reques
 
 [All roadmap issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Aroadmap) · [Ready for an agent](https://github.com/stamp-red/MAPP/issues?q=is%3Aopen+label%3Astate%3Aready+no%3Aassignee) · [Waiting for a maintainer](https://github.com/stamp-red/MAPP/issues?q=is%3Aopen+label%3Astate%3Amaintainer) · [Milestones](https://github.com/stamp-red/MAPP/milestones) · [Task workflow](https://github.com/stamp-red/MAPP/actions/workflows/roadmap.yml)
 
-The [10 tracking issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Akind%3Atracking) group 204 native sub-issues. Of these, 194 cover M0 through 1.0 and 10 cover future proposals. Keep parents unassigned. Claim individual sub-issues and use the parent's progress indicator to review the milestone.
+The [11 tracking issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Akind%3Atracking) group published tasks by milestone. The catalog lists 195 tasks through 1.0, 10 installed Linux service tasks and 10 future proposals. Keep parents unassigned. Claim individual sub-issues and use the parent's progress indicator to review the milestone.
 
 Each **MAP** link identifies one unit of work. Several checkboxes can belong to the same issue. The MAP key is stable even if the GitHub issue number differs. GitHub tracks current ownership and progress. Check a roadmap box in the pull request that delivers its evidence. Keep the key in place.
 
