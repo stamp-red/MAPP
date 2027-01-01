@@ -517,9 +517,9 @@ For future team workspaces, evaluate a specific member, action and resource toge
 
 **PERM-02** · Three existing folders contain approved examples. Giving access to the three folders individually and inheriting access from their parent agree today. A fourth folder added tomorrow exposes the difference.
 
-- [ ] [MAP-061] Publish a policy preview table for current resources and a hypothetical new child under every editable parent.
+- [x] [MAP-061] Publish a policy preview table for current resources and a hypothetical new child under every editable parent. [Current and future grants](docs/permission-preview.md#perm-02-and-a-fourth-folder)
 - [ ] [MAP-099] Default new resources to private unless inheritance is explicitly selected and previewed.
-- [ ] [MAP-061] Require an explanation of the applicable rule for each grant. Show global actions independently.
+- [x] [MAP-061] Require an explanation of the applicable rule for each grant. Show global actions independently. [Rule explanations](docs/permission-preview.md#perm-01-and-two-memberships) · [Workspace actions](docs/permission-preview.md#workspace-actions)
 - [ ] [MAP-100] Check whether the required permissions can be expressed before attempting to minimize the number of rules. Reject a simplification that changes a required future answer.
 
 ### V. Show which report changes are possible
