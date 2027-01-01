@@ -1,4 +1,5 @@
 #include "search_results.hpp"
+#include "clipboard.hpp"
 #include "mapp/search_fields.hpp"
 #include <QFontDatabase>
 #include <QHeaderView>
@@ -94,6 +95,15 @@ SearchResults::SearchResults(const mapp::Project* project,
     new QShortcut(Qt::Key_F3, this, [next] { next->click(); });
     new QShortcut(Qt::Key_Escape, preview, [this] { back(); });
     clear();
+}
+
+void SearchResults::reviewSelectionOn(Workspace* owner, QDialog* dialog) {
+    reviewCopyOn(preview, [this, owner, dialog] {
+        const auto row = list->currentIndex().row();
+        if (row >= 0 && preview->isVisible())
+            reviewSearchSelection(owner, dialog, preview->textCursor().selectedText(),
+                                  hits.at(size_t(row)).note != 0);
+    });
 }
 
 void SearchResults::clear() {

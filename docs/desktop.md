@@ -142,6 +142,16 @@ done
 
 The test supplies a black-and-white application palette. On Qt 6.10 and later it also sends the system contrast notification while Light is selected, exercising system precedence. Older Qt uses the System theme. A physical display and a native OS contrast switch remain manual checks.
 
+## Review clipboard text
+
+Select one History row and choose **History → Copy selected row…** (Ctrl+Shift+C), or use the system Copy shortcut in the table. The preview shows the selected row's visible columns in display order, starting with pinned columns. **Text** describes availability. Message bodies, hidden columns and other rows stay out of the preview.
+
+Open the notebook with Ctrl+Shift+B. **Copy note…** or the Copy shortcut in the saved list or note opens a separate preview of the name, author, tags and note. Uncheck any fields to omit them. Review the remaining user-written text and acknowledge the warning before choosing **Copy**. Changing the fields clears that acknowledgment.
+
+In an open search hit, use the Copy shortcut to review just the selected text. Notebook hits require the same acknowledgment. Copy sends the displayed plain text to the system clipboard, where other apps may read or retain it. Cancel or press Escape to leave the previous clipboard untouched. Ordinary text editing elsewhere keeps its usual shortcuts.
+
+Run `build/ui/apps/desktop/test_projects reviewedCopy` to exercise the previews with a synthetic project and an isolated Qt offscreen clipboard. Set `MAPP_SHOTS` to an existing temporary directory to capture `reviewed-copy.png`.
+
 ## Project notebook
 
 The notebook stores named snapshots of completed comparisons in the open project. It needs a committed source revision. Opening a session example alone leaves it unsaved.

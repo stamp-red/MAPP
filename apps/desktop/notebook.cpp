@@ -1,3 +1,4 @@
+#include "clipboard.hpp"
 #include "project_tabs.hpp"
 #include "workspace.hpp"
 #include <QCheckBox>
@@ -268,6 +269,17 @@ void Workspace::notebook() {
     open->setObjectName("openSnapshotTab");
     open->setEnabled(false);
     const auto entries = std::make_shared<const std::vector<ComparisonNote>>(std::move(notes));
+    auto* copy = buttons->addButton("&Copy note…", QDialogButtonBox::ActionRole);
+    copy->setObjectName("copyNote");
+    copy->setFocusPolicy(Qt::StrongFocus);
+    copy->setEnabled(false);
+    connect(copy, &QPushButton::clicked, dialog, [=, this] {
+        const auto row = list->currentRow();
+        if (row >= 0 && !list->isRowHidden(row) && dialog->isVisible())
+            copyNote(dialog, entries->at(size_t(row)));
+    });
+    reviewCopyOn(list, [copy] { copy->click(); });
+    reviewCopyOn(details, [copy] { copy->click(); });
     connect(open, &QPushButton::clicked, dialog, [=, this] {
         const auto row = list->currentRow();
         if (row < 0 || !dialog->isVisible())
@@ -282,6 +294,7 @@ void Workspace::notebook() {
     connect(list, &QListWidget::currentRowChanged, dialog,
             [=, this](int row) {
                 details->clear();
+                copy->setEnabled(row >= 0);
                 open->setEnabled(false);
                 result->clear();
                 result->hide();

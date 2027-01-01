@@ -13,6 +13,8 @@ class HistoryPane final : public QWidget {
   public:
     explicit HistoryPane(Rows& rows);
     QTableView* mainView() const;
+    QList<int> visibleColumns() const;
+    void reviewCopyKeys(QAction* action);
     QModelIndex indexForRow(int row) const;
     void target(int rows);
     void applyLayout(const mapp::HistoryLayout& layout);
