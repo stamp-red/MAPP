@@ -138,6 +138,10 @@ int main() try {
                              har::BodyState::unavailable, har::BodyState::unsupported}) {
         row.body = state;
         missing({RecipientText::saved(row, include), {"right", include}});
+        missing({{"left", include}, {"right", include}, RecipientText::saved(row, include)});
+        const auto omitted =
+            project({{"left", include}, {"right", include}, RecipientText::saved(row, omit)});
+        require(omitted.bundle.members.size() == 4, "Omitted unavailable commentary included");
     }
     const auto empty = project({{"", include}, {"", include}});
     references(empty, Side::left, "");

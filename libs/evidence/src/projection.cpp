@@ -6,7 +6,7 @@
 namespace mapp::evidence {
 RecipientText RecipientText::saved(const har::Record& row, Disclosure decision) {
     if (row.representation() == har::BodyRepresentation::unavailable)
-        return {};
+        return {std::nullopt, decision};
     // Lines v1 uses saved text. Never fall back to original bytes, route or other metadata.
     return {row.text, decision};
 }
