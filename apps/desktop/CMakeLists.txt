@@ -21,14 +21,25 @@ target_sources(desktop_ui PRIVATE diagnostics.cpp local_output.cpp export_dialog
 target_sources(desktop_ui PRIVATE export_receipts.cpp)
 target_compile_definitions(desktop_ui PRIVATE MAPP_VERSION="${PROJECT_VERSION}")
 target_sources(desktop_ui PRIVATE backup.cpp backup_dialog.cpp)
+target_sources(desktop_ui PRIVATE proxy_page.cpp)
 target_sources(desktop_ui PRIVATE event_timeline.cpp)
 set_target_properties(desktop_ui PROPERTIES AUTOMOC ON)
 target_sources(desktop_ui PRIVATE project_tabs.cpp)
 target_link_libraries(desktop_ui PUBLIC Qt6::Widgets mapp_compare mapp_history mapp_evidence)
+if(WIN32)
+    target_link_libraries(desktop_ui PRIVATE Advapi32)
+endif()
 target_include_directories(desktop_ui PUBLIC .)
 add_executable(mapp_desktop main.cpp)
 target_link_libraries(mapp_desktop PRIVATE desktop_ui)
 install(TARGETS mapp_desktop RUNTIME DESTINATION bin COMPONENT Desktop)
+install(TARGETS mapp RUNTIME DESTINATION bin COMPONENT Desktop)
+# The local Proxy page resolves this sibling by its installed directory, never
+# by PATH. Keep the same layout for uninstalled Qt product tests.
+add_dependencies(mapp_desktop mapp)
+add_custom_command(TARGET mapp_desktop POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        $<TARGET_FILE:mapp> $<TARGET_FILE_DIR:mapp_desktop>)
 option(MAPP_DESKTOP_SMOKE "Enable the installed workspace's synthetic --smoke check" OFF)
 if(MAPP_DESKTOP_SMOKE)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
@@ -44,6 +55,20 @@ if(BUILD_TESTING)
     add_executable(test_desktop test.cpp)
     target_link_libraries(test_desktop PRIVATE desktop_ui Qt6::Test)
     add_test(NAME desktop_workspace COMMAND test_desktop)
+    find_package(Qt6 REQUIRED COMPONENTS Network)
+    add_executable(test_desktop_proxy_product proxy_product_test.cpp)
+    target_link_libraries(test_desktop_proxy_product PRIVATE desktop_ui Qt6::Test Qt6::Network)
+    add_dependencies(test_desktop_proxy_product mapp_desktop)
+    add_test(NAME desktop_proxy_product_e2e COMMAND test_desktop_proxy_product)
+    set_tests_properties(desktop_proxy_product_e2e PROPERTIES LABELS desktop TIMEOUT 90)
+    if(MAPP_DESKTOP_SMOKE)
+        add_test(NAME desktop_proxy_installed_e2e COMMAND "${CMAKE_COMMAND}"
+            "-DMAPP_BINARY_DIR=${CMAKE_BINARY_DIR}"
+            "-DMAPP_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/map187-installed-acceptance"
+            "-DMAPP_TEST_BINARY=$<TARGET_FILE:test_desktop_proxy_product>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/installed_proxy_test.cmake")
+        set_tests_properties(desktop_proxy_installed_e2e PROPERTIES LABELS desktop TIMEOUT 120)
+    endif()
     add_executable(test_isolation isolation_test.cpp)
     target_link_libraries(test_isolation PRIVATE desktop_ui Qt6::Test)
     add_test(NAME desktop_isolation COMMAND test_isolation)

@@ -236,6 +236,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-product-e2e.py" $<TARGET_FILE:mapp>)
     add_test(NAME proxy_fixture COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-fixture.py")
+    add_executable(test_proxy_desktop_text tests/proxy-desktop-text.cpp)
+    target_include_directories(test_proxy_desktop_text PRIVATE apps/cli)
+    target_link_libraries(test_proxy_desktop_text PRIVATE mapp_model)
+    add_test(NAME proxy_desktop_text COMMAND test_proxy_desktop_text)
 
     if(TARGET mapp_proxyd)
         if(MAPP_SERVICE_TEST_CANDIDATE)

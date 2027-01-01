@@ -1193,6 +1193,7 @@ bool Session::maybe_pause(ScopePhase phase, const ScopeInput& input) {
             return false;
         InterceptItem item;
         item.phase = phase;
+        item.exchange_id = exchange_id.value_or(0);
         item.destination = capture_destination(authorized_request->origin);
         const auto redacted = capture_request(*request);
         item.target = bounded_queue_target(redacted.target);

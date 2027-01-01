@@ -1,0 +1,112 @@
+#pragma once
+
+#include <QByteArray>
+#include <QJsonObject>
+#include <QList>
+#include <QProcess>
+#include <QWidget>
+#include <functional>
+#include <optional>
+
+class QLabel;
+class QLineEdit;
+class QPlainTextEdit;
+class QTableWidget;
+class QTabWidget;
+class QTimer;
+class QPushButton;
+
+namespace desktop {
+class Comparison;
+class Workspace;
+class DesktopProxyProductTest;
+
+// A desktop controller for the already authorized, loopback-only CLI proxy.
+// The CLI owns the sole project writer until it exits. Raw paused-message
+// bytes remain in this page only for the CLI's bounded display lifetime.
+class ProxyPage final : public QWidget {
+    Q_OBJECT
+    friend class DesktopProxyProductTest;
+  public:
+    explicit ProxyPage(Workspace& owner);
+    ~ProxyPage() override;
+    [[nodiscard]] bool shutdownForProjectChange(bool preserveHistory = false);
+    [[nodiscard]] bool ownsProjectWriter() const;
+    void showProxy();
+
+  private:
+    struct Pending {
+        QString line;
+        QString event;
+        std::function<void(const QJsonObject&)> accept;
+        quint64 epoch = 0;
+    };
+    Workspace& workspace;
+    QProcess child;
+    QTimer* poll = nullptr;
+    QTimer* watchdog = nullptr;
+    QTimer* rawExpiry = nullptr;
+    QList<Pending> commands;
+    std::optional<Pending> awaiting;
+    QByteArray output;
+    quint64 epoch = 0;
+    QString heldProjectId;
+    QString heldProjectPath;
+    bool starting = false;
+    bool intentionalExit = false;
+    bool busyClosing = false;
+    int pollPhase = 0;
+    qint64 selectedId = 0;
+    qint64 selectedRevision = 0;
+    qint64 selectedConnection = 0;
+    qint64 selectedExchange = 0;
+    qint64 jumpExchange = 0;
+    QString selectedTarget;
+
+    QTabWidget* views = nullptr;
+    QLabel *state = nullptr, *queueCount = nullptr, *message = nullptr;
+    QLabel *interceptState = nullptr;
+    QLabel *editState = nullptr, *sourceKind = nullptr, *historyLimit = nullptr;
+    QLabel *historyDetails = nullptr;
+    QTableWidget *queued = nullptr, *history = nullptr;
+    QPlainTextEdit *sourceHeader = nullptr, *stagedHeader = nullptr;
+    QPlainTextEdit *sourceBody = nullptr, *stagedBody = nullptr;
+    QLineEdit *fieldName = nullptr, *fieldValue = nullptr, *responseStatus = nullptr;
+    QLineEdit *bearerFile = nullptr, *httpPort = nullptr, *scopeFile = nullptr;
+    QLineEdit *httpsPort = nullptr, *originCa = nullptr, *caStore = nullptr;
+    QLineEdit *publicCa = nullptr, *upstreamFile = nullptr;
+    Comparison* comparison = nullptr;
+    QPushButton *startButton = nullptr, *stopButton = nullptr;
+
+    void start();
+    void stop();
+    void toggleInterception(bool enabled);
+    void inspectSelected();
+    void prepareBody();
+    void editHeader();
+    void editStatus();
+    void editBody();
+    void editRaw();
+    void revert();
+    void decide(bool forward);
+    void jumpToHistory();
+    void setMessage(QString text);
+    void clearRaw();
+    void clearLive(QString reason = {}, bool preserveHistory = false);
+    void restoreWriter();
+    void processOutput();
+    void processExit(int code, QProcess::ExitStatus status);
+    void send(QString line, QString event,
+              std::function<void(const QJsonObject&)> accept);
+    void pump();
+    void periodic();
+    void applyStatus(const QJsonObject& value);
+    void applyQueue(const QJsonObject& value);
+    void applyHistory(const QJsonObject& value);
+    void showHistoryComparison(int row);
+    void applyView(const QJsonObject& value);
+    void applyEdit(const QJsonObject& value);
+    [[nodiscard]] QStringList options() const;
+    [[nodiscard]] QString siblingCli() const;
+};
+} // namespace desktop

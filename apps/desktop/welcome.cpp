@@ -9,6 +9,7 @@
 #include <QShortcut>
 #include <QStackedWidget>
 #include <QStatusBar>
+#include <QTabWidget>
 #include <QTableView>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -184,6 +185,7 @@ void Workspace::showWorkbench() {
     if (pages->currentWidget() != welcome)
         return;
     pages->setCurrentIndex(0);
+    mainTabs->setCurrentIndex(0);
     setWindowTitle("MAPP   /   Comparison workspace");
     history->setFocus();
     if (!rows.hasSource())

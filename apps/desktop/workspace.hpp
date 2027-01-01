@@ -13,11 +13,13 @@ class QLineEdit;
 class QSplitter;
 class QStackedWidget;
 class QToolButton;
+class QTabWidget;
 class QPlainTextEdit;
 class QPushButton;
 namespace desktop {
 class HistoryPane;
 class ProjectTabs;
+class ProxyPage;
 using LargeLoader = std::function<std::optional<Snapshot>(const QString&, std::stop_token)>;
 class Workspace final : public QMainWindow {
     Q_OBJECT
@@ -25,7 +27,8 @@ class Workspace final : public QMainWindow {
     explicit Workspace(Preferences& preferences = Preferences::local(), LargeLoader loader = {});
     ~Workspace() override;
     void showWelcome();
-    void showSource(Snapshot data, mapp::Revision revision, QString name);
+    void showSource(Snapshot data, mapp::Revision revision, QString name,
+                    bool preserveWorkspaceTab = false);
     void openPair(const QString& a, const QString& b);
     void openLarge(QString path);
     bool createProject(const QString& path);
@@ -94,8 +97,11 @@ class Workspace final : public QMainWindow {
     QTableView* history;
     HistoryPane* historyPane;
     QSplitter* split;
+    QTabWidget* mainTabs;
     friend class ProjectTabs;
+    friend class ProxyPage;
     ProjectTabs* projectTabs;
+    ProxyPage* proxyPage = nullptr;
     QLabel *title, *slotInfo, *details;
     QPlainTextEdit* preview;
     QLineEdit* filter;

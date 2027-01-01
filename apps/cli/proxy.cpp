@@ -1,4 +1,5 @@
 #include "proxy.hpp"
+#include "desktop_text.hpp"
 
 #include "json.hpp"
 #include "mapp/live_history.hpp"
@@ -48,7 +49,7 @@ using proxy::ListenerState;
 constexpr std::string_view proxy_usage =
     "Usage: mapp proxy serve --project FILE --bearer-file FILE --http-origin PORT "
     "[--https-origin PORT --origin-ca FILE --ca-store DIR --public-ca FILE] "
-    "[--scope-file FILE] [--upstream-file FILE] "
+    "[--scope-file FILE] [--upstream-file FILE] [--expected-project-id ID] "
     "[--intercept-queue-limit N] [--intercept-timeout-ms N]\n"
     "       mapp proxy reopen --project FILE --revision NUMBER\n"
     "       mapp proxy credential put-upstream --project FILE --ref ID --source-file FILE\n"
@@ -63,6 +64,7 @@ constexpr std::string_view proxy_usage =
 
 struct ServeOptions {
     fs::path project;
+    std::string expected_project_id;
     fs::path bearer_file;
     std::uint16_t http_port = 0;
     std::uint16_t https_port = 0;
@@ -266,7 +268,7 @@ bool parse_serve(int argc, char** argv, ServeOptions& options) {
         return false;
     bool project = false, bearer = false, http = false;
     bool https = false, origin_ca = false, ca_store = false, public_ca = false, scope_file = false;
-    bool upstream_file = false;
+    bool upstream_file = false, expected_project_id = false;
     bool intercept_queue_limit = false, intercept_timeout = false;
     for (int index = 3; index + 1 < argc; index += 2) {
         const std::string_view name(argv[index]);
@@ -276,6 +278,13 @@ bool parse_serve(int argc, char** argv, ServeOptions& options) {
         if (name == "--project" && !project) {
             options.project = std::string(value);
             project = true;
+        } else if (name == "--expected-project-id" && !expected_project_id) {
+            if (value.size() != 32 || !std::all_of(value.begin(), value.end(), [](char c) {
+                    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+                }))
+                return false;
+            options.expected_project_id = value;
+            expected_project_id = true;
         } else if (name == "--bearer-file" && !bearer) {
             options.bearer_file = std::string(value);
             bearer = true;
@@ -1015,12 +1024,132 @@ void write_snapshot(const LiveSnapshot& all, const LiveSnapshot& selected,
     std::cout << "]}\n" << std::flush;
 }
 
+// The desktop polls a bounded, redacted presentation of recent history. The
+// complete capture and the ordinary HISTORY command remain unchanged. Limit
+// row count and every user-controlled string before JSON escaping so display
+// pressure cannot terminate an otherwise healthy forwarding session.
+void write_desktop_headers(const std::vector<LiveHeader>& headers, bool& limited) {
+    std::cout << '[';
+    const char* separator = "";
+    std::size_t visible = 0;
+    for (const auto& header : headers) {
+        std::string lower;
+        for (unsigned char character : header.name)
+            lower.push_back(static_cast<char>(std::tolower(character)));
+        if (lower == "proxy-authorization")
+            continue;
+        if (++visible > 12) {
+            limited = true;
+            break;
+        }
+        const bool sensitive = lower == "authorization" || lower == "cookie" ||
+                               lower == "set-cookie";
+        std::cout << separator << "{\"name\":";
+        quote(std::cout, desktop_text(header.name, 128, limited));
+        std::cout << ",\"value\":";
+        quote(std::cout, sensitive ? std::string("[redacted]")
+                                   : desktop_text(header.value, 128, limited));
+        std::cout << '}';
+        separator = ",";
+    }
+    std::cout << ']';
+}
+
+void write_desktop_body(const LiveBody& body) {
+    std::cout << "{\"availability\":";
+    quote(std::cout, availability_name(body.availability));
+    std::cout << ",\"observed_bytes\":" << body.observed_bytes
+              << ",\"retained_bytes\":" << body.retained_bytes
+              << ",\"known_total\":";
+    if (body.known_total)
+        std::cout << *body.known_total;
+    else
+        std::cout << "null";
+    std::cout << '}';
+}
+
+void write_desktop_request(const std::optional<LiveRequest>& request, bool& limited) {
+    if (!request) {
+        std::cout << "null";
+        return;
+    }
+    std::cout << "{\"method\":";
+    quote(std::cout, desktop_text(request->method, 32, limited));
+    std::cout << ",\"target\":";
+    quote(std::cout, desktop_text(request->target, 512, limited));
+    std::cout << ",\"headers\":";
+    write_desktop_headers(request->headers, limited);
+    std::cout << ",\"body\":";
+    write_desktop_body(request->body);
+    std::cout << '}';
+}
+
+void write_desktop_response(const std::optional<LiveResponse>& response, bool& limited) {
+    if (!response) {
+        std::cout << "null";
+        return;
+    }
+    std::cout << "{\"status\":" << response->status << ",\"headers\":";
+    write_desktop_headers(response->headers, limited);
+    std::cout << ",\"body\":";
+    write_desktop_body(response->body);
+    std::cout << '}';
+}
+
+void write_desktop_snapshot(const LiveSnapshot& all) {
+    constexpr std::size_t max_rows = 16;
+    const auto first = all.rows.size() > max_rows ? all.rows.size() - max_rows : 0;
+    bool limited = first != 0;
+    std::cout << "{\"event\":\"history\",\"admitted\":" << all.rows.size() + all.evicted
+              << ",\"evicted\":" << all.evicted
+              << ",\"retained\":" << all.rows.size()
+              << ",\"hidden\":" << first
+              << ",\"visible\":" << all.rows.size() - first
+              << ",\"rows\":[";
+    const char* separator = "";
+    for (auto index = first; index < all.rows.size(); ++index) {
+        const auto& row = all.rows[index];
+        std::cout << separator << "{\"id\":" << row.id
+                  << ",\"connection_id\":" << row.start.connection_id
+                  << ",\"scheme\":";
+        quote(std::cout, row.start.scheme == LiveScheme::https ? "https" : "http");
+        std::cout << ",\"protocol\":";
+        quote(std::cout, desktop_text(row.start.protocol, 32, limited));
+        std::cout << ",\"destination\":";
+        quote(std::cout, desktop_text(row.start.destination, 128, limited));
+        std::cout << ",\"started_ms\":"
+                  << std::chrono::duration_cast<std::chrono::milliseconds>(
+                         row.start.started_at.time_since_epoch()).count()
+                  << ",\"duration_ms\":";
+        if (row.duration_ms)
+            std::cout << *row.duration_ms;
+        else
+            std::cout << "null";
+        std::cout << ",\"original_request\":";
+        write_desktop_request(row.start.original_request, limited);
+        std::cout << ",\"transmitted_request\":";
+        write_desktop_request(row.transmitted_request, limited);
+        std::cout << ",\"received_response\":";
+        write_desktop_response(row.received_response, limited);
+        std::cout << ",\"delivered_response\":";
+        write_desktop_response(row.delivered_response, limited);
+        std::cout << ",\"outcome\":";
+        quote(std::cout, outcome_name(row.outcome));
+        std::cout << '}';
+        separator = ",";
+    }
+    std::cout << "],\"display_limited\":" << (limited ? "true" : "false")
+              << "}\n" << std::flush;
+}
+
 void write_status(const proxy::ListenerStatus& status, const ServeOptions& options,
-                  std::string_view event) {
+                  std::string_view project_id, std::string_view event) {
     std::cout << "{\"event\":";
     quote(std::cout, event);
     std::cout << ",\"state\":";
     quote(std::cout, state_name(status.state));
+    std::cout << ",\"project_id\":";
+    quote(std::cout, project_id);
     std::cout << ",\"port\":" << status.port
               << ",\"active\":" << status.active_connections
               << ",\"connection_limit\":" << status.connection_limit
@@ -1113,6 +1242,12 @@ void write_intercept_snapshot(const proxy::InterceptSnapshot& snapshot) {
                   << ",\"revision\":" << item.revision
                   << ",\"generation\":" << item.generation
                   << ",\"connection_id\":" << item.connection_id
+                  << ",\"exchange_id\":";
+        if (item.exchange_id)
+            std::cout << item.exchange_id;
+        else
+            std::cout << "null";
+        std::cout
                   << ",\"phase\":";
         quote(std::cout, item.phase == proxy::ScopePhase::request ? "request" : "response");
         std::cout << ",\"destination\":";
@@ -1317,8 +1452,17 @@ int serve(const ServeOptions& options) {
         std::cerr << "Public CA export target is unsafe.\n";
         return 2;
     }
+    if (!options.expected_project_id.empty() &&
+        Project::read_existing_id(*project_path) != options.expected_project_id) {
+        std::cerr << "Proxy project identity changed.\n";
+        return 2;
+    }
     CaptureLease lease(*project_path);
     Project project(*project_path);
+    if (!options.expected_project_id.empty() && project.id() != options.expected_project_id) {
+        std::cerr << "Proxy project identity changed.\n";
+        return 2;
+    }
 #ifdef _WIN32
     restrict_current_user_acl(*project_path);
     if (!private_current_user_acl(*project_path))
@@ -1379,7 +1523,7 @@ int serve(const ServeOptions& options) {
         return 3;
     }
     const auto requested_restart_port = started.status.port;
-    write_status(started.status, options, "ready");
+    write_status(started.status, options, project.id(), "ready");
     std::string filter;
     std::string command;
     while (std::getline(std::cin, command)) {
@@ -1389,7 +1533,7 @@ int serve(const ServeOptions& options) {
                 continue;
             }
             if (command == "STATUS") {
-                write_status(listener.status(), options, "status");
+                write_status(listener.status(), options, project.id(), "status");
             } else if (command == "INTERCEPT LIST") {
                 write_intercept_snapshot(listener.interceptions());
             } else if (command.starts_with("INTERCEPT VIEW ") ||
@@ -1484,6 +1628,8 @@ int serve(const ServeOptions& options) {
                 if (!config.scope ||
                     !write_scope_preview(command, *config.scope, options))
                     write_error("invalid-scope-preview");
+            } else if (command == "HISTORY DESKTOP") {
+                write_desktop_snapshot(history->snapshot());
             } else if (command == "HISTORY" || command == "CLEAR" ||
                        command.starts_with("FILTER ")) {
                 if (command == "CLEAR")
@@ -1502,7 +1648,7 @@ int serve(const ServeOptions& options) {
                                                   : command == "CLEAR" ? "clear" : "filter");
             } else if (command == "STOP") {
                 (void)listener.stop(std::chrono::milliseconds(1000));
-                write_status(listener.status(), options, "stopped");
+                write_status(listener.status(), options, project.id(), "stopped");
             } else if (command == "START") {
                 if (listener.status().state != ListenerState::stopped) {
                     write_error("already-running");
@@ -1528,7 +1674,7 @@ int serve(const ServeOptions& options) {
                     continue;
                 }
                 history = std::move(next_history);
-                write_status(started.status, options, "ready");
+                write_status(started.status, options, project.id(), "ready");
             } else if (command == "FREEZE") {
                 if (listener.status().state != ListenerState::stopped) {
                     write_error("stop-before-freeze");

@@ -86,14 +86,67 @@ a browser or operating system is a deliberate manual action described in
 [proxy-trust.md](proxy-trust.md). Rotation does not remove previously installed
 trust automatically.
 
-The listener's wire limits are separate from capture omission: it accepts at
-most 64 KiB of headers, buffers up to 1 MiB per request body and 2 MiB per
-response body, and rejects or aborts traffic beyond those transfer limits.
-The product command allows 16 concurrent connections with a 5-second idle
-timeout. It currently buffers complete HTTP messages; incremental long-stream
-handling is later work.
+Transfer limits are separate from capture omission. The listener parses at
+most 64 KiB of headers and forwards request and response payloads
+incrementally in 16 KiB blocks, up to 128 MiB each. Slow consumers apply
+backpressure; the current capture policy retains no payload bytes. The product
+command allows 16 concurrent connections with a 5-second idle timeout that
+refreshes on active I/O. See the [streaming contract](proxy-streaming.md) for
+cancellation and incomplete-transfer behavior.
 
 This is a local HTTP/1.1 product demonstration. HTTP/2, WebSocket inspection,
-interception/editing, replay, the desktop Proxy tab, and a self-hosted Linux
-service are separate unfinished milestones. macOS compatibility is owned by
-PingPlus and remains a separate release gate.
+replay, and an installed authenticated self-hosted Linux service remain
+unfinished. macOS compatibility is owned by PingPlus and remains a separate
+release gate.
+
+## Native Proxy workspace (MAP-187)
+
+Open a writable private project in `mapp_desktop`, then use **Proxy → Open
+Proxy workspace** (`Ctrl+Alt+P`). The Proxy tab has Intercept, HTTP history,
+WebSocket history, and Settings views. In Settings, provide an absolute private
+bearer-file path and the owned HTTP origin's loopback port. Optional HTTPS
+inspection requires all four explicit fields: owned HTTPS origin port, trusted
+origin CA PEM, private MAPP CA store, and a public CA export path. Optional
+scope and upstream files remain governed by the CLI's existing validation.
+Settings stay in this window and no listener starts automatically.
+
+Select **Start listener** with the keyboard or pointer. The desktop launches
+only its packaged sibling `mapp` executable. It saves the comparison workspace,
+releases its project writer, checks the expected project ID, and opens the same
+project read-only while the proxy holds the sole writer. The status line shows
+the actual loopback port, active connections, and queued count. Configure an
+authorized client explicitly for that port and the private bearer; trust and
+scope rules are unchanged. **Stop listener**, project switch, and window close
+wait for the child to release the writer. An unexpected exit shows **Failed**,
+clears the queue and transient editors, and attempts to restore the writer.
+
+The Intercept view can arm scoped interception, inspect a selected paused
+request or response, edit a validated header, status, normalized raw header,
+or prepared bounded body, then forward, drop, revert, or jump to its paired
+history. Parsed source and staged bytes are separate and expire from the UI
+within the pause lifetime, at most 30 seconds. A raw source view may contain
+application credentials: use only the private operator desktop. Saved history
+continues to redact credentials and omit body bytes by policy.
+
+HTTP history shows recent paired exchanges with destination, protocol, status,
+timing, outcome, and separate original/transmitted and received/delivered
+views. Its live desktop projection is bounded to 16 recent rows and limited
+field lengths; it labels omitted display fields without changing the retained
+project history. Capture redaction can make an edited header value appear
+identical on both sides. Check delivered bytes at the owned origin when testing
+an edit. The WebSocket history view explicitly reports that ws/wss relay and
+message capture await MAP-190.
+
+`desktop_proxy_product_e2e` drives the actual Qt controls, sibling CLI,
+listener, authorized synthetic client, and owned origin. It verifies edit,
+forward, drop, paired live history, display limits, expiry, Stop, project
+switch, and child failure. Run it with Qt 6.5+ and the desktop CMake option;
+`desktop_proxy_installed_e2e` additionally exercises a fresh Desktop install
+when `MAPP_DESKTOP_SMOKE=ON`: it runs the installed `mapp_desktop --smoke`, then
+runs the linked Qt Workspace test from that install's `bin` directory against
+the installed sibling `mapp`. The keyboard-driven forwarding flow runs through
+the linked Workspace test, not the installed desktop process. Core-only CI
+does not run these Qt tests; platform acceptance requires the separate
+desktop-enabled Linux and Windows checks. Offscreen Qt testing proves control
+behavior and rendered widgets, while a native display session remains a
+separate visual check.
