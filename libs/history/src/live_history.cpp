@@ -16,6 +16,8 @@ LiveHistory::LiveHistory(Project& project, std::uint64_t generation, std::size_t
         throw ProjectError{};
     static_assert(std::is_nothrow_move_constructible_v<LiveExchange> &&
                   std::is_nothrow_move_assignable_v<LiveExchange>);
+    static_assert(std::is_nothrow_move_constructible_v<LiveWsMessage> &&
+                  std::is_nothrow_move_assignable_v<LiveWsMessage>);
     // Admission commits to SQLite before this in-memory view is updated. Make
     // that update allocation-free so a successful admission cannot be orphaned
     // by a later full-journal reload or vector growth failure.
@@ -95,6 +97,13 @@ std::uint64_t LiveHistory::start(LiveExchangeStart request) {
                                         });
         if (prior != retained_.rows.end())
             retained_.rows.erase(prior);
+        const auto first_ws = std::remove_if(retained_ws_.messages.begin(),
+            retained_ws_.messages.end(), [evicted_id](const LiveWsMessage& row) {
+                return row.exchange_id == evicted_id;
+            });
+        retained_ws_.evicted += static_cast<std::size_t>(
+            retained_ws_.messages.end() - first_ws);
+        retained_ws_.messages.erase(first_ws, retained_ws_.messages.end());
     }
     retained_.evicted = admitted.evicted_total;
     const auto id = admitted.row.id;

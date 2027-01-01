@@ -862,6 +862,10 @@ void websocket_journal_is_project_scoped_and_durable() {
         message.outcome = LiveWsOutcome::forwarded;
         message.duration_ms = 1.0;
         live.ws_finish(id, message);
+        auto dishonest_drop = message;
+        dishonest_drop.outcome = LiveWsOutcome::dropped;
+        rejected([&] { (void)project.update_live_ws(dishonest_drop); },
+                 "dropped WS message cannot claim transmitted content");
         auto omitted = message;
         omitted.id = 0;
         omitted.ordinal = 2;
@@ -908,6 +912,119 @@ void websocket_journal_is_project_scoped_and_durable() {
     check(recovered.ws_snapshot().messages[2].outcome == LiveWsOutcome::incomplete,
           "new capture owner terminalizes a crashed WS message");
 }
+
+void websocket_parent_retention_clears_live_and_durable_content() {
+    TempProject temporary;
+    {
+        Project project(temporary.file);
+        const auto generation = project.reserve_live_generation();
+        LiveHistory live(project, generation, 1);
+        const auto parent = live.start(request(project, generation, 1, "/ws-old"));
+        live.request_transmitted(parent,
+            request(project, generation, 1, "/ws-old").original_request);
+        live.response_received(parent, response(101, 0, 0));
+        live.response_delivered(parent, response(101, 0, 0));
+        LiveWsMessage message;
+        message.project_id = project.id();
+        message.generation = generation;
+        message.connection_id = 1;
+        message.exchange_id = parent;
+        message.ordinal = 1;
+        message.original_size = 6;
+        message.original_availability = LiveWsAvailability::retained;
+        message.original_content = "secret";
+        message.started_at = std::chrono::sys_time<std::chrono::milliseconds>{
+            std::chrono::milliseconds{1800000000100LL}};
+        message.id = live.ws_begin(message);
+        message.transmitted_size = 6;
+        message.transmitted_availability = LiveWsAvailability::retained;
+        message.transmitted_content = "secret";
+        message.outcome = LiveWsOutcome::forwarded;
+        live.ws_finish(message.id, message);
+        live.finish(parent, LiveOutcome::complete, 1.0);
+        check(live.ws_snapshot().messages.size() == 1,
+              "WS message visible before HTTP parent eviction");
+        const auto next = live.start(request(project, generation, 2, "/new"));
+        check(live.ws_snapshot().messages.empty() &&
+              live.ws_snapshot().evicted == 1 &&
+              project.live_ws_journal() == live.ws_snapshot(),
+              "HTTP eviction cascades and reconciles WS content in memory and SQLite");
+        live.finish(next, LiveOutcome::incomplete, std::nullopt);
+    }
+    Project reopened(temporary.file, Project::Open::existing);
+    check(reopened.live_ws_journal().messages.empty() &&
+          reopened.live_ws_journal().evicted == 1,
+          "evicted WS content cannot reappear after project reopen");
+}
+
+void migrate_v11_http_history_to_ws_schema() {
+    TempProject temporary;
+    std::uint64_t parent = 0;
+    {
+        Project project(temporary.file);
+        const auto generation = project.reserve_live_generation();
+        LiveHistory live(project, generation);
+        parent = live.start(request(project, generation, 1, "/v11"));
+        live.finish(parent, LiveOutcome::incomplete, std::nullopt);
+    }
+    sqlite3* db = nullptr;
+    check(sqlite3_open(temporary.file.string().c_str(), &db) == SQLITE_OK,
+          "open v11 migration fixture");
+    const auto rc = sqlite3_exec(db,
+        "DROP TABLE live_ws_message;"
+        "DROP TABLE live_ws_meta;"
+        "PRAGMA user_version=11;", nullptr, nullptr, nullptr);
+    check(sqlite3_close(db) == SQLITE_OK && rc == SQLITE_OK,
+          "restore a valid v11 project with HTTP history");
+    Project reopened(temporary.file, Project::Open::existing);
+    check(reopened.live_journal().rows.size() == 1 &&
+          reopened.live_journal().rows.front().id == parent &&
+          reopened.live_ws_journal().messages.empty(),
+          "v11 HTTP history survives v12 WS journal migration");
+}
+
+void websocket_expiry_purge_disposes_private_content() {
+    TempProject temporary;
+    {
+        Project project(temporary.file);
+        const auto generation = project.reserve_live_generation();
+        LiveHistory live(project, generation);
+        const auto parent = live.start(request(project, generation, 1, "/ws-expired"));
+        live.request_transmitted(parent,
+            request(project, generation, 1, "/ws-expired").original_request);
+        live.response_received(parent, response(101, 0, 0));
+        live.response_delivered(parent, response(101, 0, 0));
+        LiveWsMessage message;
+        message.project_id = project.id();
+        message.generation = generation;
+        message.connection_id = 1;
+        message.exchange_id = parent;
+        message.ordinal = 1;
+        message.original_size = 7;
+        message.original_availability = LiveWsAvailability::retained;
+        message.original_content = "private";
+        message.started_at = std::chrono::sys_time<std::chrono::milliseconds>{
+            std::chrono::milliseconds{1800000000100LL}};
+        message.id = live.ws_begin(message);
+        message.transmitted_size = 7;
+        message.transmitted_availability = LiveWsAvailability::retained;
+        message.transmitted_content = "private";
+        message.outcome = LiveWsOutcome::forwarded;
+        live.ws_finish(message.id, message);
+        live.finish(parent, LiveOutcome::complete, 1.0);
+        const auto reviewed = project.preview_live_expiry(1800000001000LL);
+        check(reviewed.journal_ids.size() == 1 && reviewed.journal_ids.front() == parent,
+              "expiry review names completed WS parent");
+        check(project.purge_live_expiry(reviewed), "reviewed expiry purge succeeds");
+        check(project.live_ws_journal().messages.empty() &&
+              project.live_ws_journal().evicted == 0,
+              "explicit expiry removes WS payload without claiming capacity eviction");
+    }
+    Project reopened(temporary.file, Project::Open::existing);
+    check(reopened.live_ws_journal().messages.empty() &&
+          reopened.live_ws_journal().evicted == 0,
+          "expiry disposal remains private after reopen");
+}
 } // namespace
 
 int main() {
@@ -931,6 +1048,9 @@ int main() {
         reject_incomplete_live_schema();
         migrate_v5_without_losing_saved_history();
         websocket_journal_is_project_scoped_and_durable();
+        websocket_parent_retention_clears_live_and_durable_content();
+        migrate_v11_http_history_to_ws_schema();
+        websocket_expiry_purge_disposes_private_content();
         std::cout << "live pairs, MXL3 transport, MXL1/2 reopen, recovery and v5 migration passed\n";
     } catch (const std::exception& error) {
         std::cerr << "live_history: " << error.what() << '\n';

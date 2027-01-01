@@ -1131,6 +1131,17 @@ LiveAdmission Project::begin_live(LiveExchangeStart request, std::size_t capacit
             require(oldest.next()); // All in-flight rows exhaust the durable limit.
             oldest_id = oldest.integer(0);
         }
+        Statement ws_count(db, "SELECT count(*) FROM live_ws_message WHERE exchange_id=?");
+        ws_count.number(1, oldest_id);
+        require(ws_count.next());
+        const auto ws_evicted = ws_count.integer(0);
+        require(ws_evicted >= 0 && ws_evicted <= 512);
+        if (ws_evicted > 0) {
+            Statement ws_meta(db, "UPDATE live_ws_meta SET evicted=evicted+? WHERE id=1");
+            ws_meta.number(1, ws_evicted);
+            ws_meta.write();
+            require(sqlite3_changes(db) == 1);
+        }
         Statement erase(db, "DELETE FROM live_journal WHERE id=? AND outcome<>0");
         erase.number(1, oldest_id);
         erase.write();
@@ -1271,6 +1282,10 @@ void validate_ws_message(const LiveWsMessage& message, std::string_view project)
                 !message.duration_ms);
     else if (message.outcome == LiveWsOutcome::forwarded)
         require(message.transmitted_availability != LiveWsAvailability::none);
+    else
+        require(message.transmitted_size == 0 &&
+                message.transmitted_availability == LiveWsAvailability::none &&
+                message.transmitted_content.empty());
     if (message.duration_ms)
         require(std::isfinite(*message.duration_ms) && *message.duration_ms >= 0);
 }
@@ -1324,7 +1339,8 @@ LiveWsMessage Project::begin_live_ws(LiveWsMessage message, std::size_t capacity
             parent.start.generation == message.generation &&
             parent.start.connection_id == message.connection_id &&
             parent.start.protocol == "HTTP/1.1" &&
-            parent.received_response && parent.received_response->status == 101);
+            parent.received_response && parent.received_response->status == 101 &&
+            parent.delivered_response && parent.delivered_response->status == 101);
     while (scalar(db, "SELECT count(*) FROM live_ws_message") >=
            static_cast<std::int64_t>(capacity)) {
         std::int64_t oldest_id = 0;
