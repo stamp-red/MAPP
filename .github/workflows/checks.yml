@@ -23,9 +23,7 @@ jobs:
       - name: Test the agent and roadmap workflow
         run: node --test .github/work.test.mjs tests/roadmap.test.mjs
       - name: Check the proposed changes for whitespace errors
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: git diff --check "$BASE_SHA" HEAD --
+        run: git diff --check HEAD^1 HEAD --
 
   core_linux:
     name: Linux x64 GCC core
