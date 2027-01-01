@@ -86,12 +86,13 @@ a browser or operating system is a deliberate manual action described in
 [proxy-trust.md](proxy-trust.md). Rotation does not remove previously installed
 trust automatically.
 
-The listener's wire limits are separate from capture omission: it accepts at
-most 64 KiB of headers, buffers up to 1 MiB per request body and 2 MiB per
-response body, and rejects or aborts traffic beyond those transfer limits.
-The product command allows 16 concurrent connections with a 5-second idle
-timeout. It currently buffers complete HTTP messages; incremental long-stream
-handling is later work.
+Transfer limits are separate from capture omission. The listener parses at
+most 64 KiB of headers and forwards request and response payloads
+incrementally in 16 KiB blocks, up to 128 MiB each. Slow consumers apply
+backpressure; the current capture policy retains no payload bytes. The product
+command allows 16 concurrent connections with a 5-second idle timeout that
+refreshes on active I/O. See the [streaming contract](proxy-streaming.md) for
+cancellation and incomplete-transfer behavior.
 
 This is a local HTTP/1.1 product demonstration. HTTP/2, WebSocket inspection,
 replay, and an installed authenticated self-hosted Linux service remain
