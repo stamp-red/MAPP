@@ -124,6 +124,7 @@ class OwnedEcho:
         self.stop_event = threading.Event()
         self.accepts = 0
         self.handshakes = 0
+        self.handshake_headers: queue.Queue[bytes] = queue.Queue()
         self.messages: queue.Queue[tuple[int, bytes]] = queue.Queue()
         self.closes: queue.Queue[bytes] = queue.Queue()
         self.pongs: queue.Queue[bytes] = queue.Queue()
@@ -159,6 +160,7 @@ class OwnedEcho:
             with connection:
                 request = receive_header(connection)
                 self.handshakes += 1
+                self.handshake_headers.put(request)
                 lines = request.decode("ascii").split("\r\n")
                 assert lines[0] == "GET /echo HTTP/1.1", lines[0]
                 fields = dict(line.split(": ", 1) for line in lines[1:] if line)
@@ -244,7 +246,8 @@ class OwnedEcho:
 def upgrade_response(connection: socket.socket, target: str, host: str, *,
                      token: bool, compression: bool = False,
                      key: str | None = None,
-                     subprotocol: str | None = None) -> bytes:
+                     subprotocol: str | None = None,
+                     additional_subprotocol: str | None = None) -> bytes:
     key = key if key is not None else base64.b64encode(b"0123456789abcdef").decode("ascii")
     headers = [f"GET {target} HTTP/1.1", f"Host: {host}",
                "Connection: Upgrade, X-Hop-Secret", "Upgrade: websocket",
@@ -256,6 +259,8 @@ def upgrade_response(connection: socket.socket, target: str, host: str, *,
         headers.append("Sec-WebSocket-Extensions: permessage-deflate")
     if subprotocol:
         headers.append(f"Sec-WebSocket-Protocol: {subprotocol}")
+    if additional_subprotocol:
+        headers.append(f"Sec-WebSocket-Protocol: {additional_subprotocol}")
     connection.sendall(("\r\n".join(headers) + "\r\n\r\n").encode("ascii"))
     return receive_header(connection)
 
@@ -279,6 +284,40 @@ def encoded(payload: bytes) -> str:
 
 
 class ProductWebSocket(unittest.TestCase):
+    def test_multiple_subprotocol_offer_fields_and_unoffered_selection(self):
+        with http_product.product_directory() as root, \
+             OwnedEcho(False, subprotocol="bar") as selected, \
+             OwnedEcho(False, subprotocol="baz") as unoffered:
+            token_file = root / "bearer"
+            token_file.write_text(TOKEN + "\n", encoding="ascii")
+            http_product.secure_token_file(token_file)
+            for index, echo in enumerate((selected, unoffered)):
+                with http_product.ProductProxy(root / f"protocol-{index}.db",
+                                               token_file, echo) as product:
+                    connection = socket.create_connection(("127.0.0.1", product.port), TIMEOUT)
+                    connection.settimeout(TIMEOUT)
+                    with connection:
+                        reply = upgrade_response(connection,
+                            f"ws://127.0.0.1:{echo.port_number}/echo",
+                            f"127.0.0.1:{echo.port_number}", token=True,
+                            subprotocol="foo", additional_subprotocol="bar")
+                        forwarded = echo.handshake_headers.get(timeout=TIMEOUT)
+                        self.assertIn(b"Sec-WebSocket-Protocol: foo, bar\r\n", forwarded)
+                        self.assertEqual(forwarded.lower().count(b"sec-websocket-protocol:"), 1)
+                        if index == 0:
+                            self.assertIn(b"101", reply.split(b"\r\n", 1)[0])
+                            self.assertIn(b"Sec-WebSocket-Protocol: bar\r\n", reply)
+                            connection.sendall(frame(1, b"chosen-bar", masked=True))
+                            self.assertEqual(receive_frame(connection),
+                                             (1, True, b"chosen-bar"))
+                            self.assertEqual(echo.messages.get(timeout=TIMEOUT),
+                                             (1, b"chosen-bar"))
+                            connection.sendall(frame(8, b"\x03\xe8", masked=True))
+                            self.assertEqual(receive_frame(connection)[0], 8)
+                        else:
+                            self.assertIn(b"502", reply.split(b"\r\n", 1)[0])
+                            self.assertTrue(echo.messages.empty())
+
     def test_oversized_message_closes_without_origin_payload(self):
         with http_product.product_directory() as root, OwnedEcho(False) as echo:
             token_file = root / "bearer"

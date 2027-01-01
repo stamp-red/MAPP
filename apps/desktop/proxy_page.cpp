@@ -626,6 +626,10 @@ void ProxyPage::clearRaw() {
     fieldValue->setText({});
     responseStatus->setText({});
     editState->setText("Select a paused request or response. Source bytes stay transient.");
+    sourceKind->setText("Select a paused message to inspect its normalized source.");
+    for (const auto* name : {"proxyApplyHeader", "proxyApplyStatus", "proxyApplyRaw", "proxyPrepare"})
+        if (auto* action = findChild<QPushButton*>(name))
+            action->setEnabled(true);
 }
 
 void ProxyPage::clearLive(QString reason, bool preserveHistory) {
@@ -847,8 +851,12 @@ void ProxyPage::applyQueue(const QJsonObject& value) {
             const auto exchange = item.value("exchange_id").toInteger();
             if (id == selected)
                 selectedRow = row;
+            const auto method = item.value("websocket").toBool()
+                ? QString("WS %1 #%2").arg(item.value("ws_kind").toString())
+                      .arg(item.value("ws_ordinal").toInteger())
+                : item.value("method").toString();
             const QStringList columns{QString::number(id), item.value("phase").toString(),
-                                      item.value("method").toString() +
+                                      method +
                                           (item.value("status").isNull() ? QString{} :
                                            " / " + QString::number(item.value("status").toInteger())),
                                       item.value("target").toString(),
@@ -1144,7 +1152,13 @@ void ProxyPage::applyView(const QJsonObject& value) {
     selectedRevision = revision;
     sourceHeader->setPlainText(QString::fromLatin1(*source));
     stagedHeader->setPlainText(QString::fromLatin1(*staged));
-    sourceKind->setText("Source is parsed and normalized; original wire header octets are unavailable.");
+    const bool websocket = value.value("source_kind").toString() == "websocket-logical-message";
+    sourceKind->setText(websocket
+        ? "Source is a reassembled, decompressed WebSocket logical message. Wire fragments and compressed octets are unavailable. Only its body can be edited."
+        : "Source is parsed and normalized; original wire header octets are unavailable.");
+    for (const auto* name : {"proxyApplyHeader", "proxyApplyStatus", "proxyApplyRaw", "proxyPrepare"})
+        if (auto* action = findChild<QPushButton*>(name))
+            action->setEnabled(!websocket);
     editState->setText(QString("Revision %1  ·  Header %2 at byte %3  ·  Body %4")
                            .arg(revision)
                            .arg(value.value("header_changed").toBool() ? "changed" : "unchanged")

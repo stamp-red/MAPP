@@ -150,6 +150,46 @@ bool has_exact_header_token(std::string_view value, std::string_view required) {
     return false;
 }
 
+bool valid_ws_protocol_token(std::string_view token) {
+    if (token.empty())
+        return false;
+    for (const unsigned char byte : token)
+        if (!((byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') ||
+              (byte >= '0' && byte <= '9') ||
+              std::string_view("!#$%&'*+-.^_`|~").find(byte) != std::string_view::npos))
+            return false;
+    return true;
+}
+
+template <class Fields>
+std::optional<std::string> ws_protocol_offers(const Fields& fields) {
+    std::string joined;
+    for (const auto& field : fields) {
+        const auto name = std::string_view(field.name_string().data(),
+                                           field.name_string().size());
+        if (lower_ascii(name) != "sec-websocket-protocol")
+            continue;
+        auto remaining = std::string_view(field.value().data(), field.value().size());
+        while (true) {
+            const auto end = remaining.find(',');
+            auto token = remaining.substr(0, end);
+            while (!token.empty() && (token.front() == ' ' || token.front() == '\t'))
+                token.remove_prefix(1);
+            while (!token.empty() && (token.back() == ' ' || token.back() == '\t'))
+                token.remove_suffix(1);
+            if (!valid_ws_protocol_token(token))
+                return std::nullopt;
+            if (!joined.empty())
+                joined.append(", ");
+            joined.append(token);
+            if (end == std::string_view::npos)
+                break;
+            remaining.remove_prefix(end + 1);
+        }
+    }
+    return joined;
+}
+
 template <class Body, class Fields>
 bool valid_websocket_upgrade(const http::message<true, Body, Fields>& request) {
     if (request.version() != 11 || request.method() != http::verb::get ||
@@ -168,7 +208,8 @@ bool valid_websocket_upgrade(const http::message<true, Body, Fields>& request) {
     const auto connection = request.base()[http::field::connection];
     const auto version = request.base()["Sec-WebSocket-Version"];
     const auto key = request.base()["Sec-WebSocket-Key"];
-    if (lower_ascii({upgrade.data(), upgrade.size()}) != "websocket" ||
+    if (!ws_protocol_offers(request.base()) ||
+        lower_ascii({upgrade.data(), upgrade.size()}) != "websocket" ||
         !has_header_token({connection.data(), connection.size()}, "upgrade") ||
         std::string_view(version.data(), version.size()) != "13" ||
         key.size() != 24 || key[22] != '=' || key[23] != '=')
@@ -926,6 +967,7 @@ struct WsBridge : std::enable_shared_from_this<WsBridge> {
     std::shared_ptr<WsPeer> client;
     std::shared_ptr<WsPeer> origin;
     std::array<std::optional<mapp::LiveWsMessage>, 2> pending;
+    std::string offered_subprotocols;
     std::array<std::optional<std::uint64_t>, 2> pause_ids;
     std::array<std::shared_ptr<std::string>, 2> source_payload;
     std::array<std::shared_ptr<std::string>, 2> staged_payload;
@@ -3327,6 +3369,12 @@ void WsBridge::start() {
             });
     }
     std::vector<mapp::LiveHeader> headers;
+    const auto offered = ws_protocol_offers(owner->request->base());
+    if (!offered) {
+        owner->send_error(http::status::bad_request);
+        return;
+    }
+    offered_subprotocols = *offered;
     const auto nominated = connection_tokens(owner->request->base());
     for (const auto& field : owner->request->base()) {
         const auto name = lower_ascii({field.name_string().data(),
@@ -3334,6 +3382,7 @@ void WsBridge::start() {
         if (std::find(nominated.begin(), nominated.end(), name) != nominated.end() ||
             name == "host" || name == "connection" || name == "upgrade" ||
             name == "proxy-authorization" || name == "proxy-connection" ||
+            name == "sec-websocket-protocol" ||
             name == "sec-websocket-key" || name == "sec-websocket-version" ||
             name == "sec-websocket-extensions" || name == "content-length" ||
             name == "transfer-encoding" || name == "trailer" || name == "te" ||
@@ -3343,6 +3392,8 @@ void WsBridge::start() {
                                        field.name_string().size()),
                            std::string(field.value().data(), field.value().size())});
     }
+    if (!offered_subprotocols.empty())
+        headers.push_back({"Sec-WebSocket-Protocol", offered_subprotocols});
     const auto host = owner->request->base()[http::field::host];
     const auto target = owner->authorized_request->origin_target;
     auto self = shared_from_this();
@@ -3362,12 +3413,14 @@ void WsBridge::on_origin(const ErrorCode& error,
         return;
     }
     const auto selected = origin_response.base()["Sec-WebSocket-Protocol"];
-    const auto requested = owner->request->base()["Sec-WebSocket-Protocol"];
-    // Unlike HTTP Connection tokens, WebSocket subprotocol names are
-    // case-sensitive. An origin must select one exact offered token.
-    if (!selected.empty() &&
-        !has_exact_header_token({requested.data(), requested.size()},
-                                {selected.data(), selected.size()})) {
+    // Unlike HTTP Connection tokens, WebSocket subprotocols are case-sensitive.
+    // Multiple offer fields are combined before forwarding, then validated
+    // against the same ordered list after the origin chooses exactly one.
+    if (origin_response.base().count("Sec-WebSocket-Protocol") > 1 ||
+        (!selected.empty() &&
+         (!valid_ws_protocol_token({selected.data(), selected.size()}) ||
+          !has_exact_header_token(offered_subprotocols,
+                                  {selected.data(), selected.size()})))) {
         owner->send_error(http::status::bad_gateway);
         return;
     }

@@ -265,6 +265,14 @@ void DesktopProxyProductTest::ownedWebSocketHistoryAndPrivacy() {
 
     QTcpServer origin;
     QVERIFY(origin.listen(QHostAddress::LocalHost, 0));
+    const auto scopePath = root.filePath("owned-ws-scope.txt");
+    QFile scopeFile(scopePath);
+    QVERIFY(scopeFile.open(QIODevice::WriteOnly));
+    const auto rule = QByteArray("owned-ws-edit intercept request include 127.0.0.1 ") +
+        QByteArray::number(origin.serverPort()) + " /echo GET * *\n";
+    QCOMPARE(scopeFile.write(rule), qint64(rule.size()));
+    scopeFile.close();
+    QVERIFY(privatePath(scopePath, false));
     QHash<QTcpSocket*, QByteArray> incoming;
     QSet<QTcpSocket*> upgraded;
     QList<QByteArray> received;
@@ -340,11 +348,17 @@ void DesktopProxyProductTest::ownedWebSocketHistoryAndPrivacy() {
     QVERIFY(page);
     page->findChild<QLineEdit*>("proxyBearerFile")->setText(tokenPath);
     page->findChild<QLineEdit*>("proxyHttpOriginPort")->setText(QString::number(origin.serverPort()));
+    page->findChild<QLineEdit*>("proxyScopeFile")->setText(scopePath);
     auto* state = page->findChild<QLabel*>("proxyState");
     auto* retain = page->findChild<QCheckBox*>("proxyWsRetainPayload");
     auto* history = page->findChild<QTableWidget*>("proxyWsHistory");
     auto* details = page->findChild<QPlainTextEdit*>("proxyWsDetails");
-    QVERIFY(state && retain && history && details);
+    auto* queued = page->findChild<QTableWidget*>("proxyQueued");
+    auto* sourceKind = page->findChild<QLabel*>("proxySourceKind");
+    auto* sourceBody = page->findChild<QPlainTextEdit*>("proxySourceBody");
+    auto* stagedBody = page->findChild<QPlainTextEdit*>("proxyStagedBody");
+    QVERIFY(state && retain && history && details && queued && sourceKind &&
+            sourceBody && stagedBody);
     const QByteArray payload("owned-ws");
     for (int pass = 0; pass < 2; ++pass) {
         retain->setChecked(pass == 1);
@@ -353,6 +367,11 @@ void DesktopProxyProductTest::ownedWebSocketHistoryAndPrivacy() {
         const QRegularExpression address(R"(127\.0\.0\.1:(\d+))");
         const auto port = address.match(state->text()).captured(1).toUShort();
         QVERIFY(port > 0);
+        if (pass == 1) {
+            press(page->findChild<QPushButton*>("proxyInterceptOn"));
+            QTRY_VERIFY_WITH_TIMEOUT(page->findChild<QLabel*>("proxyInterceptState")
+                                         ->text().contains("armed"), 5000);
+        }
         QTcpSocket client;
         client.connectToHost(QHostAddress::LocalHost, port);
         QTRY_COMPARE(client.state(), QAbstractSocket::ConnectedState);
@@ -374,10 +393,26 @@ void DesktopProxyProductTest::ownedWebSocketHistoryAndPrivacy() {
         for (int index = 0; index < payload.size(); ++index)
             outbound.append(char(payload[index] ^ mask[index % 4]));
         QCOMPARE(client.write(outbound), qint64(outbound.size()));
+        const QByteArray delivered = pass == 1 ? QByteArray("edited-ws") : payload;
+        if (pass == 1) {
+            QTRY_COMPARE_WITH_TIMEOUT(queued->rowCount(), 1, 10000);
+            QVERIFY(queued->item(0, 2)->text().contains("WS text #1"));
+            QTRY_VERIFY_WITH_TIMEOUT(sourceKind->text().contains("WebSocket logical message"),
+                                     5000);
+            QVERIFY(!page->findChild<QPushButton*>("proxyApplyHeader")->isEnabled());
+            QVERIFY(!page->findChild<QPushButton*>("proxyApplyRaw")->isEnabled());
+            QVERIFY(sourceBody->toPlainText().contains("6f 77 6e 65 64 2d 77 73"));
+            stagedBody->setPlainText(QString::fromLatin1(delivered.toHex(' ')));
+            press(page->findChild<QPushButton*>("proxyApplyBody"));
+            QTRY_VERIFY_WITH_TIMEOUT(page->findChild<QLabel*>("proxyEditState")
+                                         ->text().contains("Revision 2"), 5000);
+            press(page->findChild<QPushButton*>("proxyForward"));
+            QTRY_COMPARE_WITH_TIMEOUT(queued->rowCount(), 0, 5000);
+        }
         QTRY_COMPARE_WITH_TIMEOUT(received.size(), pass + 1, 10000);
-        QCOMPARE(received.last(), payload);
+        QCOMPARE(received.last(), delivered);
         QByteArray echoed;
-        QTRY_VERIFY_WITH_TIMEOUT((echoed += client.readAll()).contains(payload), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT((echoed += client.readAll()).contains(delivered), 10000);
         QTRY_VERIFY_WITH_TIMEOUT(history->rowCount() >= (pass + 1) * 2, 10000);
         QCOMPARE(history->item(history->rowCount() - 2, 3)->text(), "client-to-origin");
         QCOMPARE(history->item(history->rowCount() - 1, 3)->text(), "origin-to-client");
@@ -387,8 +422,29 @@ void DesktopProxyProductTest::ownedWebSocketHistoryAndPrivacy() {
             QVERIFY(!details->toPlainText().contains("owned-ws"));
         } else {
             QVERIFY(details->toPlainText().contains("retained"));
+            QVERIFY(details->toPlainText().contains("UTF-8 text: edited-ws"));
+            QVERIFY(details->toPlainText().contains("Hex bytes: 65 64 69 74 65 64 2d 77 73"));
+            history->setCurrentCell(history->rowCount() - 2, 0);
             QVERIFY(details->toPlainText().contains("UTF-8 text: owned-ws"));
-            QVERIFY(details->toPlainText().contains("Hex bytes: 6f 77 6e 65 64 2d 77 73"));
+            QVERIFY(details->toPlainText().contains("UTF-8 text: edited-ws"));
+
+            // The same native controls can drop the next selected message
+            // without sending a speculative frame to the owned origin.
+            const QByteArray dropped("drop-me");
+            QByteArray dropFrame;
+            dropFrame.append(char(0x81));
+            dropFrame.append(char(0x80 | dropped.size()));
+            dropFrame += mask;
+            for (int index = 0; index < dropped.size(); ++index)
+                dropFrame.append(char(dropped[index] ^ mask[index % 4]));
+            QCOMPARE(client.write(dropFrame), qint64(dropFrame.size()));
+            QTRY_COMPARE_WITH_TIMEOUT(queued->rowCount(), 1, 10000);
+            QVERIFY(queued->item(0, 2)->text().contains("WS text #3"));
+            press(page->findChild<QPushButton*>("proxyDrop"));
+            QTRY_COMPARE_WITH_TIMEOUT(queued->rowCount(), 0, 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(history->rowCount() >= 5, 10000);
+            QCOMPARE(history->item(history->rowCount() - 1, 7)->text(), "dropped");
+            QCOMPARE(received.size(), 2);
         }
         client.disconnectFromHost();
         press(page->findChild<QPushButton*>("proxyStop"));

@@ -94,10 +94,11 @@ command allows 16 concurrent connections with a 5-second idle timeout that
 refreshes on active I/O. See the [streaming contract](proxy-streaming.md) for
 cancellation and incomplete-transfer behavior.
 
-This is a local HTTP/1.1 product demonstration. HTTP/2, WebSocket inspection,
-replay, and an installed authenticated self-hosted Linux service remain
-unfinished. macOS compatibility is owned by PingPlus and remains a separate
-release gate.
+This section records the local HTTP/1.1 product demonstration. Later
+[HTTP/2](proxy-http2.md) and [WebSocket](proxy-websocket.md) work has separate
+acceptance and platform evidence. Replay and the installed authenticated
+self-hosted Linux service remain unfinished. macOS compatibility is owned by
+PingPlus and remains a separate release gate.
 
 ## Native Proxy workspace (MAP-187)
 
@@ -134,8 +135,9 @@ views. Its live desktop projection is bounded to 16 recent rows and limited
 field lengths; it labels omitted display fields without changing the retained
 project history. Capture redaction can make an edited header value appear
 identical on both sides. Check delivered bytes at the owned origin when testing
-an edit. The WebSocket history view explicitly reports that ws/wss relay and
-message capture await MAP-190.
+an edit. The WebSocket tab now has a separate bounded logical-message view,
+with default payload omission and explicit opt-in retention described in the
+[WebSocket contract](proxy-websocket.md).
 
 `desktop_proxy_product_e2e` drives the actual Qt controls, sibling CLI,
 listener, authorized synthetic client, and owned origin. It verifies edit,
