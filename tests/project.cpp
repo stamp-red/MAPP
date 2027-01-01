@@ -375,6 +375,24 @@ int main() {
     const auto dir = fs::path(
         "storage-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     check(fs::create_directory(dir));
+    const auto service_file = dir / "service-id.db";
+    const std::string service_id = "1234567890abcdef1234567890abcdef";
+    rejected([&] {
+        Project invalid(service_file, Project::Open::initialize, {},
+                        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+    });
+    check(!fs::exists(service_file));
+    {
+        Project initialized(service_file, Project::Open::initialize, {}, service_id);
+        check(initialized.id() == service_id &&
+              Project::read_existing_id(service_file) == service_id);
+    }
+    rejected([&] {
+        Project relabeled(service_file, Project::Open::initialize, {},
+                          "fedcba0987654321fedcba0987654321");
+    });
+    check(Project::read_existing_id(service_file) == service_id);
+    check(fs::remove(service_file));
     interrupted_storage(dir / "quota.db");
     check(fs::remove(dir / "quota.db"));
     text_index(dir / "search.db", dir / "separate.db");

@@ -1,6 +1,8 @@
 #include "admin.hpp"
+#include "project_acl.hpp"
 #include "mapp/proxy/listener.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -27,12 +29,15 @@
 #error MAPP_SERVICE_WRITE_SCHEMA must be set by CMake
 #endif
 
+#ifndef MAPP_SERVICE_READ_SCHEMA
+#error MAPP_SERVICE_READ_SCHEMA must be set by CMake
+#endif
+
 namespace {
 
-// The candidate package writes v1 but can read v2, permitting a tested binary
-// rollback after a successful v1 -> v2 upgrade. Unknown future schemas fail
-// before any service state is changed.
-constexpr int supported_schema_max = 2;
+// ACL v2 moves project databases into private per-project directories. An old
+// binary must reject schema 3 rather than open the migrated state unsafely.
+constexpr int supported_schema_max = 3;
 constexpr char schema_name[] = "schema.version";
 constexpr char schema_next[] = ".schema.version.next";
 
@@ -151,17 +156,6 @@ void write_schema(int directory, int version) {
         fail("E_SCHEMA_DURABILITY_UNKNOWN");
 }
 
-int prepare_schema(int directory) {
-    const int found = read_schema(directory);
-    if (found > supported_schema_max)
-        throw Failure{"E_SCHEMA_UNSUPPORTED", 0};
-    if (found == 0 || (found == 1 && MAPP_SERVICE_WRITE_SCHEMA == 2)) {
-        write_schema(directory, MAPP_SERVICE_WRITE_SCHEMA);
-        return MAPP_SERVICE_WRITE_SCHEMA;
-    }
-    return found;
-}
-
 } // namespace
 
 int main(int argc, char** argv) {
@@ -235,11 +229,15 @@ int main(int argc, char** argv) {
         if (::flock(lock.get(), LOCK_EX | LOCK_NB) != 0)
             fail("E_LOCK_BUSY");
 
-        const int schema = prepare_schema(state.get());
+        const int old_schema = read_schema(state.get());
+        if (old_schema > supported_schema_max ||
+            old_schema > MAPP_SERVICE_READ_SCHEMA)
+            throw Failure{"E_SCHEMA_UNSUPPORTED", 0};
         mapp::proxy::Listener listener;
         if (listener.status().state != mapp::proxy::ListenerState::stopped)
             throw Failure{"E_LISTENER_STATE", 0};
         std::unique_ptr<mapp::service::AdminServer> admin;
+        std::unique_ptr<mapp::service::ProjectAcl> probe_acl;
         if (installed_mode) {
             // The installed service uses only its reviewed systemd runtime
             // directory and account. Its primary group remains mapp so
@@ -247,6 +245,20 @@ int main(int argc, char** argv) {
             admin = std::make_unique<mapp::service::AdminServer>(
                 runtime.get(), runtime_path, admin_group_id, "mapp-admin", state.get(),
                 ::getenv("STATE_DIRECTORY"), &listener);
+            if (!admin->state_ready())
+                throw Failure{"E_STATE_DIR", 0};
+        } else {
+            probe_acl = std::make_unique<mapp::service::ProjectAcl>(
+                state.get(), ::getenv("STATE_DIRECTORY"), runtime.get());
+            if (!probe_acl->ready())
+                throw Failure{"E_STATE_DIR", 0};
+        }
+        // The ACL migration has durably published its new layout before the
+        // schema is advanced. No admin socket can accept a command yet.
+        if (old_schema < MAPP_SERVICE_WRITE_SCHEMA)
+            write_schema(state.get(), MAPP_SERVICE_WRITE_SCHEMA);
+        const int schema = std::max(old_schema, MAPP_SERVICE_WRITE_SCHEMA);
+        if (installed_mode) {
             const auto error = admin->start();
             if (error != mapp::service::AdminStartError::none)
                 throw Failure{mapp::service::admin_error_code(error), 0};
@@ -277,10 +289,11 @@ int main(int argc, char** argv) {
         if (admin)
             admin->stop_ingress();
         const auto outcome = listener.stop(std::chrono::milliseconds(1500));
-        if (admin)
-            admin->stop();
+        const bool admin_clean = !admin || admin->stop();
         if (!runtime_group.restore())
             fail("E_ADMIN_RUNTIME_GROUP_RESTORE");
+        if (!admin_clean)
+            throw Failure{"E_SPOOL_CLEANUP", 0};
         if (outcome == mapp::proxy::StopOutcome::forced) {
             std::cerr << "MAPP_SERVICE_ERROR E_DRAIN_FORCED\n";
             return 1;

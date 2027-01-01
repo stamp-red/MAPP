@@ -69,7 +69,7 @@ def replay(root, binary, probe):
             copyfile(source, file)
             require(database_state(file)[0] == v, "wrong source schema")
             before = digest(file)
-            if v != 9:
+            if v != 11:
                 run(probe, "refuse-read", file, str(v))
                 require(digest(file) == before, "read-only refusal changed the input")
             if v == 10:
@@ -78,7 +78,7 @@ def replay(root, binary, probe):
                 require(digest(file) == before, "newer project changed on refusal")
                 continue
             compare(file)  # The actual CLI opens and upgrades older project files.
-            require(database_state(file)[0] == 9, "upgrade did not reach the current format")
+            require(database_state(file)[0] == 11, "upgrade did not reach the current format")
             with closing(sqlite3.connect(file.as_uri() + "?mode=ro", uri=True)) as db:
                 counters = db.execute("SELECT evicted, generation FROM live_meta").fetchall()
                 require(counters == ([(3, 4)] if v >= 6 else [(0, 0)]), "live counters changed")
@@ -94,7 +94,7 @@ def replay(root, binary, probe):
             previous = database_state(crash)
             run(probe, "interrupt", crash, str(v), code=86)
             journal = Path(str(crash) + "-journal")
-            require(journal.is_file() and journal.stat().st_size > 0 and header_version(crash) == 9,
+            require(journal.is_file() and journal.stat().st_size > 0 and header_version(crash) == 11,
                     "migration did not leave upgraded pages and a rollback journal")
             # A separate recovered copy checks the pre-upgrade logical state.
             # Leave the original hot pair and its writer-lock directory alone:
@@ -106,7 +106,7 @@ def replay(root, binary, probe):
             copyfile(journal, oracle_dir / journal.name)
             require(database_state(oracle) == previous, "rollback lost the prior schema or data")
             compare(crash)
-            require(database_state(crash)[0] == 9, "recovery retry did not finish migration")
+            require(database_state(crash)[0] == 11, "recovery retry did not finish migration")
             run(probe, "read", crash, str(v))
         for v in (1, 2):
             path = out / f"v{v}.frame"
@@ -115,7 +115,7 @@ def replay(root, binary, probe):
             run(probe, "bundle", path, str(v))
             require(digest(path) == original, "inspection altered the original frame")
     inventory(root)
-    print("Project v1-v9 migrated or reopened, future v10 refused; v1/v8 crash, rollback and retry passed.")
+    print("Project v1-v9 migrated to v11, reserved future v10 refused; v1/v8 crash, rollback and retry passed.")
     print("Bundle v1 canonical bytes and reproduction, future manifest v2 read-only fallback passed.")
 
 

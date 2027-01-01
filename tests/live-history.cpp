@@ -288,6 +288,118 @@ void exercise_live_project() {
     }
 }
 
+void expiry_purges_only_reviewed_live_data() {
+    TempProject temporary;
+    const auto other_file = temporary.dir / "other.db";
+    {
+        Project project(temporary.file);
+        Project other(other_file);
+        auto policy = project.service_retention();
+        check(policy.revision == 1 && policy.history_hours == 720 &&
+                  policy.spool_hours == 24 && policy.diagnostic_hours == 168 &&
+                  policy.backup_hours == 720,
+              "bounded service retention defaults are persisted");
+        auto stale_policy = policy;
+        policy.history_hours = 48;
+        check(project.set_service_retention(policy) && policy.revision == 2 &&
+                  !project.set_service_retention(stale_policy),
+              "operator-selected policy uses expected revision");
+        auto invalid_policy = policy;
+        invalid_policy.spool_hours = 73;
+        rejected([&] { (void)project.set_service_retention(invalid_policy); },
+                 "service spool retention is bounded");
+        LiveHistory live(project, project.reserve_live_generation());
+        LiveHistory other_live(other, other.reserve_live_generation());
+        LiveRevision frozen;
+        for (int connection = 1; connection <= 2; ++connection) {
+            const auto start = request(project, 1, connection,
+                                       connection == 1 ? "/expired-marker" : "/fresh-marker");
+            const auto id = live.start(start);
+            live.request_transmitted(id, start.original_request);
+            live.response_received(id, response(200, 0, 0));
+            live.response_delivered(id, response(200, 0, 0));
+            live.finish(id, LiveOutcome::complete, 1.0);
+            if (connection == 1) frozen = live.freeze();
+        }
+        const auto unrelated = request(other, 1, 1, "/other-project-marker");
+        const auto unrelated_id = other_live.start(unrelated);
+        other_live.finish(unrelated_id, LiveOutcome::dropped, std::nullopt);
+        auto in_flight = request(project, 1, 3, "/inflight-marker");
+        in_flight.started_at -= std::chrono::hours{24};
+        const auto active_id = live.start(in_flight);
+        const auto plan = project.preview_live_expiry(1800000000002LL);
+        check(plan.journal_ids.size() == 1 && plan.frozen_revisions.size() == 1 &&
+              plan.frozen_revisions.front() == frozen.number && plan.frozen_rows == 1 &&
+              plan.collateral_rows == 0 && plan.previously_expired == 0,
+              "expiry preview selects only fully expired revision and excludes active row");
+        check(project.purge_live_expiry(plan) && !project.purge_live_expiry(plan),
+              "reviewed purge commits once and rejects a stale plan");
+        const auto remaining = project.live_journal();
+        check(remaining.rows.size() == 2 && remaining.rows.front().start.original_request.target ==
+                  "/fresh-marker" && remaining.rows.back().id == active_id &&
+                  !project.latest_live(),
+              "purge leaves fresh and in-flight rows and removes whole frozen revision");
+        check(other.live_journal().rows.size() == 1,
+              "one project purge does not alter another project");
+    }
+    const auto target_bytes = file_bytes(temporary.file);
+    check(target_bytes.find("expired-marker") == std::string::npos &&
+          target_bytes.find("fresh-marker") != std::string::npos,
+          "secure deletion removes expired synthetic payload from local SQLite");
+    check(file_bytes(other_file).find("other-project-marker") != std::string::npos,
+          "other owned project remains untouched");
+    Project reopened(temporary.file, Project::Open::existing);
+    check(reopened.service_retention().history_hours == 48 &&
+              reopened.service_retention().revision == 2,
+          "service retention override persists across restart");
+    const auto after_restart = reopened.preview_live_expiry(1800000000002LL);
+    check(after_restart.previously_expired == 1 && after_restart.journal_ids.empty(),
+          "retention count survives reopen separately from capacity eviction");
+}
+
+void mixed_age_frozen_revision_keeps_fresh_history() {
+    TempProject temporary;
+    Project project(temporary.file);
+    LiveHistory live(project, project.reserve_live_generation());
+    for (int connection = 1; connection <= 2; ++connection) {
+        const auto id = live.start(request(project, 1, connection,
+                                           connection == 1 ? "/old" : "/fresh"));
+        live.finish(id, LiveOutcome::dropped, std::nullopt);
+    }
+    const auto frozen = live.freeze();
+    const auto partial = project.preview_live_expiry(1800000000002LL);
+    check(partial.journal_ids.size() == 1 && partial.frozen_revisions.empty() &&
+          partial.held_expired_rows == 1,
+          "mixed-age immutable revision is not eligible while a row is fresh");
+    check(project.purge_live_expiry(partial) && project.latest_live() == frozen &&
+          project.load_live(frozen).rows.size() == 2 &&
+          project.load_live(frozen).rows.back().start.original_request.target == "/fresh",
+          "purge preserves the newer frozen row and revision identity");
+    check(file_bytes(temporary.file).find("/old") != std::string::npos,
+          "previewed held-expired count accurately signals the older frozen bytes remain");
+    const auto later = project.preview_live_expiry(1800000000003LL);
+    check(later.frozen_revisions.size() == 1 && project.purge_live_expiry(later) &&
+          !project.latest_live(),
+          "whole revision expires only after its newest row reaches the cutoff");
+}
+
+void reject_corrupt_service_retention_state() {
+    for (const auto* mutation : {"DROP TABLE service_retention;",
+                                 "DELETE FROM service_retention;",
+                                 "UPDATE live_meta SET expired=-1;"}) {
+        TempProject temporary;
+        { Project project(temporary.file); }
+        sqlite3* db = nullptr;
+        check(sqlite3_open(temporary.file.string().c_str(), &db) == SQLITE_OK,
+              "open fictional corrupt-state fixture");
+        const auto changed = sqlite3_exec(db, mutation, nullptr, nullptr, nullptr);
+        check(sqlite3_close(db) == SQLITE_OK && changed == SQLITE_OK,
+              "inject one invalid retention state");
+        rejected([&] { Project invalid(temporary.file, Project::Open::existing); },
+                 "invalid retention metadata denies project writer startup");
+    }
+}
+
 void admission_limit_and_recovery() {
     TempProject temporary;
     Project project(temporary.file);
@@ -573,6 +685,9 @@ void migrate_v5_without_losing_saved_history() {
 int main() {
     try {
         exercise_live_project();
+        expiry_purges_only_reviewed_live_data();
+        mixed_age_frozen_revision_keeps_fresh_history();
+        reject_corrupt_service_retention_state();
         refine_streamed_original_without_rewriting_identity();
         admission_limit_and_recovery();
         recover_after_failed_finish();

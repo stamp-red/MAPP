@@ -160,7 +160,7 @@ bool migrate(sqlite3* db, Project::Open mode) {
             PRAGMA user_version=1;
         )sql");
     } else {
-        require(version >= 1 && version <= Project::schema_version &&
+        require(version >= 1 && version <= Project::schema_version && version != 10 &&
                 scalar(db, "PRAGMA application_id") == 0x4D415050);
     }
     if (version < 2) {
@@ -256,6 +256,20 @@ bool migrate(sqlite3* db, Project::Open mode) {
             );
             PRAGMA user_version=9;
         )sql");
+    }
+    if (version < 11) {
+        bool has_expired = false;
+        Statement columns(db, "PRAGMA table_info(live_meta)");
+        while (columns.next())
+            has_expired |= columns.string(1) == "expired";
+        if (!has_expired)
+            execute(db, "ALTER TABLE live_meta ADD COLUMN expired INTEGER NOT NULL DEFAULT 0;");
+        execute(db, "CREATE TABLE IF NOT EXISTS service_retention("
+                    "id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL,"
+                    "history_hours INTEGER NOT NULL, spool_hours INTEGER NOT NULL,"
+                    "diagnostic_hours INTEGER NOT NULL, backup_hours INTEGER NOT NULL);"
+                    "INSERT OR IGNORE INTO service_retention VALUES(1,1,720,24,168,720);"
+                    "PRAGMA user_version=11;");
     }
     return version > 0 && version < Project::schema_version;
 }
@@ -483,12 +497,16 @@ struct Project::Storage {
     }
 };
 
-Project::Project(const std::filesystem::path& file, Open mode, std::span<const std::string> active)
+Project::Project(const std::filesystem::path& file, Open mode,
+                 std::span<const std::string> active, std::string_view initialize_id)
     : storage(std::make_unique<Storage>()) {
     const auto name = file.u8string();
     // Only ordinary local filenames. SQLite special names and URIs can select transient storage.
     require(!name.empty() && name != u8":memory:" && !name.starts_with(u8"file:") &&
             name.find(u8'\0') == name.npos);
+    require(initialize_id.empty() ||
+            (mode == Open::initialize && valid_project_id(initialize_id) &&
+             initialize_id != "00000000000000000000000000000000"));
     auto& db = storage->db;
     const bool inspect = mode == Open::read_only;
     const int flags = inspect ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE;
@@ -501,12 +519,22 @@ Project::Project(const std::filesystem::path& file, Open mode, std::span<const s
     // The session lease itself remains nonblocking.
     require(sqlite3_busy_timeout(db, 1000) == SQLITE_OK);
     execute(db, "PRAGMA foreign_keys=ON");
+    if (!inspect) {
+        execute(db, "PRAGMA secure_delete=ON");
+        require(scalar(db, "PRAGMA secure_delete") == 1);
+    }
     Transaction tx(db, inspect);
     storage->fresh = mode == Open::initialize && scalar(db, "PRAGMA user_version") == 0;
+    require(initialize_id.empty() || storage->fresh);
     if (inspect)
         require(scalar(db, "PRAGMA user_version") == schema_version &&
                 scalar(db, "PRAGMA application_id") == 0x4D415050);
     const bool upgraded = !inspect && migrate(db, mode);
+    if (!initialize_id.empty()) {
+        Statement set_id(db, "UPDATE project SET id=?");
+        set_id.text(1, std::string(initialize_id));
+        set_id.write();
+    }
     Statement query(db, "SELECT id FROM project");
     require(query.next());
     storage->id = query.string(0);
@@ -528,10 +556,12 @@ Project::Project(const std::filesystem::path& file, Open mode, std::span<const s
         Statement notebook(db, note_select);
         Statement fields(
             db, "SELECT rev,ordinal,side,position,name,state,value FROM saved_field LIMIT 0");
-        Statement live_metadata(db, "SELECT id,evicted,generation FROM live_meta");
+        Statement live_metadata(db, "SELECT id,evicted,generation,expired FROM live_meta");
         require(live_metadata.next() && live_metadata.integer(0) == 1 &&
                 live_metadata.integer(1) >= 0 && live_metadata.integer(2) >= 0 &&
+                live_metadata.integer(3) >= 0 &&
                 !live_metadata.next());
+        (void)service_retention();
         Statement live_journal_columns(
             db, "SELECT id,generation,outcome,payload FROM live_journal LIMIT 0");
         Statement live_revision_columns(db, "SELECT id,evicted FROM live_revision LIMIT 0");
@@ -555,7 +585,7 @@ std::string Project::read_existing_id(const std::filesystem::path& file) {
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
     require(opened == SQLITE_OK && db != nullptr);
     const auto version = scalar(db.get(), "PRAGMA user_version");
-    require(version >= 1 && version <= schema_version &&
+    require(version >= 1 && version <= schema_version && version != 10 &&
             scalar(db.get(), "PRAGMA application_id") == 0x4D415050);
     Statement query(db.get(), "SELECT id FROM project");
     require(query.next());
@@ -1211,5 +1241,161 @@ LiveSnapshot Project::load_live(const LiveRevision& revision) const {
         result.rows.push_back(std::move(row));
     }
     return result;
+}
+
+namespace {
+Project::LiveExpiryPlan live_expiry_plan(sqlite3* db, std::string_view project,
+                                         std::int64_t cutoff_ms) {
+    require(cutoff_ms >= 0);
+    Project::LiveExpiryPlan plan;
+    plan.cutoff_ms = cutoff_ms;
+    const auto expired = scalar(db, "SELECT expired FROM live_meta WHERE id=1");
+    require(expired >= 0);
+    plan.previously_expired = static_cast<std::uint64_t>(expired);
+    Statement journal(db, "SELECT id,outcome,payload FROM live_journal ORDER BY id");
+    std::size_t inspected = 0;
+    while (journal.next()) {
+        require(++inspected <= 10'000);
+        const auto id = journal.integer(0);
+        const auto row = live_detail::decode(journal.live_bytes(2));
+        require(id > 0 && row.id == static_cast<std::uint64_t>(id) &&
+                row.start.project_id == project &&
+                journal.integer(1) == static_cast<int>(row.outcome));
+        if (row.outcome != LiveOutcome::in_flight &&
+            row.start.started_at.time_since_epoch().count() < cutoff_ms)
+            plan.journal_ids.push_back(row.id);
+    }
+    Statement revisions(db, "SELECT id FROM live_revision ORDER BY id");
+    std::size_t frozen_inspected = 0;
+    while (revisions.next()) {
+        const auto revision = revisions.integer(0);
+        require(revision > 0 && plan.frozen_revisions.size() < 64);
+        Statement rows(db, "SELECT ordinal,payload FROM live_revision_entry "
+                           "WHERE rev=? ORDER BY ordinal");
+        rows.number(1, revision);
+        std::size_t count = 0, eligible = 0;
+        while (rows.next()) {
+            require(++frozen_inspected <= 100'000 && ++count <= 10'000 &&
+                    rows.integer(0) == static_cast<std::int64_t>(count));
+            const auto row = live_detail::decode(rows.live_bytes(1));
+            require(row.start.project_id == project && row.outcome != LiveOutcome::in_flight);
+            if (row.start.started_at.time_since_epoch().count() < cutoff_ms)
+                ++eligible;
+        }
+        // Frozen revisions are immutable approved snapshots. Never erase a
+        // still-in-window row as collateral of an older row's expiry.
+        if (count != 0 && eligible == count) {
+            plan.frozen_revisions.push_back(revision);
+            plan.frozen_rows += count;
+            plan.collateral_rows += count - eligible;
+        } else if (eligible != 0) {
+            plan.held_expired_rows += eligible;
+        }
+    }
+    return plan;
+}
+} // namespace
+
+Project::LiveExpiryPlan Project::preview_live_expiry(std::int64_t cutoff_ms) const {
+    auto db = storage->db;
+    Transaction tx(db, read_only());
+    const auto plan = live_expiry_plan(db, id(), cutoff_ms);
+    tx.commit();
+    return plan;
+}
+
+bool Project::purge_live_expiry(const LiveExpiryPlan& reviewed) {
+    require(!read_only());
+    auto db = storage->db;
+    Transaction tx(db);
+    const auto current = live_expiry_plan(db, id(), reviewed.cutoff_ms);
+    if (current != reviewed)
+        return false;
+    Statement remove_entries(db, "DELETE FROM live_revision_entry WHERE rev=?");
+    Statement remove_revision(db, "DELETE FROM live_revision WHERE id=?");
+    for (const auto revision : reviewed.frozen_revisions) {
+        remove_entries.number(1, revision);
+        remove_entries.write();
+        remove_revision.number(1, revision);
+        remove_revision.write();
+        require(sqlite3_changes(db) == 1);
+    }
+    Statement remove_journal(db, "DELETE FROM live_journal WHERE id=? AND outcome<>0");
+    for (const auto id : reviewed.journal_ids) {
+        require(std::in_range<std::int64_t>(id));
+        remove_journal.number(1, static_cast<std::int64_t>(id));
+        remove_journal.write();
+        require(sqlite3_changes(db) == 1);
+    }
+    require(reviewed.journal_ids.size() <= static_cast<std::size_t>(INT64_MAX) &&
+            reviewed.previously_expired <= static_cast<std::uint64_t>(INT64_MAX) -
+                                                reviewed.journal_ids.size());
+    Statement count(db, "UPDATE live_meta SET expired=expired+? WHERE id=1");
+    count.number(1, static_cast<std::int64_t>(reviewed.journal_ids.size()));
+    count.write();
+    require(sqlite3_changes(db) == 1);
+    tx.commit();
+    return true;
+}
+
+Project::ServiceRetentionPolicy Project::service_retention() const {
+    Statement query(storage->db, "SELECT revision,history_hours,spool_hours,diagnostic_hours,"
+                                 "backup_hours FROM service_retention WHERE id=1");
+    require(query.next());
+    const auto revision = query.integer(0);
+    const auto history = query.integer(1);
+    const auto spool = query.integer(2);
+    const auto diagnostic = query.integer(3);
+    const auto backup = query.integer(4);
+    require(revision > 0 && history >= 1 && history <= 2160 && spool >= 1 && spool <= 72 &&
+            diagnostic >= 1 && diagnostic <= 720 && backup >= 1 && backup <= 2160 &&
+            !query.next());
+    return {static_cast<std::uint64_t>(revision), static_cast<std::uint32_t>(history),
+            static_cast<std::uint32_t>(spool), static_cast<std::uint32_t>(diagnostic),
+            static_cast<std::uint32_t>(backup)};
+}
+
+bool Project::set_service_retention(ServiceRetentionPolicy& policy) {
+    require(!read_only() && policy.revision > 0 && policy.revision < INT64_MAX &&
+            policy.history_hours >= 1 && policy.history_hours <= 2160 &&
+            policy.spool_hours >= 1 && policy.spool_hours <= 72 &&
+            policy.diagnostic_hours >= 1 && policy.diagnostic_hours <= 720 &&
+            policy.backup_hours >= 1 && policy.backup_hours <= 2160);
+    Transaction tx(storage->db);
+    Statement update(storage->db, "UPDATE service_retention SET revision=revision+1,"
+                                  "history_hours=?,spool_hours=?,diagnostic_hours=?,"
+                                  "backup_hours=? WHERE id=1 AND revision=?");
+    update.number(1, policy.history_hours);
+    update.number(2, policy.spool_hours);
+    update.number(3, policy.diagnostic_hours);
+    update.number(4, policy.backup_hours);
+    update.number(5, static_cast<std::int64_t>(policy.revision));
+    update.write();
+    if (sqlite3_changes(storage->db) != 1)
+        return false;
+    tx.commit();
+    ++policy.revision;
+    return true;
+}
+
+bool Project::backup_service_owned(const std::filesystem::path& destination) const {
+    const auto name = destination.u8string();
+    require(!name.empty() && name != u8":memory:" && !name.starts_with(u8"file:") &&
+            name.find(u8'\0') == name.npos);
+    sqlite3* raw = nullptr;
+    if (sqlite3_open_v2(reinterpret_cast<const char*>(name.c_str()), &raw,
+                        SQLITE_OPEN_READWRITE, nullptr) != SQLITE_OK) {
+        if (raw) (void)sqlite3_close(raw);
+        return false;
+    }
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> target(raw, sqlite3_close);
+    sqlite3_backup* backup = sqlite3_backup_init(target.get(), "main", storage->db, "main");
+    if (!backup) return false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+    int step = SQLITE_OK;
+    while (step == SQLITE_OK && std::chrono::steady_clock::now() < deadline)
+        step = sqlite3_backup_step(backup, 128);
+    const int finished = sqlite3_backup_finish(backup);
+    return step == SQLITE_DONE && finished == SQLITE_OK;
 }
 } // namespace mapp

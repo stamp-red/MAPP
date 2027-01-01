@@ -66,7 +66,7 @@ def stop(process):
     assert process.returncode == 0 and "ADMIN_HOST_STOPPED" in out and not err, (out, err)
 
 
-def main(binary):
+def main(binary, seed):
     assert os.geteuid() != 0
     account = pwd.getpwuid(os.getuid())
     group = next(g for g in grp.getgrall() if g.gr_gid > 0 and account.pw_name in g.gr_mem)
@@ -105,11 +105,18 @@ def main(binary):
                 client.sendall(subscribed)
                 timeout = project_result(client.recv(4096))
                 assert timeout["code"] == "E_TIMEOUT", timeout
-            files = list(state.glob("project-*.mapp"))
+            files = list(state.glob("projects/*/project.mapp"))
             assert len(files) == 1 and stat.S_IMODE(files[0].stat().st_mode) == 0o600
+            assert stat.S_IMODE(files[0].parent.stat().st_mode) == 0o700
+            assert stat.S_IMODE((state / "projects").stat().st_mode) == 0o700
+            assert stat.S_IMODE((state / "trust").stat().st_mode) == 0o700
+            assert stat.S_IMODE((runtime / "projects").stat().st_mode) == 0o700
             assert stat.S_IMODE((state / "project-acl.v1").stat().st_mode) == 0o600
         finally:
             stop(daemon)
+        seeded = subprocess.run([seed, str(files[0])], capture_output=True, text=True,
+                                timeout=10)
+        assert seeded.returncode == 0, seeded
         duplicate = state / "project-duplicate.mapp"
         shutil.copyfile(files[0], duplicate)
         duplicate.chmod(0o600)
@@ -124,9 +131,129 @@ def main(binary):
                 restored = project_result(exchange(client, request(9, "ProjectStatus", project)))
                 assert restored["code"] == "OK" and restored["value"] == "stopped"
                 assert restored["epoch"] != status["epoch"]
+                denied = project_result(exchange(client, request(10, "ReadRetention", other)))
+                assert denied["code"] == "E_ACCESS_DENIED", denied
+                policy = project_result(exchange(client, request(11, "ReadRetention", project)))
+                assert policy["code"] == "OK" and policy["value"] == "1:720:24:168:720"
+                changed = project_result(exchange(client, request(12, "SetRetention", project,
+                                                          argument="1:24:1:24:72")))
+                assert changed["code"] == "OK" and changed["value"] == "2", changed
+                stale = project_result(exchange(client, request(13, "SetRetention", project,
+                                                        argument="1:24:1:24:72")))
+                assert stale["code"] == "E_STALE_POLICY", stale
+                diagnostic = project_result(exchange(client, request(20, "CreateDiagnostic", project)))
+                backup = project_result(exchange(client, request(21, "CreateBackup", project)))
+                assert diagnostic["code"] == "OK" and diagnostic["value"].startswith("diag-")
+                assert backup["code"] == "OK" and backup["value"].startswith("backup-")
+                project_dir = state / "projects" / project
+                diagnostic_file = project_dir / "diagnostics" / diagnostic["value"]
+                backup_file = project_dir / "backups" / backup["value"]
+                assert diagnostic_file.stat().st_mode & 0o777 == 0o600
+                assert backup_file.stat().st_mode & 0o777 == 0o600
+                for artifact in (diagnostic_file, backup_file):
+                    assert b"PROXY_FAKE_PRIVATE" not in artifact.read_bytes()
+                    assert b"APP_FAKE_PRIVATE" not in artifact.read_bytes()
+                    assert b"SESSION_FAKE_PRIVATE" not in artifact.read_bytes()
+                    os.utime(artifact, (1577836800, 1577836800))
+                user_export = root / "approved-user-export.txt"
+                user_export.write_text("fictional-user-source")
+                preview_packet = request(14, "PreviewExpiry", project)
+                preview = project_result(exchange(client, preview_packet))
+                parts = preview["value"].split(":")
+                assert preview["code"] == "OK" and parts[:8] == [
+                    f"{14:032x}", "1", "1", "1", "0", "0", "0", "2"] and int(parts[8]) > 0, preview
+                assert project_result(exchange(client, preview_packet)) == preview
+                purged_packet = request(15, "PurgeExpired", project, argument=f"{14:032x}")
+                purged = project_result(exchange(client, purged_packet))
+                assert purged["code"] == "OK" and purged["value"] == "1:1:2", purged
+                assert project_result(exchange(client, purged_packet)) == purged
+                assert not diagnostic_file.exists() and not backup_file.exists()
+                assert user_export.read_text() == "fictional-user-source"
+                assert project_result(exchange(client, request(16, "ReadHistory", project,
+                                                             argument="0")))["code"] == "E_HISTORY_GAP"
+                surviving = project_result(exchange(client, request(17, "ReadHistory", project,
+                                                              argument="1")))
+                assert surviving["code"] == "OK" and surviving["value"].startswith("2:"), surviving
+                after = project_result(exchange(client, request(18, "PreviewExpiry", project)))
+                assert after["code"] == "OK" and after["value"].endswith(":0:0:0:0:0:1:0:0"), after
+                for number in range(30, 100):
+                    repeated = project_result(exchange(client, request(number, "PreviewExpiry", project)))
+                    assert repeated["code"] == "OK", repeated
+                second = project_result(exchange(client, request(100, "CreateProject")))
+                assert second["code"] == "OK"
+                other_project = second["value"]
+                isolated = project_result(exchange(client, request(101, "PreviewExpiry", other_project)))
+                assert isolated["code"] == "OK" and isolated["project"] == other_project
+        finally:
+            stop(daemon)
+        staged_backup = project_dir / "backups" / (".backup-" + "b" * 32 + ".next")
+        staged_diagnostic = project_dir / "diagnostics" / (".diag-" + "c" * 32 + ".next")
+        for staged in (staged_backup, staged_diagnostic):
+            staged.write_bytes(b"fictional-interrupted-artifact")
+            staged.chmod(0o600)
+        daemon = host(binary, runtime, state, group)
+        try:
+            assert not staged_backup.exists() and not staged_diagnostic.exists(), (
+                "startup removes only owned unpublished artifact staging files")
+        finally:
+            stop(daemon)
+        runtime_project = runtime / "projects" / project
+        assert stat.S_IMODE(runtime_project.stat().st_mode) == 0o700
+        spool = runtime_project / ("spool-" + "a" * 32)
+        spool.write_bytes(b"fictional-transient-body")
+        spool.chmod(0o600)
+        daemon = host(binary, runtime, state, group)
+        try:
+            assert not spool.exists(), "restart recovers prior transient body spool"
+            spool.write_bytes(b"fictional-transient-body")
+            spool.chmod(0o600)
+        finally:
+            stop(daemon)
+        assert not spool.exists(), "normal stop removes transient body spool"
+        daemon = host(binary, runtime, state, group)
+        spool.write_bytes(b"fictional-crash-body")
+        spool.chmod(0o600)
+        daemon.kill()
+        daemon.communicate(timeout=5)
+        daemon = host(binary, runtime, state, group)
+        try:
+            assert not spool.exists(), "forced process crash recovers transient body spool"
+        finally:
+            stop(daemon)
+        daemon = host(binary, runtime, state, group)
+        spool.symlink_to(user_export)
+        daemon.send_signal(signal.SIGTERM)
+        output, error = daemon.communicate(timeout=5)
+        assert daemon.returncode == 1 and "E_SPOOL_CLEANUP" in error
+        assert "ADMIN_HOST_STOPPED" not in output and spool.is_symlink()
+        assert user_export.read_text() == "fictional-user-source"
+        spool.unlink()
+        daemon = host(binary, runtime, state, group)
+        stop(daemon)
+        raw = files[0].read_bytes()
+        assert b"expired-fixture-marker" not in raw and b"fresh-fixture-marker" in raw
+        assert b"PROXY_FAKE_PRIVATE" not in raw and b"APP_FAKE_PRIVATE" not in raw
+        assert b"SESSION_FAKE_PRIVATE" not in raw
+        daemon = host(binary, runtime, state, group)
+        try:
+            with connect(runtime) as client:
+                policy = project_result(exchange(client, request(19, "ReadRetention", project)))
+                assert policy["code"] == "OK" and policy["value"] == "2:24:1:24:72"
+                kept_diag = project_result(exchange(client, request(110, "CreateDiagnostic", project)))
+                kept_backup = project_result(exchange(client, request(111, "CreateBackup", project)))
+                assert kept_diag["code"] == "OK" and kept_backup["code"] == "OK"
+        finally:
+            stop(daemon)
+        daemon = host(binary, runtime, state, group)
+        try:
+            assert (state / "projects" / project / "diagnostics" / kept_diag["value"]).exists()
+            assert (state / "projects" / project / "backups" / kept_backup["value"]).exists()
+            with connect(runtime) as client:
+                assert project_result(exchange(client, request(112, "ReadRetention", project)))[
+                    "value"] == "2:24:1:24:72"
         finally:
             stop(daemon)
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(sys.argv[1], sys.argv[2])

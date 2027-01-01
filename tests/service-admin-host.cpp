@@ -50,9 +50,13 @@ int main(int argc, char** argv) {
     std::cout << "ADMIN_HOST_READY\n" << std::flush;
     int signal = 0;
     const int waited = ::sigwait(&signals, &signal);
-    admin.stop();
+    const bool clean = admin.stop();
     ::close(directory);
     if (state >= 0) ::close(state);
+    if (!clean) {
+        std::cerr << "ADMIN_HOST_ERROR E_SPOOL_CLEANUP\n";
+        return 1;
+    }
     if (waited != 0)
         return 1;
     std::cout << "ADMIN_HOST_STOPPED\n" << std::flush;

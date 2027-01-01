@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <sys/types.h>
@@ -33,7 +35,8 @@ class ProjectAcl {
         ~CreatedProject();
         [[nodiscard]] int release_lease() noexcept;
     };
-    ProjectAcl(int state_directory_fd, std::string state_directory_path);
+    ProjectAcl(int state_directory_fd, std::string state_directory_path,
+               int runtime_directory_fd = -1);
     ~ProjectAcl();
     ProjectAcl(const ProjectAcl&) = delete;
     ProjectAcl& operator=(const ProjectAcl&) = delete;
@@ -53,6 +56,33 @@ class ProjectAcl {
     [[nodiscard]] bool matching_file(std::string_view id) const;
     [[nodiscard]] std::string path(std::string_view id) const;
     [[nodiscard]] int acquire_writer(std::string_view id) const;
+    // Spools are transient service-owned files. The returned descriptor is
+    // confined to one private runtime project directory; callers close it.
+    [[nodiscard]] int create_spool(std::string_view id, std::string& name) const;
+    [[nodiscard]] bool cleanup_runtime_spools() const;
+    struct Artifact {
+        std::string category;
+        std::string name;
+        std::uint64_t device = 0;
+        std::uint64_t inode = 0;
+        std::uint64_t bytes = 0;
+        std::int64_t modified_ns = 0;
+        bool operator==(const Artifact&) const = default;
+    };
+    struct ArtifactPlan {
+        std::string project_id;
+        std::vector<Artifact> expired;
+        std::uint64_t bytes = 0;
+        bool operator==(const ArtifactPlan&) const = default;
+    };
+    [[nodiscard]] std::optional<ArtifactPlan> preview_artifacts(
+        std::string_view id, const mapp::Project::ServiceRetentionPolicy& policy,
+        std::int64_t now_ms) const;
+    [[nodiscard]] bool purge_artifacts(const ArtifactPlan& plan) const;
+    [[nodiscard]] std::string create_diagnostic(std::string_view id,
+                                                std::uint64_t policy_revision);
+    [[nodiscard]] std::string create_backup(std::string_view id,
+                                            const mapp::Project& project);
     [[nodiscard]] static bool valid_id(std::string_view id) noexcept;
     [[nodiscard]] static bool valid_basename(std::string_view name) noexcept;
     [[nodiscard]] static bool valid_username(std::string_view name) noexcept;
@@ -72,17 +102,40 @@ class ProjectAcl {
         std::map<uid_t, Grant> grants;
     };
     [[nodiscard]] bool load();
+    [[nodiscard]] bool migrate_legacy(std::map<std::string, Entry>& entries);
     [[nodiscard]] bool recover_stale_next() const;
-    [[nodiscard]] bool inventory(const std::map<std::string, Entry>& entries) const;
+    [[nodiscard]] bool recover_registered_journals(
+        const std::map<std::string, Entry>& entries, bool legacy) const;
+    [[nodiscard]] bool inventory(const std::map<std::string, Entry>& entries,
+                                 bool legacy, bool allow_hot_journal = false) const;
     [[nodiscard]] SaveOutcome save(const std::map<std::string, Entry>& replacement) const;
     [[nodiscard]] bool file_identity(std::string_view basename, std::uint64_t& device,
                                      std::uint64_t& inode) const;
+    [[nodiscard]] bool nested_file_identity(std::string_view id, std::uint64_t& device,
+                                            std::uint64_t& inode) const;
+    [[nodiscard]] int project_directory(std::string_view id, bool create) const;
+    [[nodiscard]] int runtime_project_directory(std::string_view id, bool create) const;
+    [[nodiscard]] bool validate_trust() const;
+    [[nodiscard]] bool clean_runtime_project(std::string_view id) const;
+    [[nodiscard]] int artifact_directory(std::string_view id,
+                                         std::string_view category, bool create) const;
+    [[nodiscard]] bool scan_artifact_directory(std::string_view id,
+                                                std::string_view category,
+                                                std::vector<Artifact>* found) const;
+    [[nodiscard]] bool scan_runtime_spools(std::string_view id,
+                                           std::vector<Artifact>& found) const;
+    [[nodiscard]] bool preflight_runtime(const std::map<std::string, Entry>& entries) const;
+    [[nodiscard]] static int private_directory(int parent, std::string_view name, bool create);
     [[nodiscard]] int lock_id(std::string_view id) const;
     [[nodiscard]] int lock_registry() const;
     int directory_ = -1;
+    int projects_ = -1;
+    int trust_ = -1;
+    int runtime_projects_ = -1;
     int registry_lease_ = -1;
     std::string directory_path_;
     std::map<std::string, Entry> entries_;
+    mutable std::mutex spool_mutex_;
     bool ready_ = false;
 };
 

@@ -101,9 +101,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if(MAPP_SERVICE_TEST_CANDIDATE)
         set(_mapp_service_version "0.1.0~candidate1")
         set(_mapp_service_schema 1)
+        set(_mapp_service_read_schema 2)
     else()
-        set(_mapp_service_version "0.3.0")
-        set(_mapp_service_schema 2)
+        set(_mapp_service_version "0.4.0")
+        set(_mapp_service_schema 3)
+        set(_mapp_service_read_schema 3)
     endif()
     add_library(mapp_service_admin STATIC apps/service/admin.cpp apps/service/project_acl.cpp)
     target_include_directories(mapp_service_admin PUBLIC
@@ -113,7 +115,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(mapp_proxyd PRIVATE mapp_proxy mapp_service_admin Threads::Threads)
     target_compile_definitions(mapp_proxyd PRIVATE
         MAPP_SERVICE_VERSION=\"${_mapp_service_version}\"
-        MAPP_SERVICE_WRITE_SCHEMA=${_mapp_service_schema})
+        MAPP_SERVICE_WRITE_SCHEMA=${_mapp_service_schema}
+        MAPP_SERVICE_READ_SCHEMA=${_mapp_service_read_schema})
 
     include(GNUInstallDirs)
     install(TARGETS mapp_proxyd RUNTIME DESTINATION sbin)
@@ -235,17 +238,29 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-fixture.py")
 
     if(TARGET mapp_proxyd)
-        add_test(NAME service_lifecycle COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/service-lifecycle.py" $<TARGET_FILE:mapp_proxyd>)
+        if(MAPP_SERVICE_TEST_CANDIDATE)
+            add_test(NAME service_rollback COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/service-rollback.py" $<TARGET_FILE:mapp_proxyd>)
+        else()
+            add_test(NAME service_lifecycle COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/service-lifecycle.py" $<TARGET_FILE:mapp_proxyd>)
+        endif()
         add_executable(service_admin_host tests/service-admin-host.cpp)
         target_link_libraries(service_admin_host PRIVATE mapp_service_admin Threads::Threads)
         add_test(NAME service_admin COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/service-admin.py" $<TARGET_FILE:service_admin_host>)
         add_test(NAME service_project COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/service-project.py" $<TARGET_FILE:service_admin_host>)
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/service-project.py" $<TARGET_FILE:service_admin_host>
+            $<TARGET_FILE:service_retention_seed>)
+        add_executable(service_retention_seed tests/service-retention-seed.cpp)
+        target_link_libraries(service_retention_seed PRIVATE mapp_history mapp_project)
         add_executable(service_project_acl tests/service-project-acl.cpp)
         target_link_libraries(service_project_acl PRIVATE mapp_service_admin)
         add_test(NAME service_project_acl COMMAND service_project_acl)
+        add_test(NAME service_recovery COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/service-recovery.py"
+            $<TARGET_FILE:service_admin_host> $<TARGET_FILE:test_compatibility>
+            "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/compatibility-v1/projects/v9.sqlite")
         add_executable(service_queued_raw tests/service-queued-raw.cpp)
         target_link_libraries(service_queued_raw PRIVATE mapp_service_admin mapp_proxy mapp_boost_asio)
         add_test(NAME service_queued_raw COMMAND service_queued_raw)

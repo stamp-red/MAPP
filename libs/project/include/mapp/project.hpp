@@ -112,10 +112,15 @@ class Project {
     // Both writer modes hold the local file's lease until close. On ProjectWriterBusy,
     // callers may explicitly reopen a current-schema project for inspection.
     enum class Open { initialize, existing, read_only };
-    static constexpr int schema_version = 9;
+    // Version 10 is a frozen unsupported-future compatibility specimen; the
+    // next published migration therefore uses 11 without reinterpreting it.
+    static constexpr int schema_version = 11;
     // Refuse an active ID before committing any migration, including copies of an open file.
+    // A service may supply a newly generated canonical ID only when creating a
+    // fresh project. Existing projects can never be relabeled through this API.
     explicit Project(const std::filesystem::path& file, Open mode = Open::initialize,
-                     std::span<const std::string> active = {});
+                     std::span<const std::string> active = {},
+                     std::string_view initialize_id = {});
     ~Project();
     // Read an existing project's identity without acquiring a writer or migrating it.
     [[nodiscard]] static std::string read_existing_id(const std::filesystem::path& file);
@@ -173,6 +178,34 @@ class Project {
     [[nodiscard]] LiveRevision save_live(const LiveSnapshot& snapshot);
     [[nodiscard]] std::optional<LiveRevision> latest_live() const;
     [[nodiscard]] LiveSnapshot load_live(const LiveRevision& revision) const;
+    struct LiveExpiryPlan {
+        std::int64_t cutoff_ms = 0;
+        std::vector<std::uint64_t> journal_ids;
+        std::vector<std::int64_t> frozen_revisions;
+        std::size_t frozen_rows = 0;
+        std::size_t collateral_rows = 0;
+        std::size_t held_expired_rows = 0;
+        std::uint64_t previously_expired = 0;
+        bool operator==(const LiveExpiryPlan&) const = default;
+    };
+    // Only terminal live rows and whole frozen live revisions are eligible.
+    // Imported/user-authored sources and external exports are never selected.
+    [[nodiscard]] LiveExpiryPlan preview_live_expiry(std::int64_t cutoff_ms) const;
+    [[nodiscard]] bool purge_live_expiry(const LiveExpiryPlan& reviewed);
+    struct ServiceRetentionPolicy {
+        std::uint64_t revision = 1;
+        std::uint32_t history_hours = 720;
+        std::uint32_t spool_hours = 24;
+        std::uint32_t diagnostic_hours = 168;
+        std::uint32_t backup_hours = 720;
+        bool operator==(const ServiceRetentionPolicy&) const = default;
+    };
+    [[nodiscard]] ServiceRetentionPolicy service_retention() const;
+    // The caller must authorize the change and supply the current revision.
+    [[nodiscard]] bool set_service_retention(ServiceRetentionPolicy& policy);
+    // The caller supplies a fresh service-owned 0600 file inside its private
+    // backup directory. This copies only the already approved project DB.
+    [[nodiscard]] bool backup_service_owned(const std::filesystem::path& destination) const;
 
   private:
     std::optional<Revision> insert_snapshot(const har::Snapshot&, std::stop_token, std::int64_t);
