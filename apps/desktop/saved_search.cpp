@@ -1,54 +1,20 @@
 #include "saved_search.hpp"
+#include "project_store.hpp"
 #include <QComboBox>
-#include <QDir>
-#include <QFileInfo>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
-#include <QLockFile>
 #include <QMessageBox>
 #include <QPushButton>
-#include <QSaveFile>
 #include <QSignalBlocker>
 #include <QVBoxLayout>
 #include <cmath>
 
 namespace desktop {
 namespace {
-constexpr int maxBytes = 1024 * 1024;
 constexpr int maxNames = 128;
-
-std::optional<QByteArray> readStore(const QString& path) {
-    QFileInfo file(path);
-    QFileInfo dir(file.absolutePath());
-    if (path.isEmpty() || dir.isSymLink() || file.isSymLink() ||
-        (dir.exists() && (!dir.isDir() || !dir.isReadable())))
-        return {};
-    if (!file.exists())
-        return QByteArray{};
-    QFile input(path);
-    if (!file.isFile() || !input.open(QIODevice::ReadOnly))
-        return {};
-    const auto data = input.read(maxBytes + 1);
-    if (data.isEmpty() || data.size() > maxBytes || input.error() != QFile::NoError)
-        return {};
-    return data;
-}
-
-bool replaceStore(const QString& path, const QByteArray& original, const QByteArray& bytes) {
-    if (!QDir().mkpath(QFileInfo(path).absolutePath()))
-        return false;
-    QLockFile lock(path + ".lock");
-    if (!lock.tryLock() || readStore(path) != original)
-        return false;
-    QSaveFile file(path);
-    file.setDirectWriteFallback(false);
-    return file.open(QIODevice::WriteOnly) &&
-           file.setPermissions(QFile::ReadOwner | QFile::WriteOwner) &&
-           file.write(bytes) == bytes.size() && file.commit();
-}
 
 QJsonObject encode(const SavedSearch& item) {
     QJsonArray revisions, notes;
@@ -200,7 +166,7 @@ QString SavedSearch::scopeLabel() const {
 }
 
 bool SavedSearchBar::load() {
-    const auto bytes = readStore(path);
+    const auto bytes = readProjectStore(path);
     if (!bytes)
         return false;
     original = *bytes;
@@ -350,12 +316,12 @@ void SavedSearchBar::commit(Entries next, const QString& name) {
     const auto bytes =
         QJsonDocument(QJsonObject{{"version", 1}, {"project", owner}, {"searches", searches}})
             .toJson(QJsonDocument::Compact);
-    if (next.size() > maxNames || bytes.size() > maxBytes) {
+    if (next.size() > maxNames || bytes.size() > maxProjectStoreBytes) {
         message->setText("Saved searches are limited to 128 names and 1 MiB per project.");
         message->show();
         return;
     }
-    if (!replaceStore(path, original, bytes)) {
+    if (!replaceProjectStore(path, original, bytes)) {
         message->setText("Cannot save. Reopen Search text to check for changes and try again.");
         message->show();
         return;

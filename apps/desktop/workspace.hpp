@@ -111,6 +111,7 @@ class Workspace final : public QMainWindow {
     void showEvents();
     void saveNote();
     void notebook();
+    void showCollections();
     void swapSides();
     void jump(bool a);
     void reorder();

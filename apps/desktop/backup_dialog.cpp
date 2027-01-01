@@ -69,8 +69,8 @@ void Workspace::backupDialog(bool restoring) {
     summary->setBackgroundRole(QPalette::Base);
     summary->setForegroundRole(QPalette::Text);
     summary->setMargin(12);
-    label("Excludes other revisions, drafts, event transcripts, live history, settings and "
-          "saved searches.");
+    label("Excludes other revisions, drafts, event transcripts, live history, settings, saved "
+          "searches and collections.");
     layout->addStretch();
     auto* destination = new QLineEdit;
     destination->setObjectName("backupDestination");

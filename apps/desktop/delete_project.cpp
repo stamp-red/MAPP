@@ -66,7 +66,7 @@ std::optional<Stamp> stamp(QFile& file, const QByteArray& bytes) {
 }
 
 struct LocalFile {
-    enum Kind { layout, retention, searches };
+    enum Kind { layout, retention, searches, collections };
     Kind kind;
     QString label, path;
     std::optional<Stamp> original;
@@ -97,10 +97,10 @@ struct LocalFile {
         } else if (object["version"].toInt() != 1 ||
                    (kind == layout && (!object["tabs"].isArray() || !object["latest"].isDouble() ||
                                        !object["active"].isDouble())) ||
-                   (kind == searches &&
+                   ((kind == searches || kind == collections) &&
                     (object.size() != 3 ||
                      object["project"].toString() != QFileInfo(path).baseName() ||
-                     !object["searches"].isObject()))) {
+                     !object[kind == searches ? "searches" : "collections"].isObject()))) {
             return {};
         }
         return stamp(file, bytes);
@@ -144,7 +144,8 @@ void Workspace::deleteProject() {
     QList<LocalFile> files{
         {LocalFile::layout, "Workspace", preferences.workspacePath(owner), {}},
         {LocalFile::retention, "Retention", preferences.retentionPath(owner), {}},
-        {LocalFile::searches, "Saved searches", preferences.searchPath(owner), {}}};
+        {LocalFile::searches, "Saved searches", preferences.searchPath(owner), {}},
+        {LocalFile::collections, "Collections", preferences.collectionPath(owner), {}}};
     for (auto& file : files)
         file.original = file.inspect();
 
@@ -181,7 +182,7 @@ void Workspace::deleteProject() {
         "This database, including history, revisions and notes. The open view and "
         "its search index will close.");
     row(1, "Reset",
-        "Local settings, layout, retention and saved searches shared by copies "
+        "Local settings, layout, retention, collections and saved searches shared by copies "
         "with this project ID.");
     row(2, "Keep",
         "Original imports, independent exports, other projects and all backup "
