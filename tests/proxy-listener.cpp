@@ -464,6 +464,100 @@ void capture_admission_fails_closed() {
     listener.emergency_stop();
 }
 
+void bounded_paused_header_read() {
+    boost::asio::io_context origin_io;
+    tcp::acceptor origin(origin_io, tcp::endpoint(boost::asio::ip::address_v4::loopback(), 0));
+    const auto port = origin.local_endpoint().port();
+    const std::string authority = "127.0.0.1:" + std::to_string(port);
+    const std::string token(64, 'b');
+    auto settings = config(project_a, 71);
+    settings.connection_limit = 16;
+    mapp::proxy::AccessConfig access;
+    access.project_id = settings.project_id;
+    access.generation = settings.generation;
+    access.bearer_token = token;
+    access.origins.push_back({"127.0.0.1", port});
+    settings.forwarding_access = std::move(access);
+    mapp::proxy::ScopeConfig scope;
+    scope.project_id = settings.project_id;
+    scope.generation = settings.generation;
+    mapp::proxy::ScopeSelector selector;
+    selector.host = "127.0.0.1";
+    selector.port = port;
+    selector.path_prefix = "/ok";
+    selector.method = "GET";
+    scope.intercept.rules.push_back({"owned-pause", mapp::proxy::ScopePhase::request,
+                                     mapp::proxy::ScopeAction::include, selector});
+    settings.scope = std::move(scope);
+
+    Listener listener;
+    const auto started = listener.start(settings);
+    require(static_cast<bool>(started), "start owned paused request listener " +
+                                         std::to_string(static_cast<int>(started.error)));
+    require(static_cast<bool>(listener.set_interception(71, true)), "enable owned interception");
+    Client client("127.0.0.1", started.status.port);
+    const auto sent = "GET http://" + authority + "/ok HTTP/1.1\r\nHost: " + authority +
+                      "\r\nProxy-Authorization: Bearer " + token +
+                      "\r\nX-Synthetic: fictional-only\r\nConnection: close\r\n\r\n";
+    boost::asio::write(client.socket, boost::asio::buffer(sent));
+    wait_until([&] { return listener.interceptions().pending.size() == 1; },
+               "owned request enters paused queue");
+    const auto queued = listener.interceptions().pending.at(0);
+    require(queued.revision == 1 && queued.generation == 71,
+            "paused item has exact revision and generation");
+    const auto preview = listener.read_queued_raw(
+        project_a, 71, queued.id, 1, mapp::proxy::QueuedRawRepresentation::staged, 0, 65536);
+    require(static_cast<bool>(preview) && preview.total_size == preview.bytes.size() &&
+                preview.display_ttl > 0ms && preview.display_ttl <= 30s,
+            "bounded staged read with display TTL");
+    require(preview.bytes.rfind("GET /ok HTTP/1.1\r\n", 0) == 0 &&
+                preview.bytes.find("X-Synthetic: fictional-only") != std::string::npos &&
+                preview.bytes.find("Proxy-Authorization") == std::string::npos &&
+                preview.bytes.find(token) == std::string::npos,
+            "staged header is normalized and omits proxy credential");
+    require(listener.read_queued_raw(project_b, 71, queued.id, 1,
+                                    mapp::proxy::QueuedRawRepresentation::staged, 0, 8).error ==
+                mapp::proxy::QueuedRawError::stale_generation,
+            "wrong project cannot read paused item");
+    require(listener.read_queued_raw(project_a, 71, queued.id, 2,
+                                    mapp::proxy::QueuedRawRepresentation::staged, 0, 8).error ==
+                mapp::proxy::QueuedRawError::stale_revision,
+            "wrong item revision cannot read paused item");
+    require(listener.read_queued_raw(project_a, 71, queued.id, 1,
+                                    mapp::proxy::QueuedRawRepresentation::original, 0, 8).error ==
+                mapp::proxy::QueuedRawError::unavailable,
+            "uncaptured original wire bytes are explicitly unavailable");
+    require(listener.read_queued_raw(project_a, 71, queued.id, 1,
+                                    mapp::proxy::QueuedRawRepresentation::staged,
+                                    preview.total_size + 1, 8).error ==
+                mapp::proxy::QueuedRawError::invalid_range,
+            "out-of-range slice is rejected");
+
+    auto received = std::async(std::launch::async, [&] {
+        tcp::socket upstream(origin_io);
+        origin.accept(upstream);
+        boost::asio::streambuf header;
+        boost::asio::read_until(upstream, header, "\r\n\r\n");
+        std::string actual(boost::asio::buffers_begin(header.data()),
+                           boost::asio::buffers_end(header.data()));
+        const std::string reply = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK";
+        boost::asio::write(upstream, boost::asio::buffer(reply));
+        return actual;
+    });
+    require(static_cast<bool>(listener.decide_interception(
+                71, queued.id, mapp::proxy::InterceptDecision::forward)),
+            "forward approved paused request");
+    require(received.wait_for(5s) == std::future_status::ready,
+            "owned origin receives approved request");
+    require(received.get() == preview.bytes, "preview equals actual forwarded header bytes");
+    require(listener.read_queued_raw(project_a, 71, queued.id, 1,
+                                    mapp::proxy::QueuedRawRepresentation::staged, 0, 8).error ==
+                mapp::proxy::QueuedRawError::not_found,
+            "decision invalidates queued raw view");
+    client.close();
+    listener.emergency_stop();
+}
+
 } // namespace
 
 int main() {
@@ -479,6 +573,7 @@ int main() {
         connect_stop_race();
         no_origin_forwarding();
         capture_admission_fails_closed();
+        bounded_paused_header_read();
         std::cout << "IPv4/IPv6 listeners, ownership, drain, collision, limits, and capture "
                      "admission passed\n";
         return 0;

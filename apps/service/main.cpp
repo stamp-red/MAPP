@@ -244,8 +244,9 @@ int main(int argc, char** argv) {
             // The installed service uses only its reviewed systemd runtime
             // directory and account. Its primary group remains mapp so
             // systemd leaves private StateDirectory ownership unchanged.
-            admin = std::make_unique<mapp::service::AdminServer>(runtime.get(), runtime_path,
-                                                                  admin_group_id, "mapp-admin");
+            admin = std::make_unique<mapp::service::AdminServer>(
+                runtime.get(), runtime_path, admin_group_id, "mapp-admin", state.get(),
+                ::getenv("STATE_DIRECTORY"), &listener);
             const auto error = admin->start();
             if (error != mapp::service::AdminStartError::none)
                 throw Failure{mapp::service::admin_error_code(error), 0};
@@ -274,10 +275,12 @@ int main(int argc, char** argv) {
         if (::sigwait(&signals, &signal) != 0)
             throw Failure{"E_SIGNAL", 0};
         if (admin)
+            admin->stop_ingress();
+        const auto outcome = listener.stop(std::chrono::milliseconds(1500));
+        if (admin)
             admin->stop();
         if (!runtime_group.restore())
             fail("E_ADMIN_RUNTIME_GROUP_RESTORE");
-        const auto outcome = listener.stop(std::chrono::milliseconds(1500));
         if (outcome == mapp::proxy::StopOutcome::forced) {
             std::cerr << "MAPP_SERVICE_ERROR E_DRAIN_FORCED\n";
             return 1;

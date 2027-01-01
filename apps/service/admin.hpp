@@ -4,6 +4,8 @@
 #include <string>
 #include <sys/types.h>
 
+namespace mapp::proxy { class Listener; }
+
 namespace mapp::service {
 
 // The local administrative transport is separate from proxy ingress. The
@@ -12,7 +14,7 @@ namespace mapp::service {
 // The named group must resolve to the supplied GID and have one unambiguous
 // local /etc/group entry. Only directly listed local users are authorized.
 // The service starts with no project listener; Start and Stop remain denied
-// until later milestones provide project grants and client/destination policy.
+// until later milestones provide authenticated clients and destination policy.
 enum class AdminStartError {
     none,
     unsafe_runtime_directory,
@@ -24,6 +26,7 @@ enum class AdminStartError {
     permission_failed,
     listen_failed,
     worker_failed,
+    unsafe_state_directory,
 };
 
 [[nodiscard]] const char* admin_error_code(AdminStartError error) noexcept;
@@ -44,15 +47,24 @@ enum class AdminStartError {
 // service counters and never headers, bodies, credentials or project data.
 // SubscribeStatus is a bounded one-event long poll. The client may issue the
 // next request on the same connection after its event or typed timeout result.
+// MAPP/2 keeps the same request envelope and adds service-created projects,
+// owner-managed project grants, scoped status/history/subscriptions, and a
+// one-shot queued-raw command. Its normal result has eight ASCII fields; a
+// successful RAW result has an eight-field header followed by an exact binary
+// byte count. See docs/guides/linux-service.md for commands and grant checks.
 class AdminServer {
   public:
     AdminServer(int runtime_directory_fd, std::string runtime_directory_path, gid_t admin_group,
-                std::string admin_group_name);
+                std::string admin_group_name, int state_directory_fd = -1,
+                std::string state_directory_path = {}, mapp::proxy::Listener* listener = nullptr);
     ~AdminServer() noexcept;
     AdminServer(const AdminServer&) = delete;
     AdminServer& operator=(const AdminServer&) = delete;
 
     [[nodiscard]] AdminStartError start() noexcept;
+    // Close public administration before listener drain, retaining project
+    // writer leases until stop() after all listener callbacks have ended.
+    void stop_ingress() noexcept;
     void stop() noexcept;
     [[nodiscard]] bool running() const noexcept;
 

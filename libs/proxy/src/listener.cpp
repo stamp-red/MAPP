@@ -56,6 +56,31 @@ constexpr std::size_t tunnel_chunk_bytes = 16 * 1024;
 constexpr char tunnel_established[] = "HTTP/1.1 200 Connection Established\r\n\r\n";
 static_assert(std::is_nothrow_move_constructible_v<ListenerStatus>);
 
+template <bool is_request>
+bool serialize_queued_header(http::message<is_request, http::dynamic_body>& message,
+                             std::string& bytes) {
+    http::serializer<is_request, http::dynamic_body> serializer(message);
+    serializer.split(true);
+    while (!serializer.is_header_done()) {
+        ErrorCode error;
+        std::size_t consumed = 0;
+        serializer.next(error, [&](ErrorCode& visit_error, const auto& buffers) {
+            consumed = asio::buffer_size(buffers);
+            if (consumed == 0 || consumed > max_header_bytes - bytes.size()) {
+                visit_error = asio::error::message_size;
+                return;
+            }
+            const auto original = bytes.size();
+            bytes.resize(original + consumed);
+            asio::buffer_copy(asio::buffer(bytes.data() + original, consumed), buffers);
+        });
+        if (error || consumed == 0 || bytes.size() > max_header_bytes)
+            return false;
+        serializer.consume(consumed);
+    }
+    return true;
+}
+
 std::string lower_ascii(std::string_view value);
 
 std::string bounded_queue_target(std::string_view target) {
@@ -398,6 +423,7 @@ struct Session : std::enable_shared_from_this<Session> {
     asio::steady_timer intercept_timer;
     const std::chrono::milliseconds idle_timeout;
     std::optional<std::uint64_t> intercept_id;
+    std::chrono::steady_clock::time_point paused_at{};
     ScopePhase intercept_phase = ScopePhase::request;
     std::shared_ptr<const AccessGate> access;
     std::shared_ptr<const ScopePolicy> scope;
@@ -924,6 +950,7 @@ void Session::refresh_idle_timer() {
 void Session::begin_pause(std::uint64_t queue_id, ScopePhase phase,
                           std::chrono::milliseconds timeout) {
     intercept_id = queue_id;
+    paused_at = std::chrono::steady_clock::now();
     intercept_phase = phase;
     timer.cancel();
     intercept_timer.expires_after(timeout);
@@ -2093,9 +2120,17 @@ void Session::handle_response_header() {
         response_trailer_names = *trailers;
     if (!response_trailer_names.empty())
         response_parser->merge_all_trailers(true);
-    if (header.result_int() >= 200 &&
-        maybe_pause(ScopePhase::response, response_scope_input(*response)))
-        return;
+    if (header.result_int() >= 200) {
+        const auto intercept_input = response_scope_input(*response);
+        // The queued staged view and the later write use this same normalized
+        // message. A parsed origin header is never presented as original bytes.
+        if (response->need_eof() && !response->chunked() && !response->has_content_length())
+            client_keep_alive = false;
+        strip_hop_by_hop(response->base());
+        response->keep_alive(client_keep_alive);
+        if (maybe_pause(ScopePhase::response, intercept_input))
+            return;
+    }
     write_response(header.result_int() < 200);
 }
 
@@ -2106,12 +2141,10 @@ void Session::write_response(bool interim) {
         read_response();
         return;
     }
-    // A close-delimited origin stays close-delimited. Its length is unknown
-    // until EOF, so the client connection must close after the final byte.
-    if (response->need_eof() && !response->chunked() && !response->has_content_length())
-        client_keep_alive = false;
-    strip_hop_by_hop(response->base());
-    response->keep_alive(interim || client_keep_alive);
+    if (interim) {
+        strip_hop_by_hop(response->base());
+        response->keep_alive(true);
+    }
     refresh_idle_timer();
     auto self = shared_from_this();
     response_serializer =
@@ -2687,6 +2720,81 @@ InterceptSnapshot Listener::interceptions() const {
         }))
         return {};
     return *answer;
+}
+
+QueuedRawResult Listener::read_queued_raw(const std::string& project_id,
+                                          std::uint64_t generation, std::uint64_t item_id,
+                                          std::uint64_t expected_revision,
+                                          QueuedRawRepresentation representation,
+                                          std::size_t offset, std::size_t length) const {
+    if (length == 0 || length > 65536)
+        return {QueuedRawError::invalid_range};
+    std::shared_ptr<Run> run;
+    {
+        std::lock_guard state_lock(impl_->state_mutex);
+        if (impl_->snapshot.state != ListenerState::running || !impl_->run)
+            return {QueuedRawError::not_running};
+        if (impl_->snapshot.project_id != project_id ||
+            impl_->snapshot.generation != generation)
+            return {QueuedRawError::stale_generation};
+        run = impl_->run;
+    }
+    auto result = std::make_shared<QueuedRawResult>();
+    if (!run->intercept_on_worker([result, item_id, expected_revision, representation,
+                                   offset, length, project_id, generation](Run& owned) {
+            if (!owned.accepting || owned.project_id != project_id ||
+                owned.generation != generation) {
+                result->error = QueuedRawError::stale_generation;
+                return;
+            }
+            const auto found = owned.pending_intercepts.find(item_id);
+            if (found == owned.pending_intercepts.end()) {
+                result->error = QueuedRawError::not_found;
+                return;
+            }
+            const auto session = found->second.session.lock();
+            if (!session || session->closed || !session->intercept_id ||
+                *session->intercept_id != item_id || session->project_id != project_id ||
+                session->generation != generation) {
+                result->error = QueuedRawError::not_found;
+                return;
+            }
+            if (found->second.item.revision != expected_revision) {
+                result->error = QueuedRawError::stale_revision;
+                return;
+            }
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - session->paused_at);
+            if (elapsed >= owned.intercept_timeout || elapsed >= std::chrono::seconds{30}) {
+                result->error = QueuedRawError::not_found;
+                return;
+            }
+            if (representation == QueuedRawRepresentation::original) {
+                result->error = QueuedRawError::unavailable;
+                return;
+            }
+            std::string header;
+            bool available = false;
+            if (found->second.item.phase == ScopePhase::request && session->request)
+                available = serialize_queued_header(*session->request, header);
+            if (found->second.item.phase == ScopePhase::response && session->response)
+                available = serialize_queued_header(*session->response, header);
+            if (!available) {
+                result->error = QueuedRawError::unavailable;
+                return;
+            }
+            if (offset > header.size()) {
+                result->error = QueuedRawError::invalid_range;
+                return;
+            }
+            result->revision = found->second.item.revision;
+            result->total_size = header.size();
+            result->display_ttl = (std::min)(owned.intercept_timeout - elapsed,
+                                              std::chrono::milliseconds{30000} - elapsed);
+            result->bytes = header.substr(offset, (std::min)(length, header.size() - offset));
+        }))
+        return {QueuedRawError::worker_unavailable};
+    return *result;
 }
 
 InterceptResult Listener::set_interception(std::uint64_t generation, bool enabled) {
