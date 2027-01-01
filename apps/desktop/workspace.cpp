@@ -215,6 +215,7 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
         [this] { recoverProject(); });
     auto* exportAction =
         add(projects, "project.export", "Review export…", "Ctrl+E", [this] { reviewExport(); });
+    add(projects, "project.receipts", "Export receipts…", "", [this] { showReceipts(); });
     add(projects, "project.backup", "Back up revision…", "", [this] { backupDialog(false); });
     add(projects, "file.restore", "Validate or restore backup…", "",
         [this] { backupDialog(true); });

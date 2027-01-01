@@ -128,12 +128,14 @@ QTableWidget* inventory(const QString& db, const Preferences& prefs, const std::
     add("Collections", diskBytes({collections}), collections);
     const auto reviews = prefs.reviewPath(owner);
     add("Note reviews", diskBytes({reviews}), reviews);
+    const auto receipts = prefs.receiptPath(owner);
+    add("Export receipts", diskBytes({receipts}), receipts);
     add("Search cache", "0 B", "In memory only. Closing the project releases the index.");
     add("Managed backups", "0 B",
         "No automatic backups. Independent copies remain where you saved them.");
     add("External sources", "Outside MAPP",
-        "Original imports and independent exports stay in their own folders. Paths and sizes are "
-        "not tracked.");
+        "Original imports and independent exports stay in their own folders. MAPP keeps no "
+        "paths and does not check these files.");
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
     table->verticalHeader()->setMinimumSectionSize(34);

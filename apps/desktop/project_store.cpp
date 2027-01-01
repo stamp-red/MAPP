@@ -24,7 +24,6 @@ std::optional<QByteArray> readProjectStore(const QString& path) {
     return data;
 }
 
-namespace {
 bool replaceProjectStore(const QString& path, const QByteArray& original, const QByteArray& bytes) {
     if (path.isEmpty() || bytes.size() > maxProjectStoreBytes ||
         !QDir().mkpath(QFileInfo(path).absolutePath()))
@@ -32,7 +31,6 @@ bool replaceProjectStore(const QString& path, const QByteArray& original, const 
     QLockFile lock(path + ".lock");
     if (!lock.tryLock() || readProjectStore(path) != original)
         return false;
-    // Empty represents a missing file only when undoing the first write.
     if (bytes.isEmpty())
         return QFile::remove(path);
     QSaveFile file(path);
@@ -41,7 +39,6 @@ bool replaceProjectStore(const QString& path, const QByteArray& original, const 
            file.setPermissions(QFile::ReadOwner | QFile::WriteOwner) &&
            file.write(bytes) == bytes.size() && file.commit();
 }
-} // namespace
 
 void ProjectEdits::setOwner(const QString& project) {
     if (project == owner)

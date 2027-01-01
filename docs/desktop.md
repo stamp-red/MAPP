@@ -34,6 +34,25 @@ For an independent check, run `build/core-debug/mapp compare fixtures/lines-v1/b
 
 Run `QT_QPA_PLATFORM=offscreen build/ui/apps/desktop/test_projects exportPreview` after the desktop build. The synthetic check compares the preview to the saved file, then starts a fresh process in a temporary directory containing only that file. It also checks changed commentary, omitted inputs, the summary and blocked destinations.
 
+## Inspect export receipts
+
+After saving a [reviewed export](#review-an-export), choose **Project → Export receipts**. Use Up and Down to inspect local writes, newest first. Each receipt records the device clock in UTC, bundle or summary format, source revision, byte count and SHA-256 of the approved file. You can compare the digest with a candidate copy. Anyone who can read the receipt could also check a guess about its contents.
+
+| Label | Evidence available here |
+| --- | --- |
+| Exported | The local receipt records a completed file write. Delivery remains unknown. |
+| Access ended | Unknown. MAPP manages no links. |
+| Disposal reported | Unknown. MAPP collects no recipient reports. |
+| Whereabouts unknown | MAPP does not track files or recipients after export. |
+
+To forget one entry, select it, check the warning and choose **Remove receipt**. Escape cancels before removal. Changing the selection clears the confirmation. Removal cannot be undone. Copies outside the project may remain, even when the list is empty. Deleting a project clears its local receipts and leaves all external files alone.
+
+Receipts live in clear text under `preferences.json.receipts/<project ID>.json` on this installation. Copies with the same project ID share the file. The log stores no destination names, paths, input text or commentary. It stays out of exports and revision backups. Saving a reviewed file in a read-only project still records the local settings entry. Open the project for editing to remove receipts.
+
+**Storage and retention** shows the local receipt file. A full log (4,096 entries) or unreadable data prevents saving a new export. File publication and receipt storage are separate writes. An interruption, lock or storage failure after publication can leave a file without a receipt. If MAPP reports that the file was saved without a receipt, check the destination before exporting again.
+
+Run `QT_QPA_PLATFORM=offscreen build/ui/apps/desktop/test_projects exportReceipts exportPreview deleteProject storageRetention` to exercise local recording, project isolation, storage failures, receipt removal and preservation of external files with synthetic data.
+
 ## Search text
 
 Press Ctrl+Alt+F or choose **History → Search text**. Enter a literal phrase, choose a scope and press Return in **Find**. **Match case** distinguishes `café` from `CAFÉ`. Punctuation is literal. Search counts non-overlapping occurrences within each field, so two copies of a phrase in one row count as two matches in one record.
@@ -425,7 +444,7 @@ The desktop test holds a background import while switching from A to B. It relea
 
 ## Storage and retention
 
-Open a project and choose **Project → Storage and retention**. The table shows file sizes in bytes at the time you open it. The SQLite database includes approved revisions, notes and history. SQLite working files can change during use. Shared preferences, workspace layouts, keyboard shortcuts, saved searches, collections, note review states and project retention files live in the local configuration folder. The search cache lives in memory. MAPP creates no automatic backups. Independent copies, original archives and exports remain in the folders you chose. The inventory never scans those folders. Read-only sessions can inspect storage and leave the policy unchanged.
+Open a project and choose **Project → Storage and retention**. The table shows file sizes in bytes at the time you open it. The SQLite database includes approved revisions, notes and history. SQLite working files can change during use. Shared preferences, workspace layouts, keyboard shortcuts, saved searches, collections, note review states, export receipts and project retention files live in the local configuration folder. The search cache lives in memory. MAPP creates no automatic backups. Independent copies, original archives and exports remain in the folders you chose. The inventory never scans those folders. Read-only sessions can inspect storage and leave the policy unchanged.
 
 Enter a maximum of 1–100,000 rows for future desktop HAR imports or choose **Keep all** (zero), the default. **Preview change** uses the unfiltered rows of the current HAR source. It counts the rows that would be kept and evicted and lists up to twelve affected source ordinals. Editing the limit requires a fresh preview. Cancel leaves the policy alone.
 
@@ -439,7 +458,7 @@ Run `build/ui/apps/desktop/test_projects storageRetention inaccessibleRetention`
 
 Open the project for editing and choose **Project → Delete local project**. Check the full path and project ID. **Cancel** is the default. Escape or Cancel before confirmation leaves the project and its settings untouched. To proceed, acknowledge that MAPP cannot undo the deletion and choose **Delete project**. Close other views of this project first. Read-only windows cannot delete a project.
 
-The command removes the local layout, retention policy, saved searches, collections, note review states and project preference overrides for this ID. Copies with the same ID share these settings on this installation. The selected database goes last, including its revisions, history and notebook. Closing the view releases its in-memory search index. MAPP keeps no recent-project list. User preferences, keyboard shortcuts, unrelated projects, original inputs, exports and independent copies **including backups** remain. MAPP does not search for copies or guarantee physical erasure.
+The command removes the local layout, retention policy, saved searches, collections, note review states, export receipts and project preference overrides for this ID. Copies with the same ID share these settings on this installation. The selected database goes last, including its revisions, history and notebook. Closing the view releases its in-memory search index. MAPP keeps no recent-project list. User preferences, keyboard shortcuts, unrelated projects, original inputs, exports and independent copies **including backups** remain. MAPP does not search for copies or guarantee physical erasure.
 
 If cleanup stops, the dialog reports the step and any completed removals. Check access, close other views and choose **Retry**. Cancel stops further work and cannot undo completed steps. Changed or unrecognized files require a new review. Leave SQLite recovery files and writer locks in place. If the final database removal fails after closing, reopen the original file for editing, verify its path and repeat the confirmation.
 

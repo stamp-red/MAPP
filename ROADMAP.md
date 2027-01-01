@@ -150,7 +150,7 @@ Use a documented subset of [HTTP Archive (HAR)](https://webperfwg.org/specs/HAR/
 - [x] [MAP-056] Recompute the comparison after redaction. If the conclusion changes, show both conclusions locally and require review of the exported one. [Review a redacted comparison](docs/bundle-v1.md#review-a-redacted-comparison)
 - [x] [MAP-055] Support two explicit modes. A reproducible bundle includes sufficient sanitized input. A summary includes a clear limitation when independent recomputation is impossible. [Choose an export mode](docs/bundle-v1.md#choose-an-export-mode)
 - [x] [MAP-058] Add an offline verifier that reports missing inputs, unsupported profiles, integrity failures and disagreement with stored results separately. [Verify a frame offline](docs/bundle-v1.md#verify-a-frame-offline)
-- [ ] [MAP-059] Record local export events and distinguish removing a project entry from removing an external copy.
+- [x] [MAP-059] Record local export events and distinguish removing a project entry from removing an external copy. [Inspect export receipts](docs/desktop.md#inspect-export-receipts)
 - [x] [MAP-060] Provide a simple accessible HTML reading view with no scripts or remote resources. [Read an offline report](docs/bundle-v1.md#read-an-offline-report)
 
 **Exit demonstration** — A second person verifies a bundle on a fresh machine without access to the project. Removing a necessary input produces an incomplete result. A synthetic value excluded by policy appears nowhere in the candidate export.
@@ -502,8 +502,8 @@ An export can leave a workspace. A local receipt records what MAPP wrote and whe
 
 **COPY-01** · A synthetic register records one copy acquired on day 2. Access ends on day 8. Disposal could happen on day 9 or day 12. At day 10 the feasible inventory is zero or one. If those are the only possibilities and disposal takes effect on its recorded day, this register is empty by day 12. Without a trusted latest disposal date the application must leave the upper date unknown.
 
-- [ ] [MAP-059] Use separate labels for exported, access ended, disposal reported and whereabouts unknown. Show the source of each statement.
-- [ ] [MAP-059] In 1.0, track local exports only. Removing a receipt must explain that copies outside the project may remain.
+- [x] [MAP-059] Use separate labels for exported, access ended, disposal reported and whereabouts unknown. Show the source of each statement.
+- [x] [MAP-059] In 1.0, track local exports only. Removing a receipt must explain that copies outside the project may remain.
 - [ ] [MAP-097] Require a named inventory, closed intake and bounded disposal windows before making a claim that the register is empty.
 - [ ] [MAP-098] For future multi-day estimates, require one compatible history before combining daily maxima. A mathematical inventory cannot establish physical erasure.
 
