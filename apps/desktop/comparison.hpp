@@ -3,6 +3,7 @@
 #include "mapp/input.hpp"
 #include <QWidget>
 #include <functional>
+#include <string_view>
 
 class QLabel;
 class QLineEdit;
@@ -21,6 +22,7 @@ class Comparison final : public QWidget {
     explicit Comparison(QWidget* parent = nullptr, Matcher matcher = {});
     void clear(QString message = "Assign two occurrences to compare their text.");
     void compare(const Record& a, const Record& b);
+    void showBundleLines(std::string_view left, std::string_view right);
     bool flip();
     bool swapSides();
     void zoom(int percent);

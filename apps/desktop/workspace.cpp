@@ -1,4 +1,5 @@
 #include "workspace.hpp"
+#include "bundle_reader.hpp"
 #include "history_table.hpp"
 #include "mapp/accounting.hpp"
 #include "mapp/import_revision.hpp"
@@ -194,6 +195,15 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
         auto b = QFileDialog::getOpenFileName(this, "Open after text");
         if (!b.isEmpty())
             openPair(a, b);
+    });
+    add(file, "file.bundle", "Open received bundle…", "", [this] {
+        const auto path = QFileDialog::getOpenFileName(this, "Open received bundle", {},
+                                                       "Bundle (*.mappbundle);;All files (*)");
+        if (!path.isEmpty()) {
+            auto* dialog = bundleReader(path, this);
+            restoreFocusOnClose(dialog);
+            dialog->open();
+        }
     });
     add(file, "file.large", "Open Large v1 example", "Ctrl+L", [this] {
         auto path = QFileDialog::getOpenFileName(this, "Open the generated Large v1 archive");

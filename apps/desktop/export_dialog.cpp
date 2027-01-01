@@ -1,3 +1,4 @@
+#include "bundle_bytes.hpp"
 #include "export_receipts.hpp"
 #include "local_output.hpp"
 #include "mapp/export_review.hpp"
@@ -32,34 +33,6 @@ QLabel* heading(const QString& text) {
     return label;
 }
 
-// QTextDocument normalizes line endings and some Unicode characters. Make
-// every byte independently inspectable, including a literal backslash.
-QString escaped(const QByteArray& data) {
-    QString text;
-    for (unsigned char c : data) {
-        switch (c) {
-        case '\\':
-            text += "\\\\";
-            break;
-        case '\n':
-            text += "\\n\n";
-            break;
-        case '\r':
-            text += "\\r";
-            break;
-        case '\t':
-            text += "\\t";
-            break;
-        default:
-            if (c > 32 && c <= 126)
-                text += QChar(c);
-            else
-                text += QString("\\x%1").arg(c, 2, 16, QChar('0'));
-        }
-    }
-    return text;
-}
-
 class RecipientView final : public QWidget {
     QLabel* title = heading({});
     QTreeWidget* inventory = new QTreeWidget;
@@ -72,7 +45,8 @@ class RecipientView final : public QWidget {
         const auto data = item ? item->data(0, Qt::UserRole).toByteArray() : QByteArray{};
         const auto sha = item ? item->data(0, Qt::UserRole + 1).toString() : QString{};
         digest->setText(sha.isEmpty() ? QString{} : "SHA-256  " + sha);
-        content->setPlainText(exact->isChecked() ? escaped(data) : QString::fromUtf8(data));
+        content->setPlainText(exact->isChecked() ? escapedBundleBytes(data)
+                                                 : QString::fromUtf8(data));
     }
 
   public:
@@ -126,9 +100,10 @@ class RecipientView final : public QWidget {
     void display(const ExportPreview& preview, const QString& destination) {
         const auto bytes = *preview.bytes();
         const auto name = QFileInfo(destination).fileName();
-        title->setText(QString("Recipient file  ·  %1 bytes  ·  %2")
-                           .arg(bytes.size())
-                           .arg(name.isEmpty() ? "Choose a destination" : escaped(name.toUtf8())));
+        title->setText(
+            QString("Recipient file  ·  %1 bytes  ·  %2")
+                .arg(bytes.size())
+                .arg(name.isEmpty() ? "Choose a destination" : escapedBundleBytes(name.toUtf8())));
         auto append = [&](const QString& label, size_t offset, size_t length,
                           const QString& sha = {}) {
             auto* item = new QTreeWidgetItem(

@@ -1,4 +1,6 @@
+#include "bundle_reader.hpp"
 #include "mapp/accounting.hpp"
+#include "mapp/bundle.hpp"
 #include "mapp/detail/classify.hpp"
 #include "mapp/import_revision.hpp"
 #include "mapp/report.hpp"
@@ -9,6 +11,8 @@
 #if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
 #include <QAccessibilityHints>
 #endif
+#include <QCryptographicHash>
+#include <QProcess>
 #include <QTableWidget>
 #include <QtTest>
 #include <limits>
@@ -23,6 +27,8 @@ class DesktopTest : public QObject {
     void displayMatrix();
     void linkStates();
     void emptyViews();
+    void receivedBundle();
+    void bundleCompatibility();
     void readingView();
     void offlineReport();
     void navigation();
@@ -66,6 +72,7 @@ QTEST_MAIN(DesktopTest)
 #include <QSplitter>
 #include <QStatusBar>
 #include <QTabBar>
+#include <QTabWidget>
 #include <QTableView>
 #include <QTextBrowser>
 #include <QTreeWidget>
@@ -2762,4 +2769,173 @@ void DesktopTest::offlineReport() {
         }
         QCOMPARE(reader.requests, 0);
     }
+}
+
+void DesktopTest::receivedBundle() {
+    using namespace mapp::evidence;
+    const auto name = QStringLiteral("delivery.mappbundle");
+    if (qEnvironmentVariableIsSet("MAPP_CHECK_BUNDLE_READER")) {
+        // Fresh process, no Workspace, only the sender's file.
+        const auto files = QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot;
+        QCOMPARE(QDir().entryList(files), QStringList{name});
+        QPointer<QDialog> reader = bundleReader(name);
+        reader->show();
+        reader->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(reader));
+        auto* tabs = reader->findChild<QTabWidget*>();
+        auto* table = reader->findChild<QTableView*>("comparison");
+        QVERIFY(tabs && table);
+        QCOMPARE(tabs->count(), 6);
+        QCOMPARE(label(*reader, "bundleStatus"), "Result reproduced");
+        QVERIFY(label(*reader, "bundleReport").contains("Author identity was not verified."));
+        QCOMPARE(label(*reader, "summary"), "Different  ·  1 deletion");
+        QVERIFY(label(*reader, "certainty").contains("2 lines retained"));
+        QTRY_VERIFY(table->hasFocus());
+        QCOMPARE(table->model()->rowCount(), 3);
+        key(Qt::Key_J, Qt::ControlModifier);
+        QCOMPARE(table->model()->index(0, 2).data().toString(), "− Omitted");
+        key(Qt::Key_Up);
+        QCOMPARE(table->currentIndex().row(), 0);
+        key(Qt::Key_2, Qt::ControlModifier);
+        QTRY_COMPARE(tabs->currentIndex(), 2);
+        auto* notice = tabs->currentWidget()->findChild<QLabel*>("jumpNotice");
+        QVERIFY(notice && notice->isVisible());
+        key(Qt::Key_0, Qt::ControlModifier);
+        key(Qt::Key_Down);
+        key(Qt::Key_Down);
+        QCOMPARE(table->currentIndex().row(), 2);
+        key(Qt::Key_1, Qt::ControlModifier);
+        QPointer<QPlainTextEdit> left = reader->findChild<QPlainTextEdit*>("left.txt");
+        QVERIFY(left && left->isReadOnly() && left->hasFocus());
+        QCOMPARE(left->textCursor().blockNumber(), 2);
+        QVERIFY(left->textCursor().selectedText().contains("express"));
+        key(Qt::Key_2, Qt::ControlModifier);
+        auto* right = reader->findChild<QPlainTextEdit*>("right.txt");
+        QVERIFY(right && right->isReadOnly() && right->hasFocus());
+        QCOMPARE(right->textCursor().blockNumber(), 1);
+        QVERIFY(right->textCursor().selectedText().contains("express"));
+        key(Qt::Key_0, Qt::ControlModifier);
+        QTRY_VERIFY(table->hasFocus());
+        QCOMPARE(table->currentIndex().row(), 2);
+        auto member = [&](const QString& file) {
+            auto* view = reader->findChild<QPlainTextEdit*>(file);
+            return view && view->isReadOnly() ? view->toPlainText() : QString{};
+        };
+        QVERIFY(member("manifest.txt").contains("profile lines-v1"));
+        QVERIFY(member("result.txt").contains("retained 2"));
+        QCOMPARE(member("commentary.txt"), "<b>Delivery</b>");
+        key(Qt::Key_Escape);
+        QTRY_VERIFY(!reader && !left);
+        QCOMPARE(QDir().entryList(files), QStringList{name});
+        return;
+    }
+
+    applyTheme();
+    QTemporaryDir root, recipient;
+    QVERIFY(root.isValid() && recipient.isValid());
+    const auto packet =
+        serialize({"standard\r\nstandard\nexpress", "standard\nexpress", "<b>Delivery</b>"});
+    QVERIFY(std::holds_alternative<SerializedBundle>(packet));
+    const auto frame = QByteArray::fromStdString(std::get<SerializedBundle>(packet).bytes);
+    QFile file(recipient.filePath(name));
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(file.write(frame), frame.size());
+    file.close();
+    QProcess child;
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.insert("MAPP_CHECK_BUNDLE_READER", "1");
+    child.setProcessEnvironment(environment);
+    child.setWorkingDirectory(recipient.path());
+    child.start(QCoreApplication::applicationFilePath(), {"receivedBundle"});
+    QVERIFY(child.waitForFinished());
+    QVERIFY2(child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0,
+             (child.readAllStandardOutput() + child.readAllStandardError()).constData());
+
+    Preferences prefs(root.filePath("preferences.json"));
+    QVERIFY(prefs.edit("appearance.theme", Scope::user, "", std::string("dark")).isEmpty());
+    Workspace w(prefs);
+    w.showSource(texts("other", "private"), {"unrelated", 1}, "Other texts");
+    w.show();
+    const auto title = label(w, "title");
+    QPointer<QDialog> dialog = bundleReader(file.fileName(), &w);
+    dialog->open();
+    dialog->activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(dialog));
+    capture(*dialog, "bundle-reader");
+    key(Qt::Key_Escape);
+    QTRY_VERIFY(!dialog);
+    QCOMPARE(label(w, "title"), title);
+    QVERIFY(w.findChildren<QPlainTextEdit*>("left.txt").isEmpty());
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), frame);
+}
+
+void DesktopTest::bundleCompatibility() {
+    using namespace mapp::evidence;
+    QTemporaryDir recipient;
+    QVERIFY(recipient.isValid());
+    QFile file(recipient.filePath("bundle.mappbundle"));
+    const auto bundle = std::get<SerializedBundle>(serialize({"one", "two"}));
+    const auto original = QByteArray::fromStdString(bundle.bytes);
+    auto changed = [&](int member, const char* from, const char* to) {
+        auto bytes = original;
+        const auto& entry = bundle.members.at(member);
+        const auto old = bytes.mid(entry.offset, entry.size);
+        auto next = old;
+        next.replace(from, to);
+        bytes.replace(entry.offset, entry.size, next);
+        bytes.replace(QByteArray::fromStdString(entry.sha256),
+                      QCryptographicHash::hash(next, QCryptographicHash::Sha256).toHex());
+        return bytes;
+    };
+    auto inspect = [&](const QByteArray& data, QString message, bool displayed,
+                       QString summary = {}) {
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QCOMPARE(file.write(data), data.size());
+        file.close();
+        QPointer<QDialog> dialog = bundleReader(file.fileName());
+        dialog->show();
+        const auto report = label(*dialog, "bundleReport");
+        QVERIFY2(report.contains(message), qPrintable(report));
+        QCOMPARE(bool(dialog->findChild<QPlainTextEdit*>("left.txt")), displayed);
+        QCOMPARE(bool(dialog->findChild<QTableView*>("comparison")), !summary.isEmpty());
+        if (!summary.isEmpty())
+            QCOMPARE(label(*dialog, "summary"), summary);
+        dialog->close();
+        QTRY_VERIFY(!dialog);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), data);
+        file.close();
+    };
+    inspect(original.left(40), "Invalid bundle structure", false);
+    inspect(QByteArray(max_bundle_bytes + 1, 'a'), "exceeds", false);
+    auto stale = original;
+    stale[bundle.members.at(1).offset] = 'X';
+    inspect(stale, "digest differs", false);
+    inspect(changed(0, "lines-v1", "lines-v9"), "Unsupported profile", true);
+    inspect(changed(0, "mappbundle 1", "mappbundle 2"), "newer than supported", true);
+    inspect(changed(3, "left 1", "left 7"), "disagrees", true,
+            "Different  ·  1 deletion  ·  1 addition");
+    const auto empty = std::get<SerializedBundle>(serialize({"", ""}));
+    inspect(QByteArray::fromStdString(empty.bytes), "matches", true, "Agree  ·  0 changes");
+
+    // A lone CR, a paragraph separator and an embedded zero all belong to line one.
+    const std::string value("a\r\xE2\x80\xA9\0b\nlast", 12);
+    const auto controls = std::get<SerializedBundle>(serialize({value, "last"}));
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QCOMPARE(file.write(QByteArray::fromStdString(controls.bytes)),
+             qsizetype(controls.bytes.size()));
+    file.close();
+    QPointer<QDialog> reader = bundleReader(file.fileName());
+    reader->show();
+    reader->activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(reader));
+    key(Qt::Key_Down);
+    key(Qt::Key_1, Qt::ControlModifier);
+    auto* text = reader->findChild<QPlainTextEdit*>("left.txt");
+    QVERIFY(text && text->hasFocus());
+    QCOMPARE(text->textCursor().selectedText(), "last");
+    QVERIFY(text->toPlainText().contains("\\x00"));
+    key(Qt::Key_Escape);
+    QTRY_VERIFY(!reader);
 }
