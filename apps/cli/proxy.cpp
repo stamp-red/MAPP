@@ -1254,6 +1254,7 @@ void write_intercept_snapshot(const proxy::InterceptSnapshot& snapshot) {
                   << ",\"revision\":" << item.revision
                   << ",\"generation\":" << item.generation
                   << ",\"connection_id\":" << item.connection_id
+                  << ",\"client_stream_id\":" << item.client_stream_id
                   << ",\"exchange_id\":";
         if (item.exchange_id)
             std::cout << item.exchange_id;

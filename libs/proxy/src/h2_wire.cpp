@@ -273,6 +273,12 @@ int H2Wire::on_frame(nghttp2_session*, const nghttp2_frame* frame, void* user) {
             event.kind = EventKind::end;
             event.stream_id = frame->hd.stream_id;
             self.events_.push_back(std::move(event));
+        } else if (frame->hd.type == NGHTTP2_RST_STREAM) {
+            Event event;
+            event.kind = EventKind::reset;
+            event.stream_id = frame->hd.stream_id;
+            event.error_code = frame->rst_stream.error_code;
+            self.events_.push_back(std::move(event));
         } else if (frame->hd.type == NGHTTP2_GOAWAY) {
             Event event;
             event.kind = EventKind::goaway;

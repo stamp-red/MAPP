@@ -66,6 +66,8 @@ struct Stream {
     std::string body;
     Body outgoing;
     bool complete = false;
+    bool reset = false;
+    std::uint32_t reset_code = 0;
 };
 
 struct Peer {
@@ -119,6 +121,13 @@ struct Peer {
 
     static int on_frame(nghttp2_session*, const nghttp2_frame* frame, void* user) {
         auto& self = *static_cast<Peer*>(user);
+        if (frame->hd.type == NGHTTP2_RST_STREAM && !self.server) {
+            auto& stream = self.streams[frame->hd.stream_id];
+            stream.reset = true;
+            stream.reset_code = frame->rst_stream.error_code;
+            stream.complete = true;
+            return 0;
+        }
         if ((frame->hd.type == NGHTTP2_HEADERS || frame->hd.type == NGHTTP2_DATA) &&
             (frame->hd.flags & NGHTTP2_FLAG_END_STREAM)) {
             if (self.server)
@@ -132,6 +141,8 @@ struct Peer {
     static int on_data(nghttp2_session*, std::uint8_t, std::int32_t stream_id,
                        const std::uint8_t* data, std::size_t length, void* user) {
         auto& self = *static_cast<Peer*>(user);
+        if (length > 1024 * 1024 - self.streams[stream_id].body.size())
+            return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
         self.streams[stream_id].body.append(reinterpret_cast<const char*>(data), length);
         return 0;
     }
@@ -170,6 +181,15 @@ struct Peer {
                       << ' ' << stream.body.size() << ' ' << digest(stream.body) << std::endl;
         }
         stream.outgoing.bytes.assign(origin_body.data(), origin_body.size());
+        if (stream.path == "/portable-get" || stream.path == "/ok") {
+            const std::vector<std::pair<std::string, std::string>> interim = {
+                {":status", "103"}, {"link", "</fictional>; rel=preload"},
+            };
+            const auto interim_nv = names(interim);
+            if (nghttp2_submit_headers(session, NGHTTP2_FLAG_NONE, id, nullptr,
+                                       interim_nv.data(), interim_nv.size(), nullptr) != 0)
+                throw std::runtime_error("origin 103 submission failed");
+        }
         const std::vector<std::pair<std::string, std::string>> fields = {
             {":status", "200"}, {"content-type", "application/octet-stream"},
             {"content-length", std::to_string(stream.outgoing.bytes.size())},
@@ -187,6 +207,7 @@ struct Peer {
         const std::vector<std::pair<std::string, std::string>> fields = {
             {":method", method}, {":scheme", "https"}, {":authority", authority},
             {":path", path}, {"content-type", "application/octet-stream"},
+            {"content-length", std::to_string(body.size())},
         };
         const auto nv = names(fields);
         nghttp2_data_provider2 provider{};
@@ -294,7 +315,7 @@ std::string read_token(const char* path) {
 }
 
 void client(const char* proxy_port, const char* origin_port,
-            const char* token_path, const char* ca_path) {
+            const char* token_path, const char* ca_path, std::string_view mode) {
     asio::io_context context;
     tcp::socket socket(context);
     socket.connect({asio::ip::make_address("127.0.0.1"), port(proxy_port)});
@@ -330,6 +351,25 @@ void client(const char* proxy_port, const char* origin_port,
     const auto upload = std::string(25600, 'P');
     const auto second = peer.submit_request("POST", "/binary", authority, upload);
     peer.send(tls);
+    if (mode == "client-rst" || mode == "client-goaway") {
+        std::cout << "READY" << std::endl;
+        std::string command;
+        std::getline(std::cin, command);
+        if (mode == "client-rst" && command == "RST 1") {
+            if (nghttp2_submit_rst_stream(peer.session, NGHTTP2_FLAG_NONE,
+                                          first, NGHTTP2_NO_ERROR) != 0)
+                throw std::runtime_error("client RST submission failed");
+            peer.streams[first].reset = true;
+            peer.streams[first].complete = true;
+        } else if (mode == "client-goaway" && command == "GOAWAY") {
+            if (nghttp2_submit_goaway(peer.session, NGHTTP2_FLAG_NONE, 0,
+                                      NGHTTP2_NO_ERROR, nullptr, 0) != 0)
+                throw std::runtime_error("client GOAWAY submission failed");
+        } else {
+            throw std::runtime_error("owned H2 control barrier missing");
+        }
+        peer.send(tls);
+    }
     std::array<char, 16384> buffer{};
     while (!peer.streams[first].complete || !peer.streams[second].complete) {
         const auto received = tls.read_some(asio::buffer(buffer));
@@ -338,7 +378,12 @@ void client(const char* proxy_port, const char* origin_port,
     }
     for (const auto id : {first, second}) {
         const auto& stream = peer.streams.at(id);
-        if (stream.status != "200" || stream.body.empty())
+        if (stream.reset) {
+            std::cout << "RESET " << id << ' ' << stream.reset_code << std::endl;
+            continue;
+        }
+        if ((stream.status != "200" && stream.status != "202") ||
+            stream.body.empty())
             throw std::runtime_error("owned HTTP/2 client did not receive an origin response");
         std::cout << "RESULT " << id << ' ' << stream.status << ' '
                   << stream.body.size() << ' ' << digest(stream.body) << std::endl;
@@ -360,8 +405,12 @@ int main(int argc, char** argv) {
     try {
         if (argc == 4 && std::string_view(argv[1]) == "origin")
             origin(argv[2], argv[3]);
-        else if (argc == 6 && std::string_view(argv[1]) == "client")
-            client(argv[2], argv[3], argv[4], argv[5]);
+        else if (argc == 6 &&
+                 (std::string_view(argv[1]) == "client" ||
+                  std::string_view(argv[1]) == "client-drop" ||
+                  std::string_view(argv[1]) == "client-rst" ||
+                  std::string_view(argv[1]) == "client-goaway"))
+            client(argv[2], argv[3], argv[4], argv[5], argv[1]);
         else
             throw std::runtime_error("usage: proxy-h2-peer origin cert key | client proxy_port origin_port token_file ca_file");
     } catch (const std::exception& error) {

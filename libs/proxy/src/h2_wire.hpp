@@ -25,7 +25,7 @@ class H2Wire final : public std::enable_shared_from_this<H2Wire> {
   public:
     using TlsStream = boost::asio::ssl::stream<boost::asio::ip::tcp::socket&>;
     using Headers = std::vector<std::pair<std::string, std::string>>;
-    enum class EventKind { headers, data, end, closed, goaway, drained, written, failure };
+    enum class EventKind { headers, data, end, reset, closed, goaway, drained, written, failure };
     struct Event {
         EventKind kind = EventKind::failure;
         std::int32_t stream_id = 0;
