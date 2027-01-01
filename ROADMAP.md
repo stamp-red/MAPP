@@ -86,9 +86,9 @@ The CLI delivers steps 2 and 3 first using two plain text files. The full exerci
 | [M5 · 0.5](https://github.com/stamp-red/MAPP/issues/106) · 10 tasks | Compare reports when row identities are incomplete | M1, M4 for integration | Trace each report total to its rows and assumptions. |
 | [M6 · 0.6](https://github.com/stamp-red/MAPP/issues/107) · 21 tasks | Verify live proxy, Intruder and comparison workflows across platforms | M3–M5 | Run browser and protocol tests, measure proxy performance and build native packages. |
 | [M7 · 0.9](https://github.com/stamp-red/MAPP/issues/108) · 10 tasks | Run a public beta with measured usability and recovery tests | M3–M6 | Test all six cross-platform handoffs and rollback. |
-| [M8 · 1.0](https://github.com/stamp-red/MAPP/issues/109) · 10 tasks | Ship a stable file format, upgrade path and supported application | M7 | Publish the verified coverage register, including gaps. |
+| [M8 · 1.0](https://github.com/stamp-red/MAPP/issues/109) · 11 tasks | Ship a stable file format, upgrade path and supported application | M7 | Publish the verified coverage register, including gaps. |
 
-The milestone summaries, [proxy tasks](#live-intercepting-proxy), [Intruder tasks](#intruder) and [desktop workflow tasks](#desktop-workflow-coverage) form one release plan. [MAP-090] depends on all 195 other tasks through 1.0, directly or through their prerequisites. Ten [later proposals](#after-10) and ten [installed Linux service tasks](#self-hosted-linux-service) stay outside that release. The service has its own acceptance and deployment decision gate. Re-estimate delivery after measuring the first CLI release and desktop prototype.
+The milestone summaries, [proxy tasks](#live-intercepting-proxy), [Intruder tasks](#intruder) and [desktop workflow tasks](#desktop-workflow-coverage) form one release plan. [MAP-090] depends on all 196 other tasks through 1.0, directly or through their prerequisites. Ten [later proposals](#after-10) and ten [installed Linux service tasks](#self-hosted-linux-service) stay outside that release. The service has its own acceptance and deployment decision gate. Re-estimate delivery after measuring the first CLI release and desktop prototype.
 
 ### M0 · Foundation
 
@@ -952,6 +952,7 @@ The [contribution guide](CONTRIBUTING.md) explains the current research phase. O
 - [ ] [MAP-022] Confirm redistribution rights separately for the existing artwork, documentation, examples and any future research releases.
 - [x] [MAP-021] Complete [CONTRIBUTING.md](CONTRIBUTING.md) and add `CODE_OF_CONDUCT.md`, `SECURITY.md` and a short governance document with decision owners and a verified private reporting channel. [Governance](GOVERNANCE.md) · [Conduct](CODE_OF_CONDUCT.md) · [Private reporting](SECURITY.md)
 - [x] [MAP-024] Provide contributor setup on supported operating systems, a single local test command and a guide to adding a fixture without installing the desktop stack. [Contributor quickstart](docs/guides/quickstart.md)
+- [ ] [MAP-217] **M8** · Correct the [contributor quickstart](docs/guides/quickstart.md) so contributors know which tools to install and when the headless build needs network access for OpenSSL.
 - [x] [MAP-023] Use issue templates that request synthetic reproductions and explicitly discourage uploading customer archives, private projects or unreviewed diagnostics. [Bug report](.github/ISSUE_TEMPLATE/bug_report.md) · [Feature request](.github/ISSUE_TEMPLATE/feature_request.md)
 
 ### Maintainer responsibilities
@@ -980,7 +981,7 @@ Review the roadmap after each milestone. Link completed items to the pull reques
 
 [All roadmap issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Aroadmap) · [Ready for an agent](https://github.com/stamp-red/MAPP/issues?q=is%3Aopen+label%3Astate%3Aready+no%3Aassignee) · [Waiting for a maintainer](https://github.com/stamp-red/MAPP/issues?q=is%3Aopen+label%3Astate%3Amaintainer) · [Milestones](https://github.com/stamp-red/MAPP/milestones) · [Task workflow](https://github.com/stamp-red/MAPP/actions/workflows/roadmap.yml)
 
-The [11 tracking issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Akind%3Atracking) group published tasks by milestone. The catalog lists 196 tasks through 1.0, 10 installed Linux service tasks and 10 future proposals. Keep parents unassigned. Claim individual sub-issues and use the parent's progress indicator to review the milestone.
+The [11 tracking issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Akind%3Atracking) group published tasks by milestone. The catalog lists 197 tasks through 1.0, 10 installed Linux service tasks and 10 future proposals. Keep parents unassigned. Claim individual sub-issues and use the parent's progress indicator to review the milestone.
 
 Each **MAP** link identifies one unit of work. Several checkboxes can belong to the same issue. The MAP key is stable even if the GitHub issue number differs. GitHub tracks current ownership and progress. Check a roadmap box in the pull request that delivers its evidence. Keep the key in place.
 
