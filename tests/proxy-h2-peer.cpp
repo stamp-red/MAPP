@@ -9,6 +9,7 @@
 #include <array>
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -476,11 +477,50 @@ void client(const char* proxy_port, const char* origin_port,
             if (mode == "client-slow-stop") {
                 if (command != "STOP")
                     throw std::runtime_error("owned H2 stop barrier missing");
-                boost::system::error_code closed;
-                for (int attempt = 0; attempt < 8 && !closed; ++attempt)
-                    (void)tls.read_some(asio::buffer(buffer), closed);
-                if (!closed)
-                    throw std::runtime_error("stopped proxy left H2 TLS stream open");
+                // The proxy has returned stopped and closed its socket, but TLS
+                // plaintext already in flight can require multiple reads before
+                // the peer observes the terminal socket result. With no new
+                // stream credit, the initial 65535-byte H2 window bounds that
+                // data; leave room for framing and control traffic too.
+                constexpr std::size_t max_stop_bytes = 128 * 1024;
+                const auto started = std::chrono::steady_clock::now();
+                const auto deadline = started + std::chrono::seconds(2);
+                tls.lowest_layer().non_blocking(true);
+                std::size_t stop_reads = 0;
+                std::size_t stop_bytes = 0;
+                boost::system::error_code terminal;
+                while (std::chrono::steady_clock::now() < deadline &&
+                       stop_bytes <= max_stop_bytes) {
+                    boost::system::error_code read_error;
+                    const auto received = tls.read_some(asio::buffer(buffer), read_error);
+                    ++stop_reads;
+                    stop_bytes += received;
+                    if (read_error == asio::error::would_block ||
+                        read_error == asio::error::try_again) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                        continue;
+                    }
+                    if (read_error) {
+                        terminal = read_error;
+                        break;
+                    }
+                }
+                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - started);
+                if (stop_bytes > max_stop_bytes)
+                    throw std::runtime_error("stopped proxy sent excess H2 TLS data: " +
+                                             std::to_string(stop_bytes) + " bytes");
+                if (terminal != asio::error::eof &&
+                    terminal != asio::error::connection_reset &&
+                    terminal != asio::error::connection_aborted &&
+                    terminal != ssl::error::stream_truncated)
+                    throw std::runtime_error("stopped proxy left H2 TLS stream open after " +
+                                             std::to_string(stop_reads) + " reads and " +
+                                             std::to_string(stop_bytes) + " buffered bytes in " +
+                                             std::to_string(elapsed.count()) + "ms; terminal=" +
+                                             terminal.message());
+                std::cout << "STOP_DRAIN " << stop_reads << ' ' << stop_bytes << ' '
+                          << elapsed.count() << ' ' << terminal.value() << std::endl;
                 std::cout << "STOPPED_FLOW " << first << ' '
                           << peer.streams[first].body.size() << std::endl;
                 std::cout << "VERIFIED TLS h2 localhost" << std::endl;

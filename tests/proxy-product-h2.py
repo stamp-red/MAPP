@@ -562,7 +562,10 @@ with product.product_directory() as temp, product.fixture.OriginFixture(
         assert rows[0]['delivered_response'] is None or \
                rows[0]['delivered_response']['body']['availability'] == \
                'incomplete_transfer', rows[0]
-        print('H2_STALLED_STOP_PASS', [row['outcome'] for row in rows], flush=True)
+        stop_drain = next(line for line in peer_output.splitlines()
+                          if line.startswith('STOP_DRAIN '))
+        print('H2_STALLED_STOP_PASS', [row['outcome'] for row in rows],
+              stop_drain, flush=True)
 
 with product.product_directory() as temp, product.fixture.OriginFixture(
         'portable-h2-overflow-length', 'inspection_origin_valid') as owned_overflow:
