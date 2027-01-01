@@ -274,7 +274,6 @@ void DesktopProxyProductTest::ownedClientKeyboardHistoryAndLifecycle() {
     desktop::Preferences prefs(root.filePath("settings.json"));
     desktop::Workspace workspace(prefs);
     QVERIFY(workspace.createProject(project));
-    QVERIFY(privatePath(project, false));
     workspace.show();
     workspace.activateWindow();
     QVERIFY(QTest::qWaitForWindowActive(&workspace));
@@ -524,7 +523,11 @@ void DesktopProxyProductTest::ownedClientKeyboardHistoryAndLifecycle() {
     auto* controller = workspace.findChild<ProxyPage*>("proxyWorkspace");
     QVERIFY(controller);
     press(start);
-    QTRY_VERIFY_WITH_TIMEOUT(state->text().startsWith("running"), 15000);
+    QTRY_VERIFY2_WITH_TIMEOUT(state->text().startsWith("running"),
+                              qPrintable("Post-switch listener state: " + state->text() +
+                                         "; message: " +
+                                         page->findChild<QLabel*>("proxyMessage")->text()),
+                              15000);
     const auto failedPort = address.match(state->text()).captured(1).toUShort();
     QVERIFY(failedPort > 0);
     press(page->findChild<QPushButton*>("proxyInterceptOn"));

@@ -10,7 +10,17 @@
 #include <QStatusBar>
 #include <QTemporaryFile>
 #include <QTimer>
+#include <memory>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <aclapi.h>
+#endif
 
 namespace desktop {
 namespace {
@@ -19,6 +29,66 @@ using Project = mapp::Project;
 std::filesystem::path localPath(const QString& name) {
     return QFileInfo(name).filesystemAbsoluteFilePath();
 }
+
+#ifdef _WIN32
+// The proxy refuses a project with inherited or shared Windows access. Secure
+// the new temporary file before its SQLite contents are initialized or renamed.
+bool protectNewProjectFile(const std::filesystem::path& file) {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return false;
+    DWORD size = 0;
+    (void)GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+    std::vector<unsigned char> identity(size);
+    const bool identified = size >= sizeof(TOKEN_USER) &&
+        GetTokenInformation(token, TokenUser, identity.data(), size, &size) != 0;
+    CloseHandle(token);
+    if (!identified)
+        return false;
+    const auto* user = reinterpret_cast<const TOKEN_USER*>(identity.data());
+    EXPLICIT_ACCESSW entry{};
+    entry.grfAccessPermissions = GENERIC_ALL;
+    entry.grfAccessMode = SET_ACCESS;
+    entry.grfInheritance = NO_INHERITANCE;
+    entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    entry.Trustee.TrusteeType = TRUSTEE_IS_USER;
+    entry.Trustee.ptstrName = reinterpret_cast<LPWSTR>(user->User.Sid);
+    PACL acl = nullptr;
+    if (SetEntriesInAclW(1, &entry, nullptr, &acl) != ERROR_SUCCESS || !acl)
+        return false;
+    auto name = file.wstring();
+    const auto applied = SetNamedSecurityInfoW(
+        name.data(), SE_FILE_OBJECT,
+        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION |
+            PROTECTED_DACL_SECURITY_INFORMATION,
+        user->User.Sid, nullptr, acl, nullptr);
+    LocalFree(acl);
+    if (applied != ERROR_SUCCESS)
+        return false;
+
+    PSID owner = nullptr;
+    PACL actual = nullptr;
+    PSECURITY_DESCRIPTOR raw = nullptr;
+    if (GetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT,
+                              OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                              &owner, nullptr, &actual, nullptr, &raw) != ERROR_SUCCESS)
+        return false;
+    std::unique_ptr<void, decltype(&LocalFree)> descriptor(raw, LocalFree);
+    SECURITY_DESCRIPTOR_CONTROL control = 0;
+    DWORD revision = 0;
+    void* ace = nullptr;
+    if (!raw || !owner || !EqualSid(owner, user->User.Sid) || !actual ||
+        actual->AceCount != 1 ||
+        !GetSecurityDescriptorControl(raw, &control, &revision) ||
+        (control & SE_DACL_PROTECTED) == 0 || !GetAce(actual, 0, &ace))
+        return false;
+    const auto* allowed = static_cast<const ACCESS_ALLOWED_ACE*>(ace);
+    return allowed->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
+           (allowed->Mask & (FILE_READ_DATA | GENERIC_READ | GENERIC_ALL)) != 0 &&
+           EqualSid(reinterpret_cast<PSID>(const_cast<DWORD*>(&allowed->SidStart)),
+                    user->User.Sid);
+}
+#endif
 
 mapp::Revision latest(const Project& file) {
     return file.latest().value_or(mapp::Revision{file.id(), 0});
@@ -69,6 +139,12 @@ bool Workspace::createProject(const QString& path) {
     QTemporaryFile temp(QFileInfo(path).absolutePath() + "/.mapp-XXXXXX");
     if (temp.open()) {
         temp.close();
+#ifdef _WIN32
+        if (!protectNewProjectFile(localPath(temp.fileName()))) {
+            statusBar()->showMessage("Cannot create a private project file in this folder.");
+            return false;
+        }
+#endif
         try {
             {
                 Project initialized(localPath(temp.fileName()));
