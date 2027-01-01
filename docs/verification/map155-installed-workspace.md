@@ -29,10 +29,10 @@ The command opens two successive workspaces using temporary settings and a tempo
 | Host and display | Compiler | CMake | Qt | Installed smoke |
 | --- | --- | --- | --- | --- |
 | macOS 27.3.1 arm64, Cocoa | AppleClang 21.0.0.21000401 | 4.5.1 | 6.12.0 | Passed |
-| Ubuntu 26.04.1 LTS x86_64, OrbStack on arm64 with Xvfb and xcb | GCC 15.2.0 | 4.2.3 | 6.10.2 | Passed |
+| Ubuntu 26.04.1 LTS x86_64, OrbStack on arm64 with Xvfb and xcb | GCC 15.2.0 | 4.2.3 | 6.10.2 | Passed on the smoke changes over `aec5052` before integration |
 | Windows x64 | MSVC target | Unmeasured | Unmeasured | Missing a Windows desktop runner |
 
-The hosted Windows core job has no Qt dependency and supplies no Windows GUI evidence. Packaging, clean-machine dependency deployment and native display scaling need their own checks. The optional macOS offscreen run also passed.
+The integrated workspace was rerun on macOS with Cocoa and offscreen. The Linux result covers the same smoke harness on the earlier workspace. The hosted Windows core job has no Qt dependency and supplies no Windows GUI evidence. Packaging, clean-machine dependency deployment and native display scaling need their own checks.
 
 ## Keyboard and assistive technology
 
