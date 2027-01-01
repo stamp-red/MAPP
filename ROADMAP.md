@@ -82,13 +82,13 @@ The CLI delivers steps 2 and 3 first using two plain text files. The full exerci
 | [M1 · 0.1](https://github.com/stamp-red/MAPP/issues/102) · 11 tasks | Compare two local files and explain ambiguity | M0 | Reproduce the example with native core tests on three platforms. |
 | [M2 · 0.2](https://github.com/stamp-red/MAPP/issues/103) · 30 tasks | Capture live HTTP/HTTPS traffic and import saved archives | M1 | Relay fixture traffic, record complete history and reopen the saved capture. |
 | [M3 · 0.3](https://github.com/stamp-red/MAPP/issues/104) · 65 tasks | Intercept, edit, replay and vary requests in the desktop workspace | M2 | Forward or drop queued messages, inspect HTTP/2 and WebSockets, run Intruder fixtures and compare responses. |
-| [M4 · 0.4](https://github.com/stamp-red/MAPP/issues/105) · 24 tasks | Exchange a reviewed, reproducible evidence bundle | M3 | Verify a reviewed bundle offline on a clean installation. |
+| [M4 · 0.4](https://github.com/stamp-red/MAPP/issues/105) · 25 tasks | Exchange a reviewed, reproducible evidence bundle | M3 | Verify a reviewed bundle offline on a clean installation. |
 | [M5 · 0.5](https://github.com/stamp-red/MAPP/issues/106) · 10 tasks | Compare reports when row identities are incomplete | M1, M4 for integration | Trace each report total to its rows and assumptions. |
 | [M6 · 0.6](https://github.com/stamp-red/MAPP/issues/107) · 21 tasks | Verify live proxy, Intruder and comparison workflows across platforms | M3–M5 | Run browser and protocol tests, measure proxy performance and build native packages. |
 | [M7 · 0.9](https://github.com/stamp-red/MAPP/issues/108) · 10 tasks | Run a public beta with measured usability and recovery tests | M3–M6 | Test all six cross-platform handoffs and rollback. |
 | [M8 · 1.0](https://github.com/stamp-red/MAPP/issues/109) · 10 tasks | Ship a stable file format, upgrade path and supported application | M7 | Publish the verified coverage register, including gaps. |
 
-The milestone summaries, [proxy tasks](#live-intercepting-proxy), [Intruder tasks](#intruder) and [desktop workflow tasks](#desktop-workflow-coverage) form one release plan. [MAP-090] depends on all 194 other tasks through 1.0, directly or through their prerequisites. Ten [later proposals](#after-10) and ten [installed Linux service tasks](#self-hosted-linux-service) stay outside that release. The service has its own acceptance and deployment decision gate. Re-estimate delivery after measuring the first CLI release and desktop prototype.
+The milestone summaries, [proxy tasks](#live-intercepting-proxy), [Intruder tasks](#intruder) and [desktop workflow tasks](#desktop-workflow-coverage) form one release plan. [MAP-090] depends on all 195 other tasks through 1.0, directly or through their prerequisites. Ten [later proposals](#after-10) and ten [installed Linux service tasks](#self-hosted-linux-service) stay outside that release. The service has its own acceptance and deployment decision gate. Re-estimate delivery after measuring the first CLI release and desktop prototype.
 
 ### M0 · Foundation
 
@@ -409,6 +409,7 @@ Record the reference version, test data, platforms, expected result and observed
 - [x] [MAP-145] **M4** · Let reviewers organize a local packet by question and include only the approved evidence necessary to reproduce it. [Prepare a review packet](docs/bundle-v1.md#prepare-a-review-packet)
 - [x] [MAP-146] **M4** · Add a read-only recipient experience with a manifest summary, compatibility status and a direct route from each conclusion to its source. [Open a received bundle](docs/desktop.md#open-a-received-bundle)
 - [x] [MAP-147] **M4** · Provide offline print styling, headings, pagination and a plain-text alternative for a reviewed report. [Print a reviewed report](docs/bundle-v1.md#print-a-reviewed-report)
+- [ ] [MAP-216] **M4** · Keep Unicode line and paragraph separators and NEL visible as content in [offline evidence reports](docs/bundle-v1.md#read-an-offline-report). Preserve one labeled logical line per Lines v1 occurrence and the intended line breaks in approved commentary.
 - [ ] [MAP-148] **M5** · Connect aggregate report measures to a read-only row-level explanation with filters for unpaired, ambiguous and confirmed records.
 - [ ] [MAP-149] **M5** · Include report definitions, row associations, assumptions and attainable examples in portable evidence.
 - [x] [MAP-171] **M4** · Give recipients portable tabular and structured exports with visible selection scope, omissions and a documented schema. [Observation exports](docs/observations-v1.md)
@@ -979,7 +980,7 @@ Review the roadmap after each milestone. Link completed items to the pull reques
 
 [All roadmap issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Aroadmap) · [Ready for an agent](https://github.com/stamp-red/MAPP/issues?q=is%3Aopen+label%3Astate%3Aready+no%3Aassignee) · [Waiting for a maintainer](https://github.com/stamp-red/MAPP/issues?q=is%3Aopen+label%3Astate%3Amaintainer) · [Milestones](https://github.com/stamp-red/MAPP/milestones) · [Task workflow](https://github.com/stamp-red/MAPP/actions/workflows/roadmap.yml)
 
-The [11 tracking issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Akind%3Atracking) group published tasks by milestone. The catalog lists 195 tasks through 1.0, 10 installed Linux service tasks and 10 future proposals. Keep parents unassigned. Claim individual sub-issues and use the parent's progress indicator to review the milestone.
+The [11 tracking issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Akind%3Atracking) group published tasks by milestone. The catalog lists 196 tasks through 1.0, 10 installed Linux service tasks and 10 future proposals. Keep parents unassigned. Claim individual sub-issues and use the parent's progress indicator to review the milestone.
 
 Each **MAP** link identifies one unit of work. Several checkboxes can belong to the same issue. The MAP key is stable even if the GitHub issue number differs. GitHub tracks current ownership and progress. Check a roadmap box in the pull request that delivers its evidence. Keep the key in place.
 
