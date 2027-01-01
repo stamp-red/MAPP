@@ -62,6 +62,7 @@ include(cmake/OpenSSL.cmake)
 mapp_add_openssl()
 
 add_library(mapp_evidence STATIC libs/evidence/src/bundle.cpp libs/evidence/src/projection.cpp)
+target_sources(mapp_evidence PRIVATE libs/evidence/src/observations.cpp)
 target_include_directories(mapp_evidence PUBLIC libs/evidence/include)
 # Packet planning reads frozen Revision and ComparisonNote values without linking project storage.
 target_include_directories(mapp_evidence PRIVATE libs/project/include)
@@ -302,6 +303,11 @@ if(BUILD_TESTING)
     add_executable(test_bundle_packet tests/bundle_packet.cpp)
     target_link_libraries(test_bundle_packet PRIVATE mapp_evidence mapp_project)
     add_test(NAME bundle_packet COMMAND test_bundle_packet)
+
+    add_executable(test_bundle_observations tests/bundle_observations.cpp)
+    target_link_libraries(test_bundle_observations PRIVATE mapp_evidence mapp_import)
+    add_test(NAME bundle_observations COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/bundle_observations.py" "$<TARGET_FILE:test_bundle_observations>")
 
     add_executable(test_bundle_projection tests/bundle_projection.cpp)
     target_link_libraries(test_bundle_projection PRIVATE mapp_evidence mapp_import)
