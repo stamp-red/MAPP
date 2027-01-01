@@ -98,6 +98,8 @@ def sample(name, *sections):
         assert not any(word in text + plain for word in ("Shipping", "Express", "Pickup", "Confirmed"))
     if name in ("redacted", "neither", "note"):
         assert not any(word in text + plain for word in ("different", "differ.", "retained", "insertions"))
+    if name.startswith("unicode-") and name.endswith("-summary"):
+        assert "source: " not in text + plain
     report = ReadingView()
     report.feed(text)
     report.close()
@@ -120,7 +122,7 @@ def sample(name, *sections):
         _, found, tail = tail.partition(paragraph)
         assert found
     assert report.blocks[0] in plain and plain.endswith(report.paragraphs[-1] + "\n")
-    if name in ("summary", "redacted", "neither", "note"):
+    if name in ("summary", "redacted", "neither", "note") or name.endswith("-summary"):
         assert not report.tables and "approved Lines v1 summary" in plain
     else:
         assert "result.txt, left.txt and right.txt" in plain
@@ -200,3 +202,25 @@ for table, side, prefix, ending in zip(
         assert row == [str(i), f"{prefix}-{i}", ending]
         expected.append(f"{side}.txt line {i} [{ending}]  {prefix}-{i}")
 assert [s for s in long.plain.splitlines() if ".txt line " in s] == expected
+
+
+for code in ("0085", "2028", "2029"):
+    separator = chr(int(code, 16))
+    displayed = rf"café\u{code}東京 \\u{code}"
+    for summary_only in (False, True):
+        name = "unicode-" + code + ("-summary" if summary_only else "")
+        sections = ("#commentary",) if summary_only else ("#left", "#right", "#commentary")
+        view = sample(name, *sections)
+        lines = view.plain.splitlines()
+        assert separator not in view.plain, f"{name}: raw U+{code} in plain text"
+        commentary = lines.index("Reviewed commentary")
+        assert lines[commentary + 1:commentary + 5] == [
+            "| first", "| note: " + displayed, "| last", "",
+        ]
+        assert view.blocks[1:] == ["first\nnote: " + displayed + "\nlast"]
+        if not summary_only:
+            expected = "source: " + displayed
+            assert [line for line in lines if ".txt line " in line] == [
+                "left.txt line 1 [None]  " + expected
+            ]
+            assert view.tables == [[["left.txt line", "Text", "Ending"], ["1", expected, "None"]]]

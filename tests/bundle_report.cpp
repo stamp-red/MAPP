@@ -1,4 +1,5 @@
 #include "mapp/report.hpp"
+#include "mapp/verify.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -47,13 +48,26 @@ std::string sample(std::string_view name, ReportFormat format) {
                              {"Shipping\nPickup\nConfirmed", include},
                              {"Only the delivery option changed.", include}};
     auto mode = reproducible;
-    std::string left, right;
+    std::string left, right, note;
+    const bool unicode = name.starts_with("unicode-");
     if (name == "long") {
         for (int i = 1; i <= 256; ++i) {
             left += "Before-" + std::to_string(i) + "\r\n";
             right += "After-" + std::to_string(i) + "\n";
         }
         selected = {{left, include}, {right, include}, {"PRIVATE_NOTE"}};
+    } else if (unicode) {
+        name.remove_prefix("unicode-"sv.size());
+        if (name.ends_with("-summary")) {
+            mode = summary;
+            name.remove_suffix("-summary"sv.size());
+        }
+        require(name == "0085" || name == "2028" || name == "2029", "Unknown separator");
+        const auto separator = name == "0085" ? "\u0085" : name == "2028" ? "\u2028" : "\u2029";
+        const auto value = std::string("café") + separator + "東京 \\u" + std::string(name);
+        left = "source: " + value;
+        note = "first\nnote: " + value + "\nlast";
+        selected = {{left, include}, {"", include}, {note, include}};
     } else if (name == "empty")
         selected = {{"", include}, {"", include}, {"PRIVATE_NOTE"}};
     else if (name == "literal")
@@ -79,10 +93,28 @@ std::string sample(std::string_view name, ReportFormat format) {
     ExportReview review;
     const auto preview = review.prepare(selected, mode);
     require(review.approve(preview), "Expected an approvable sample");
+    const auto original = review.approved_bytes(selected, mode);
+    require(original && original == preview->bytes(), "Approval did not preserve preview bytes");
     const auto report = render_report(review, selected, mode, format);
     require(report && report == render_report(review, selected, mode, format),
             "Unstable reading copy");
-    require(review.approved_bytes(selected, mode) == preview->bytes(), "Approved bytes changed");
+    require(original == review.approved_bytes(selected, mode), "Report modified approved bytes");
+    if (unicode && mode == reproducible) {
+        const auto checked = validate_frame(*original);
+        const auto* frame = std::get_if<ValidatedFrame>(&checked);
+        require(frame && frame->member("left.txt") == left && frame->member("right.txt") == "" &&
+                    frame->member("commentary.txt") == note,
+                "Unicode evidence or commentary bytes changed");
+        require(frame->member("result.txt") ==
+                    "completion exact\nconclusion different\nleft 1\nright 0\nretained 0\n"
+                    "deletions 1\ninsertions 0\nThe ordered line values differ.\n",
+                "Unicode content changed the Lines v1 result");
+        const auto verification = verify_frame(*original);
+        require(verification.integrity == Integrity::matched &&
+                    verification.reproduction == Reproduction::matched &&
+                    verification.recomputed == mapp::Outcome{mapp::Decision::different},
+                "Unicode bundle failed independent recomputation");
+    }
     return *report;
 }
 } // namespace

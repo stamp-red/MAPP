@@ -74,7 +74,20 @@ struct Report {
 std::string visible(std::string_view text, bool multiline = false) {
     constexpr std::string_view hex = "0123456789abcdef";
     std::string out;
-    for (unsigned char c : text) {
+    while (!text.empty()) {
+        // Lines v1 treats these UTF-8 separators as content, not line endings.
+        if (text.starts_with("\u0085")) {
+            out += "\\u0085";
+            text.remove_prefix(2);
+            continue;
+        }
+        if (text.starts_with("\u2028") || text.starts_with("\u2029")) {
+            out += text.starts_with("\u2028") ? "\\u2028" : "\\u2029";
+            text.remove_prefix(3);
+            continue;
+        }
+        const auto c = static_cast<unsigned char>(text.front());
+        text.remove_prefix(1);
         if (c == '\\')
             out += "\\\\";
         else if ((c < 32 && !(multiline && c == '\n')) || c == 127) {
@@ -160,7 +173,8 @@ std::optional<std::string> document(const Report& report, ReportFormat format) {
     heading("result", "Approved result");
     out += html ? preformatted(report.result) + "\n</section>\n" : std::string(report.result);
     if (bundle || report.commentary)
-        paragraph("Text uses \\xNN for ASCII controls and \\\\ for a literal backslash.");
+        paragraph("Text uses \\xNN for ASCII controls, \\u0085, \\u2028 and \\u2029 for Unicode "
+                  "line breaks, and \\\\ for a literal backslash.");
     if (bundle) {
         heading("left", "Left sequence");
         out += evidence(Side::left, *report.left, html);
