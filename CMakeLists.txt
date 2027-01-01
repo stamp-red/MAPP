@@ -82,6 +82,9 @@ target_include_directories(mapp_proxy PUBLIC libs/proxy/include)
 target_link_libraries(mapp_proxy PRIVATE mapp_boost_beast)
 target_link_libraries(mapp_proxy PUBLIC mapp_model OpenSSL::SSL OpenSSL::Crypto)
 target_link_libraries(mapp_proxy PRIVATE nghttp2_static)
+# Its public header's deprecated ssize_t APIs are unavailable to MSVC; MAPP
+# uses the portable nghttp2_ssize and *2 APIs on every platform.
+target_compile_definitions(mapp_proxy PRIVATE NGHTTP2_NO_SSIZE_T)
 add_dependencies(mapp_proxy mapp_openssl_build)
 if(MSVC)
     target_compile_options(mapp_proxy PRIVATE /bigobj)
@@ -238,6 +241,7 @@ if(BUILD_TESTING)
     add_executable(proxy_h2_peer tests/proxy-h2-peer.cpp)
     target_link_libraries(proxy_h2_peer PRIVATE nghttp2_static mapp_boost_asio
         OpenSSL::SSL OpenSSL::Crypto)
+    target_compile_definitions(proxy_h2_peer PRIVATE NGHTTP2_NO_SSIZE_T)
     add_dependencies(proxy_h2_peer mapp_openssl_build)
     add_test(NAME proxy_e2e_http COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-e2e.py" $<TARGET_FILE:proxy_e2e_host>)
