@@ -127,6 +127,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         DESTINATION lib/systemd/system)
     install(FILES docs/guides/linux-service.md
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/mapp-proxy-service)
+    install(FILES third_party/nghttp2-COPYING
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/mapp-proxy-service)
 
     set(CPACK_GENERATOR "DEB")
     set(CPACK_PACKAGE_NAME "mapp-proxy-service")

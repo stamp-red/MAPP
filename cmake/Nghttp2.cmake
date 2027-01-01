@@ -34,6 +34,12 @@ function(mapp_add_nghttp2)
         endif()
         file(WRITE "${_stamp}" "${_expected}\n")
     endif()
+    file(SHA256 "${_source}/COPYING" _vendor_license)
+    file(SHA256 "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../third_party/nghttp2-COPYING"
+         _package_license)
+    if(NOT _vendor_license STREQUAL _package_license)
+        message(FATAL_ERROR "nghttp2 package notice differs from pinned source")
+    endif()
 
     # Function scope keeps nghttp2's build choices out of MAPP's own tests.
     set(ENABLE_LIB_ONLY ON)

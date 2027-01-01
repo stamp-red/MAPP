@@ -549,8 +549,8 @@ struct Session : std::enable_shared_from_this<Session> {
     std::shared_ptr<UpstreamOperation> upstream_operation;
     std::optional<UpstreamRoute> selected_upstream_route;
     std::unique_ptr<ssl::context> client_tls_context;
-    std::unique_ptr<TlsStream> client_tls;
-    std::unique_ptr<TlsStream> upstream_tls;
+    std::shared_ptr<TlsStream> client_tls;
+    std::shared_ptr<TlsStream> upstream_tls;
     std::shared_ptr<detail::H2Wire> h2_origin_wire;
     std::int32_t h2_origin_stream_id = 0;
     std::deque<std::string> h2_response_chunks;
@@ -559,6 +559,7 @@ struct Session : std::enable_shared_from_this<Session> {
     bool h2_response_ended = false;
     bool h2_response_writing = false;
     bool h2_request_finished = false;
+    bool h2_request_wire_finished = false;
     bool h2_request_end_on_headers = false;
     std::size_t h2_prepared_offset = 0;
     ErrorCode h2_request_terminal_error;
@@ -1507,6 +1508,15 @@ void Session::capture_transmitted_request(bool complete_body) {
         return;
     try {
         auto sent = capture_request(*request, request_sent, complete_body);
+        if (origin_h2) {
+            sent.headers.erase(std::remove_if(sent.headers.begin(), sent.headers.end(),
+                [](const mapp::LiveHeader& field) {
+                    const auto name = lower_ascii(field.name);
+                    return name == "host" || name == "connection" ||
+                           name == "proxy-connection" || name == "transfer-encoding" ||
+                           name == "trailer" || name == "te";
+                }), sent.headers.end());
+        }
         if (complete_body) {
             for (auto& trailer : capture_headers(outbound_trailers))
                 sent.headers.push_back(std::move(trailer));
@@ -1716,7 +1726,7 @@ void Session::prepare_inspection() {
             throw std::runtime_error("Could not prepare local TLS identity");
         SSL_CTX_set_options(native, SSL_OP_NO_COMPRESSION);
         SSL_CTX_set_alpn_select_cb(native, select_inspection_alpn, nullptr);
-        client_tls = std::make_unique<TlsStream>(socket, *client_tls_context);
+        client_tls = std::make_shared<TlsStream>(socket, *client_tls_context);
     } catch (...) {
         run->last_tls_diagnostic.store(TlsDiagnostic::local_certificate_unavailable,
                                        std::memory_order_release);
@@ -1751,7 +1761,7 @@ void Session::handshake_inspected_origin() {
         return;
     }
     try {
-        upstream_tls = std::make_unique<TlsStream>(*upstream, *run->origin_tls_context);
+        upstream_tls = std::make_shared<TlsStream>(*upstream, *run->origin_tls_context);
         SSL* native = upstream_tls->native_handle();
         SSL_set_verify(native, SSL_VERIFY_PEER, nullptr);
         if (SSL_set_alpn_protos(native, inspected_alpn, sizeof(inspected_alpn)) != 0)
@@ -1820,7 +1830,7 @@ void Session::handshake_inspected_origin() {
             try {
                 std::weak_ptr<Session> weak = self;
                 self->h2_origin_wire = detail::H2Wire::create(
-                    *self->upstream_tls, false, self,
+                    self->upstream_tls, false, self,
                     [weak](detail::H2Wire::Event&& event) {
                         if (auto session = weak.lock())
                             session->on_h2_origin(std::move(event));
@@ -2376,9 +2386,12 @@ void Session::on_h2_origin(detail::H2Wire::Event event) {
         if ((event.frame_type == NGHTTP2_HEADERS ||
              event.frame_type == NGHTTP2_CONTINUATION) &&
             (event.frame_flags & NGHTTP2_FLAG_END_HEADERS)) {
-            capture_transmitted_request(h2_request_end_on_headers);
+            if (h2_request_end_on_headers)
+                h2_request_wire_finished = true;
+            capture_transmitted_request(h2_request_wire_finished);
         } else if (event.frame_type == NGHTTP2_DATA &&
                    (event.frame_flags & NGHTTP2_FLAG_END_STREAM)) {
+            h2_request_wire_finished = true;
             capture_transmitted_request(true);
         } else if (request_sent - last_request_capture >= 256 * 1024) {
             capture_transmitted_request(false);
@@ -2996,10 +3009,14 @@ void Session::finish_response_stream() {
 }
 
 void Session::response_sent(bool interim) {
+    const bool early_h2_response = !interim && origin_h2 && !h2_request_wire_finished;
     if (!interim) {
         response_header_sent = false;
         capture_delivered_response();
-        finish_capture(mapp::LiveOutcome::complete);
+        if (early_h2_response && request_parser && request)
+            capture_original_request(request_parser->is_done());
+        finish_capture(early_h2_response ? mapp::LiveOutcome::incomplete
+                                         : mapp::LiveOutcome::complete);
     }
     response.reset();
     if (interim) {
@@ -3026,6 +3043,7 @@ void Session::response_sent(bool interim) {
     h2_response_ended = false;
     h2_response_writing = false;
     h2_request_finished = false;
+    h2_request_wire_finished = false;
     h2_request_end_on_headers = false;
     h2_prepared_offset = 0;
     h2_request_terminal_error.clear();
@@ -3041,6 +3059,10 @@ void Session::response_sent(bool interim) {
     request_original_metadata.reset();
     response_origin_metadata.reset();
     request.reset();
+    if (early_h2_response) {
+        close();
+        return;
+    }
     auto run = owner.lock();
     if (client_keep_alive && run && run->accepting) {
         if (inspection_active)

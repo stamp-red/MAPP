@@ -41,7 +41,7 @@ class H2Wire final : public std::enable_shared_from_this<H2Wire> {
     };
     using Handler = std::function<void(Event&&)>;
 
-    static std::shared_ptr<H2Wire> create(TlsStream& tls, bool server,
+    static std::shared_ptr<H2Wire> create(std::shared_ptr<TlsStream> tls, bool server,
                                            std::shared_ptr<void> socket_anchor,
                                            Handler handler);
     ~H2Wire();
@@ -77,7 +77,7 @@ class H2Wire final : public std::enable_shared_from_this<H2Wire> {
         int category = 0;
     };
 
-    H2Wire(TlsStream& tls, bool server, std::shared_ptr<void> socket_anchor,
+    H2Wire(std::shared_ptr<TlsStream> tls, bool server, std::shared_ptr<void> socket_anchor,
            Handler handler);
     static int on_begin_headers(nghttp2_session*, const nghttp2_frame*, void*);
     static int on_header(nghttp2_session*, const nghttp2_frame*, const std::uint8_t*,
@@ -96,7 +96,7 @@ class H2Wire final : public std::enable_shared_from_this<H2Wire> {
     void dispatch();
     void fail();
 
-    TlsStream& tls_;
+    std::shared_ptr<TlsStream> tls_;
     std::shared_ptr<void> socket_anchor_;
     Handler handler_;
     nghttp2_session* session_ = nullptr;

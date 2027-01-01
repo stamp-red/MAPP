@@ -16,7 +16,8 @@ constexpr std::size_t max_wire_queue_bytes = 128 * 1024;
 constexpr std::size_t max_peer_streams = 32;
 } // namespace
 
-H2Wire::H2Wire(TlsStream& tls, bool server, std::shared_ptr<void> socket_anchor,
+H2Wire::H2Wire(std::shared_ptr<TlsStream> tls, bool server,
+               std::shared_ptr<void> socket_anchor,
                Handler handler)
     : tls_(tls), socket_anchor_(std::move(socket_anchor)), handler_(std::move(handler)) {
     nghttp2_session_callbacks* callbacks = nullptr;
@@ -54,7 +55,7 @@ H2Wire::H2Wire(TlsStream& tls, bool server, std::shared_ptr<void> socket_anchor,
 
 H2Wire::~H2Wire() { nghttp2_session_del(session_); }
 
-std::shared_ptr<H2Wire> H2Wire::create(TlsStream& tls, bool server,
+std::shared_ptr<H2Wire> H2Wire::create(std::shared_ptr<TlsStream> tls, bool server,
                                        std::shared_ptr<void> socket_anchor,
                                        Handler handler) {
     return std::shared_ptr<H2Wire>(
@@ -391,7 +392,7 @@ void H2Wire::read_next() {
     if (stopped_)
         return;
     auto self = shared_from_this();
-    tls_.async_read_some(boost::asio::buffer(read_bytes_),
+    tls_->async_read_some(boost::asio::buffer(read_bytes_),
         [self](const boost::system::error_code& error, std::size_t length) {
             if (self->stopped_)
                 return;
@@ -463,7 +464,7 @@ void H2Wire::pump() {
         return;
     writing_ = true;
     auto self = shared_from_this();
-    boost::asio::async_write(tls_, boost::asio::buffer(write_frames_.front()),
+    boost::asio::async_write(*tls_, boost::asio::buffer(write_frames_.front()),
         [self](const boost::system::error_code& error, std::size_t) {
             if (self->stopped_)
                 return;
