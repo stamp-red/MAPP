@@ -240,6 +240,14 @@ Open a corrected revision in a new tab and use Ctrl+Tab to revisit the earlier r
 
 Run `build/ui/apps/desktop/test_projects casePairing` on a display to try the synthetic project. For `delivery-04`, A has ordinal 4 and B has ordinals 1 and 8. The corrected B has only ordinal 1. The test revisits the conflict, checks a missing ID and reopens the project to verify the saved rows are unchanged.
 
+## Compare delivery snapshots
+
+Open [Pair saved cases](#pair-saved-cases) with Ctrl+Shift+P. Choose snapshots A and B and enter the expected case IDs. Select **Compare delivery** or press Ctrl+Shift+Enter. A new tab applies [delivery-v1](project.md#delivery-comparison) to the entire selection, even with a History filter active. It reads saved data and also works in a read-only project.
+
+The heading gives the overall conclusion and counts equal statuses, equal lists and known differences. Use Up and Down to inspect each row. The two panes show source positions, statuses and numbered options side by side. A change highlights the first differing position. When evidence is missing, the affected pane explains why. Unexpected IDs and unidentified rows appear outside the selection.
+
+Run `build/ui/apps/desktop/test_projects deliveryComparison` on a display to try the [seven synthetic cases](../fixtures/delivery-v1/README.md). Set `MAPP_SHOTS` to an existing directory to save `delivery-comparison.png`. Seven statuses agree and six lists agree. For `delivery-07`, the first option changes from `standard` at A position 7 to `express` at B position 2. A missing case, duplicate ID or removed list makes the result **Incomplete** while that change stays visible.
+
 ## Compare saved fields
 
 Pin two saved History records with Alt+A and Alt+B. Press Ctrl+Shift+I or choose Compare → Compare saved fields. The dialog uses [HTTP fields v1](http-fields-v1.md) on reviewed positions in the pinned revision, including pins hidden by a History filter.

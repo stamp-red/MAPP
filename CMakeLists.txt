@@ -33,7 +33,7 @@ target_include_directories(mapp_compare PUBLIC libs/compare/include)
 target_compile_features(mapp_compare PUBLIC cxx_std_20)
 
 add_library(mapp_import STATIC libs/import/src/har.cpp libs/import/src/timing.cpp
-    libs/import/src/events.cpp)
+    libs/import/src/events.cpp libs/import/src/delivery_options.cpp)
 target_include_directories(mapp_import PUBLIC libs/import/include)
 target_link_libraries(mapp_import PUBLIC mapp_model)
 

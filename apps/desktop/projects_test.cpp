@@ -1,10 +1,12 @@
 #include "backup.hpp"
+#include "mapp/import_revision.hpp"
 #include "mapp/project.hpp"
 #include "privacy-markers.hpp"
 #include "workspace.hpp"
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
+#include <QCryptographicHash>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
@@ -157,6 +159,7 @@ class ProjectTest : public QObject {
     void sessionSearch();
     void eventTimeline();
     void casePairing();
+    void deliveryComparison();
     void historyFilter();
     void textSearch();
     void savedSearch();
@@ -716,6 +719,123 @@ void ProjectTest::textSearch() {
     QTRY_VERIFY(!previous);
     QCOMPARE(model(w).rowCount(), 0);
     QVERIFY(!w.statusBar()->currentMessage().contains("batch"));
+}
+
+void ProjectTest::deliveryComparison() {
+    applyTheme();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto path = root.filePath("deliveries.db");
+    const auto selection = QFINDTESTDATA("../../fixtures/delivery-v1/selection.json");
+    QVERIFY(!selection.isEmpty());
+    const auto digests =
+        QJsonDocument::fromJson(contents(selection)).object()["archiveSha256"].toObject();
+    {
+        using namespace mapp::har;
+        mapp::Project file(QFile(path).filesystemFileName());
+        for (const QString name : {"before.har", "after.har", "missing-id.har", "missing-case.har",
+                                   "duplicate-id.har", "removed-field.har"}) {
+            const auto bytes = contents(QFileInfo(selection).dir().filePath(name));
+            QCOMPARE(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex(),
+                     digests[name].toString().toLatin1());
+            std::istringstream input(bytes.toStdString());
+            DetailReview details;
+            for (size_t n = 1; n <= 8; ++n)
+                details[n].case_id = true;
+            const auto report = mapp::import_revision(
+                file, input,
+                [&](size_t n) {
+                    return Approval{"GET", "delivery-options",
+                                    name == "removed-field.har" && n == 3 ? Permission::redacted
+                                                                          : Permission::approve};
+                },
+                {}, details);
+            QVERIFY(std::holds_alternative<mapp::ImportedRevision>(report));
+        }
+    }
+
+    Preferences prefs(root.filePath("preferences.json"));
+    QVERIFY(prefs.edit("appearance.theme", Scope::user, "", std::string("dark")).isEmpty());
+    Workspace w(prefs);
+    QVERIFY(w.openProject(path));
+    focus(w);
+    w.findChild<QLineEdit*>("filter")->setText("no match");
+    QCOMPARE(model(w).rowCount(), 0);
+    const auto prior = state(w);
+    QTest::keyClick(history(w), Qt::Key_P, Qt::ControlModifier | Qt::ShiftModifier);
+    auto* dialog = w.findChild<QDialog*>("casePairing");
+    QVERIFY(dialog);
+    QTRY_VERIFY(dialog->isActiveWindow());
+    auto* tabs = dialog->findChild<QTabWidget*>();
+    auto* right = dialog->findChild<QComboBox*>("snapshotB");
+    QVERIFY(tabs && right);
+    QCOMPARE(right->count(), 6);
+    auto table = [&] { return tabs->currentWidget()->findChild<QTableView*>(); };
+    auto text = [&](const char* name) {
+        return tabs->currentWidget()->findChild<QPlainTextEdit*>(name)->toPlainText();
+    };
+    auto cell = [&](int row, int column) {
+        return table()->model()->index(row, column).data().toString();
+    };
+    auto run = [&](int b, QString verdict, int statuses, int lists) {
+        right->setCurrentIndex(b);
+        const auto count = tabs->count();
+        QTest::keyClick(right, Qt::Key_Return, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_COMPARE(tabs->count(), count + 1);
+        QTRY_VERIFY(table()->hasFocus());
+        auto* page = tabs->currentWidget();
+        QCOMPARE(page->findChild<QLabel*>("deliveryResult")->text(),
+                 verdict + "     /     delivery-v1");
+        const auto summary = page->findChild<QLabel*>("caseSummary")->text();
+        QVERIFY(summary.contains(QString("%1 equal statuses").arg(statuses)));
+        QVERIFY(summary.contains(QString("%1 equal lists").arg(lists)));
+        QVERIFY(summary.contains("1 known difference"));
+        QCOMPARE(cell(6, 0), "delivery-07");
+        QCOMPARE(cell(6, 4), "Agree");
+        QCOMPARE(cell(6, 5), "Different");
+    };
+    run(1, "Different", 7, 6);
+    for (int i = 0; i < 6; ++i) {
+        QCOMPARE(cell(i, 4), "Agree");
+        QCOMPARE(cell(i, 5), "Agree");
+        QTest::keyClick(table(), Qt::Key_Down);
+    }
+    QCOMPARE(table()->currentIndex().row(), 6);
+    QCOMPARE(cell(6, 1), "#7");
+    QCOMPARE(cell(6, 2), "#2");
+    QVERIFY(text("deliveryLeft").contains("1    \"standard\"\n 2    \"express\""));
+    QVERIFY(text("deliveryRight").contains("1    \"express\"\n 2    \"standard\""));
+    QVERIFY(tabs->currentWidget()->findChild<QLabel*>("deliveryCase")->text().contains("option 1"));
+    const auto marked =
+        tabs->currentWidget()->findChild<QPlainTextEdit*>("deliveryRight")->extraSelections();
+    QCOMPARE(marked.size(), 1);
+    QCOMPARE(marked.front().cursor.selectedText(), " 1    \"express\"");
+    if (auto folder = qEnvironmentVariable("MAPP_SHOTS"); !folder.isEmpty()) {
+        QTest::qWait(60);
+        QVERIFY(dialog->grab().save(folder + "/delivery-comparison.png"));
+    }
+    run(2, "Incomplete", 6, 5);
+    QCOMPARE(cell(2, 4), "Incomplete");
+    QCOMPARE(cell(7, 3), "Unidentified");
+    QCOMPARE(cell(7, 5), "Outside selection");
+    run(3, "Incomplete", 6, 5);
+    table()->setCurrentIndex(table()->model()->index(2, 0));
+    QCOMPARE(text("deliveryRight"), "Missing case");
+    QVERIFY(text("deliveryLeft").contains("pickup"));
+    run(4, "Incomplete", 6, 5);
+    table()->setCurrentIndex(table()->model()->index(3, 0));
+    QCOMPARE(text("deliveryRight"), "Duplicate ID\n#1, #8");
+    run(5, "Incomplete", 7, 5);
+    QCOMPARE(cell(1, 4), "Agree");
+    QCOMPARE(cell(1, 5), "Incomplete");
+    QTest::keyClick(table(), Qt::Key_Down);
+    QCOMPARE(text("deliveryRight"), "#3   ·   Status 200\n\nRemoved by review");
+    tabs->setCurrentIndex(1);
+    QCOMPARE(table()->currentIndex().row(), 6);
+    QCOMPARE(cell(6, 5), "Different");
+    QTest::keyClick(table(), Qt::Key_Escape);
+    QTRY_VERIFY(w.isActiveWindow());
+    QCOMPARE(state(w), prior);
 }
 
 void ProjectTest::casePairing() {

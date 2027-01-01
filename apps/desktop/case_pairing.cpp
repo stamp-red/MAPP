@@ -4,7 +4,10 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QFontDatabase>
 #include <QHeaderView>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
@@ -13,6 +16,7 @@
 #include <QStatusBar>
 #include <QTabWidget>
 #include <QTableView>
+#include <QTextBlock>
 #include <QVBoxLayout>
 #include <utility>
 
@@ -32,7 +36,42 @@ QString ordinals(const std::vector<std::size_t>& positions, bool compact) {
     return result;
 }
 
-// One immutable result per tab. Keep only the correspondence evidence, never the HAR bodies.
+QString verdict(const mapp::Outcome& outcome) {
+    switch (mapp::describe(outcome).conclusion) {
+    case mapp::Conclusion::agree:
+        return "Agree";
+    case mapp::Conclusion::different:
+        return "Different";
+    case mapp::Conclusion::unknown:
+        return "Incomplete";
+    }
+    return {};
+}
+
+QString omission(mapp::har::OptionsGap gap) {
+    using enum mapp::har::OptionsGap;
+    switch (gap) {
+    case removed:
+        return "Removed by review";
+    case unavailable:
+        return "No saved response text";
+    case truncated:
+        return "Truncated response";
+    case unsupported:
+        return "Requires approved JSON text";
+    case derived:
+        return "Only transformed display text is available";
+    case missing_member:
+        return "Missing /options";
+    case invalid_list:
+        return "Invalid JSON or /options is not an array of strings";
+    case limit:
+        return "Delivery input exceeds the profile limit";
+    }
+    return {};
+}
+
+// One immutable result per tab. Keep the correspondence and selected values only.
 class CaseRows final : public QAbstractTableModel {
     struct Row {
         QString id, state;
@@ -40,12 +79,17 @@ class CaseRows final : public QAbstractTableModel {
     };
     std::vector<Row> rows;
     QStringList headers;
+    std::vector<mapp::DeliveryCase> samples;
 
   public:
-    CaseRows(mapp::CasePairing&& pairs, const std::vector<std::string>& expected, QObject* parent)
+    CaseRows(mapp::CasePairing&& pairs, const std::vector<std::string>& expected, QObject* parent,
+             std::vector<mapp::DeliveryCase> observations = {})
         : QAbstractTableModel(parent),
           headers{"Case ID", QString("A   ·   r%1").arg(pairs.left.number),
-                  QString("B   ·   r%1").arg(pairs.right.number), "Pairing"} {
+                  QString("B   ·   r%1").arg(pairs.right.number), "Pairing"},
+          samples(std::move(observations)) {
+        if (!samples.empty())
+            headers << "Status" << "Ordered options";
         for (const auto& id : expected) {
             const auto label = QString::fromStdString(id);
             if (auto pair = pairs.paired.find(id); pair != pairs.paired.end()) {
@@ -73,7 +117,18 @@ class CaseRows final : public QAbstractTableModel {
         return {};
     }
     QVariant data(const QModelIndex& index, int role) const override {
-        if (!index.isValid() || role != Qt::DisplayRole)
+        if (!index.isValid())
+            return {};
+        const auto i = size_t(index.row());
+        if (role == Qt::FontRole && index.column() >= 4 && i < samples.size()) {
+            const auto& outcome = index.column() == 4 ? samples[i].status : samples[i].options;
+            if (outcome != mapp::Outcome{mapp::Decision::agree}) {
+                QFont font;
+                font.setBold(true);
+                return font;
+            }
+        }
+        if (role != Qt::DisplayRole && role != Qt::AccessibleTextRole)
             return {};
         const auto& row = rows.at(index.row());
         switch (index.column()) {
@@ -83,6 +138,11 @@ class CaseRows final : public QAbstractTableModel {
             return ordinals(row.positions.left, true);
         case 2:
             return ordinals(row.positions.right, true);
+        case 4:
+        case 5:
+            if (i >= samples.size())
+                return QString("Outside selection");
+            return verdict(index.column() == 4 ? samples[i].status : samples[i].options);
         default:
             return row.state;
         }
@@ -93,13 +153,121 @@ class CaseRows final : public QAbstractTableModel {
             .arg(row.id, row.state, headers[1], ordinals(row.positions.left, false), headers[2],
                  ordinals(row.positions.right, false));
     }
+
+    QString heading(int index) const {
+        const auto& row = rows.at(index);
+        if (size_t(index) < samples.size() && samples[index].first_changed)
+            return row.id +
+                   QString("    /    First change at option %1").arg(*samples[index].first_changed);
+        return row.id + "    /    " + row.state;
+    }
+    void showEvidence(QPlainTextEdit* pane, int index, bool left) const {
+        pane->setPlainText(evidence(index, left));
+        pane->setExtraSelections({});
+        if (size_t(index) >= samples.size() || !samples[index].first_changed)
+            return;
+        // The first two blocks are the saved status and a blank line.
+        auto block = pane->document()->findBlockByNumber(int(*samples[index].first_changed) + 1);
+        if (!block.isValid())
+            return;
+        QTextEdit::ExtraSelection change;
+        change.cursor = QTextCursor(block);
+        change.cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+        change.format.setBackground(pane->palette().highlight());
+        change.format.setForeground(pane->palette().highlightedText());
+        pane->setExtraSelections({change});
+        pane->setTextCursor(QTextCursor(block));
+        pane->ensureCursorVisible();
+    }
+
+  private:
+    QString evidence(int index, bool left) const {
+        const auto& row = rows.at(index);
+        const auto& positions = left ? row.positions.left : row.positions.right;
+        if (size_t(index) >= samples.size())
+            return "Outside selection\n" + ordinals(positions, false);
+        if (positions.empty())
+            return "Missing case";
+        if (positions.size() > 1)
+            return "Duplicate ID\n" + ordinals(positions, false);
+        const auto& sample = left ? samples[index].left : samples[index].right;
+        if (!sample)
+            return "Expected GET with the delivery-options label";
+        auto text = QString("#%1   ·   Status %2\n\n").arg(positions.front()).arg(sample->status);
+        if (const auto* gap = std::get_if<mapp::har::OptionsGap>(&sample->options))
+            return text + omission(*gap);
+        const auto& list = std::get<mapp::har::OrderedOptions>(sample->options);
+        if (list.empty() && !samples[index].first_changed)
+            return text + "[]   Empty list";
+        for (size_t i = 0; i < list.size(); ++i) {
+            const QJsonArray one{QString::fromStdString(list[i])};
+            const auto json = QJsonDocument(one).toJson(QJsonDocument::Compact);
+            auto token = QString::fromUtf8(json.mid(1, json.size() - 2));
+            token.replace(QChar::LineSeparator, "\\u2028");
+            token.replace(QChar::ParagraphSeparator, "\\u2029");
+            text += QString("%1    ").arg(i + 1, 2) + token + "\n";
+        }
+        if (samples[index].first_changed == list.size() + 1)
+            text += list.empty() ? "[]   Empty list" : "End of list";
+        return text;
+    }
 };
 
+QLabel* heading(const QString& text) {
+    auto* label = new QLabel(text);
+    label->setTextFormat(Qt::PlainText);
+    auto font = label->font();
+    font.setBold(true);
+    label->setFont(font);
+    return label;
+}
+
+void addEvidence(QVBoxLayout* layout, QTableView* table, CaseRows* model) {
+    auto* divider = new QFrame;
+    divider->setFrameShape(QFrame::HLine);
+    layout->addWidget(divider);
+    auto* selected = heading({});
+    selected->setObjectName("deliveryCase");
+    layout->addWidget(selected);
+    auto* panes = new QHBoxLayout;
+    layout->addLayout(panes, 2);
+    auto side = [&](int column) {
+        auto* panel = new QVBoxLayout;
+        panes->addLayout(panel, 1);
+        auto title = model->headerData(column, Qt::Horizontal, Qt::DisplayRole).toString();
+        panel->addWidget(heading(title));
+        auto* text = new QPlainTextEdit;
+        text->setAccessibleName(title + " status and ordered options");
+        text->setObjectName(column == 1 ? "deliveryLeft" : "deliveryRight");
+        text->setReadOnly(true);
+        text->setTabChangesFocus(true);
+        auto font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        font.setStyleHint(QFont::Monospace);
+        font.setFixedPitch(true);
+        text->setFont(font);
+        text->setLineWrapMode(QPlainTextEdit::NoWrap);
+        text->document()->setDocumentMargin(10);
+        panel->addWidget(text, 1);
+        return text;
+    };
+    auto* a = side(1);
+    auto* b = side(2);
+    QObject::connect(table->selectionModel(), &QItemSelectionModel::currentRowChanged, table,
+                     [=](const QModelIndex& current) {
+                         if (!current.isValid())
+                             return;
+                         selected->setText(model->heading(current.row()));
+                         model->showEvidence(a, current.row(), true);
+                         model->showEvidence(b, current.row(), false);
+                     });
+}
+
 void showPairing(QTabWidget* tabs, mapp::CasePairing pairs,
-                 const std::vector<std::string>& expected) {
+                 const std::vector<std::string>& expected,
+                 mapp::DeliveryResult* delivery = nullptr) {
     auto* page = new QWidget;
     auto* layout = new QVBoxLayout(page);
-    const auto title = QString("A r%1   /   B r%2").arg(pairs.left.number).arg(pairs.right.number);
+    auto title = QString("A r%1   /   B r%2").arg(pairs.left.number).arg(pairs.right.number);
     auto summary = QString("Paired %1 of %2   ·   Missing %3   ·   Conflicts %4")
                        .arg(pairs.paired.size())
                        .arg(expected.size())
@@ -107,12 +275,35 @@ void showPairing(QTabWidget* tabs, mapp::CasePairing pairs,
                        .arg(pairs.duplicate.size());
     if (pairs.paired.size() < expected.size())
         summary.prepend("Incomplete   ·   ");
+    if (delivery) {
+        title.prepend("Delivery   ·   ");
+        auto* result = heading(verdict(delivery->summary.overall) + "     /     " +
+                               QString::fromLatin1(mapp::DeliveryResult::profile.data()));
+        auto font = result->font();
+        font.setPointSizeF(QFontInfo(font).pointSizeF() * 1.25);
+        result->setFont(font);
+        result->setObjectName("deliveryResult");
+        layout->addWidget(result);
+        auto count = [](size_t n, QString singular, QString plural) {
+            return QString::number(n) + " " + (n == 1 ? singular : plural);
+        };
+        summary = QStringList{count(expected.size(), "case", "cases"),
+                              count(delivery->equal_statuses, "equal status", "equal statuses"),
+                              count(delivery->equal_lists, "equal list", "equal lists"),
+                              count(delivery->summary.differences.size(), "known difference",
+                                    "known differences")}
+                      .join("     ·     ");
+    }
     auto* label = new QLabel(summary);
+    label->setObjectName("caseSummary");
     label->setWordWrap(true);
     layout->addWidget(label);
     auto* table = new QTableView;
-    table->setAccessibleName("Case IDs and source ordinals");
-    auto* model = new CaseRows(std::move(pairs), expected, table);
+    table->setAccessibleName(delivery ? "Delivery results and source ordinals"
+                                      : "Case IDs and source ordinals");
+    auto* model =
+        new CaseRows(std::move(pairs), expected, table,
+                     delivery ? std::move(delivery->cases) : std::vector<mapp::DeliveryCase>{});
     table->setModel(model);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -122,17 +313,30 @@ void showPairing(QTabWidget* tabs, mapp::CasePairing pairs,
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     layout->addWidget(table, 3);
 
-    layout->addWidget(new QLabel("All source ordinals for the selected row"));
-    auto* detail = new QPlainTextEdit;
-    detail->setAccessibleName("All source ordinals for the selected row");
-    detail->setReadOnly(true);
-    detail->setTabChangesFocus(true);
-    layout->addWidget(detail, 1);
-    QObject::connect(table->selectionModel(), &QItemSelectionModel::currentRowChanged, detail,
-                     [model, detail](const QModelIndex& current) {
-                         detail->setPlainText(current.isValid() ? model->detail(current.row())
-                                                                : QString{});
-                     });
+    if (delivery) {
+        table->setShowGrid(false);
+        table->setAlternatingRowColors(true);
+        table->verticalHeader()->setDefaultSectionSize(table->fontMetrics().height() + 12);
+        auto* header = table->horizontalHeader();
+        auto bold = header->font();
+        bold.setBold(true);
+        header->setFont(bold);
+        header->setMinimumHeight(header->fontMetrics().height() + 12);
+        header->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        addEvidence(layout, table, model);
+    } else {
+        layout->addWidget(new QLabel("All source ordinals for the selected row"));
+        auto* detail = new QPlainTextEdit;
+        detail->setAccessibleName("All source ordinals for the selected row");
+        detail->setReadOnly(true);
+        detail->setTabChangesFocus(true);
+        layout->addWidget(detail, 1);
+        QObject::connect(table->selectionModel(), &QItemSelectionModel::currentRowChanged, detail,
+                         [model, detail](const QModelIndex& current) {
+                             detail->setPlainText(current.isValid() ? model->detail(current.row())
+                                                                    : QString{});
+                         });
+    }
     table->setCurrentIndex(model->index(0, 0));
     tabs->setCurrentIndex(tabs->addTab(page, title));
     table->setFocus();
@@ -156,7 +360,7 @@ void Workspace::pairCases() {
     dialog->setObjectName("casePairing");
     dialog->setWindowTitle("Pair saved cases");
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->resize(860, 620);
+    dialog->resize(908, 692);
     auto* layout = new QVBoxLayout(dialog);
     auto* choices = new QHBoxLayout;
     layout->addLayout(choices);
@@ -176,6 +380,12 @@ void Workspace::pairCases() {
     right->setCurrentIndex(right->count() - 1);
     auto* open = new QPushButton("Open in new tab");
     choices->addWidget(open);
+    auto* compare = new QPushButton("Compare &delivery");
+    compare->setObjectName("compareDelivery");
+    compare->setToolTip("Compare status and ordered options with delivery-v1 (Ctrl+Shift+Enter)");
+    compare->setFocusPolicy(Qt::StrongFocus);
+    compare->setAutoDefault(false);
+    choices->addWidget(compare);
     auto* ids = new QLineEdit("delivery-01, delivery-02, delivery-03, delivery-04, delivery-05, "
                               "delivery-06, delivery-07");
     auto* label = new QLabel("&Expected case IDs, separated by commas");
@@ -196,17 +406,22 @@ void Workspace::pairCases() {
     auto* close = new QDialogButtonBox(QDialogButtonBox::Close);
     connect(close, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
     layout->addWidget(close);
-    connect(open, &QPushButton::clicked, dialog, [=, this, saved = std::move(saved)] {
+    auto run = [=, this, saved = std::move(saved)](bool delivery) {
         if (!project || project->id() != saved.front().project)
             return;
         std::vector<std::string> expected;
         for (const auto& id : ids->text().split(','))
             expected.push_back(id.trimmed().toStdString());
         try {
-            auto pairs = mapp::pair_saved_cases(*project, saved.at(left->currentIndex()),
-                                                saved.at(right->currentIndex()), expected);
+            const auto& a = saved.at(left->currentIndex());
+            const auto& b = saved.at(right->currentIndex());
             error->hide();
-            showPairing(tabs, std::move(pairs), expected);
+            if (delivery) {
+                auto result = mapp::compare_delivery(*project, a, b, expected);
+                showPairing(tabs, std::move(result.pairing), expected, &result);
+            } else {
+                showPairing(tabs, mapp::pair_saved_cases(*project, a, b, expected), expected);
+            }
         } catch (const std::invalid_argument&) {
             error->setText("Enter distinct IDs using 1–128 letters (A–Z, a–z), digits, dots, "
                            "underscores or hyphens.");
@@ -216,8 +431,11 @@ void Workspace::pairCases() {
             error->setText("Cannot read both saved revisions. Check the project and retry.");
             error->show();
         }
-    });
+    };
+    connect(open, &QPushButton::clicked, dialog, [run] { run(false); });
+    connect(compare, &QPushButton::clicked, dialog, [run] { run(true); });
     new QShortcut(QKeySequence("Ctrl+Return"), dialog, open, &QPushButton::click);
+    new QShortcut(QKeySequence("Ctrl+Shift+Return"), dialog, compare, &QPushButton::click);
     connect(this, &Workspace::sourceChanging, dialog, &QDialog::reject);
     restoreFocusOnClose(dialog);
     dialog->open();
