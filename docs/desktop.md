@@ -181,6 +181,18 @@ Closing and reopening the project keeps the snapshots. A later source commit lea
 
 Finish any pending Large import before starting a note. A shared History sort change keeps an open draft intact. Closing the project or replacing its source dismisses the editor without saving a draft to another revision.
 
+### Review notes
+
+Open the project notebook (Ctrl+Shift+B) and select a [collection](#collections) with Ctrl+G and the arrow keys. Choose **Open** or **Resolved** with Ctrl+T and the arrow keys. Ctrl+L returns to the list. The filters also respect the name, tag, author and bookmark controls. Each **Note** reference appears once, newest result first. A **Comparison** reference alone does not add its note to the queue.
+
+1. Select a note with Up or Down. **Outdated** means its source predates the latest committed revision when the notebook opened. **Earlier result** compares the saved selection with the active one. Both indicators are independent of review state.
+2. Press Ctrl+1 for the saved A occurrence or Ctrl+2 for B. Each tab identifies the original row and revision, even if the same row number exists in the new comparison. Ctrl+0 returns to the note.
+3. Press Ctrl+R to resolve an open note. It leaves the Open list. Choose **Resolved**, select the note and press Ctrl+R to reopen it. All collections referencing that note share the change. Escape returns to the unchanged active comparison.
+
+Review states live in local settings. The plain-text file under `preferences.json.reviews/` contains the project ID and resolved revision/result pairs. All other notes start open. Copies with the same project ID share the file on this installation, including matching IDs in divergent copies. Independent revision backups omit review states. The file is limited to 1 MiB. Read-only projects allow browsing. If another window changes the file, reopen the notebook to refresh the list. An unreadable file disables the review filter and edits.
+
+Run `build/ui/apps/desktop/test_projects noteReview notebook collections` with `MAPP_SHOTS` set to an existing temporary directory to capture `note-review.png` using synthetic data.
+
 ## Duration timeline
 
 Press Ctrl+T or choose History → Duration timeline. The dialog uses every row matching the current History filter, including later pages. It keeps the original source numbers. Approved starts appear in UTC order at full precision, with the original offset and spelling shown. Ties follow source order. Rows without a start appear last and can still have a duration. Escape returns to History with its previous order, filter and selection.
@@ -368,7 +380,7 @@ Run `build/ui/apps/desktop/test_projects movedStorage interruptedBackup` for fol
 
 ### Revision backups
 
-1. Choose **Project → Back up revision** and select a committed revision. The preview freezes that revision and its notebook results at selection time. It includes rows hidden by filters, approved original bytes, skipped positions and the eviction count. Inspecting a project read-only also permits backup. Drafts, other revisions, live and event history, clipboard contents, preferences, saved searches, collections and layouts stay out.
+1. Choose **Project → Back up revision** and select a committed revision. The preview freezes that revision and its notebook results at selection time. It includes rows hidden by filters, approved original bytes, skipped positions and the eviction count. Inspecting a project read-only also permits backup. Drafts, other revisions, live and event history, clipboard contents, preferences, saved searches, collections, note review states and layouts stay out.
 2. Enter a full local path ending in `.mapp-backup`. Check the counts and confirm that you will protect this unencrypted copy. **Save backup** always requires a new file. Keep private backups separate from portable evidence. The application does not track independent copies or delete them with a project.
 3. Use **Project → Validate or restore backup** even with no project open. Enter the full path of a trusted backup and choose **Validate**. Check the revision and counts. Escape closes the dialog without restoring. To continue, supply a new local project path ending in `.mapp` or `.db`, acknowledge the private contents and choose **Restore copy**. This uses the validated data held in memory. Validate again to refresh it.
 4. Open the new project with Ctrl+Shift+O in another window. The [restored revision](project.md#revision-backup-format) keeps its number, ordinals, notebook result numbers and profile IDs. A fresh project ID keeps the copy independent. The original window, its writer lock and any newer commits stay intact.
@@ -391,7 +403,7 @@ The desktop test holds a background import while switching from A to B. It relea
 
 ## Storage and retention
 
-Open a project and choose **Project → Storage and retention**. The table shows file sizes in bytes at the time you open it. The SQLite database includes approved revisions, notes and history. SQLite working files can change during use. Shared preferences, workspace layouts, keyboard shortcuts, saved searches, collections and project retention files live in the local configuration folder. The search cache lives in memory. MAPP creates no automatic backups. Independent copies, original archives and exports remain in the folders you chose. The inventory never scans those folders. Read-only sessions can inspect storage and leave the policy unchanged.
+Open a project and choose **Project → Storage and retention**. The table shows file sizes in bytes at the time you open it. The SQLite database includes approved revisions, notes and history. SQLite working files can change during use. Shared preferences, workspace layouts, keyboard shortcuts, saved searches, collections, note review states and project retention files live in the local configuration folder. The search cache lives in memory. MAPP creates no automatic backups. Independent copies, original archives and exports remain in the folders you chose. The inventory never scans those folders. Read-only sessions can inspect storage and leave the policy unchanged.
 
 Enter a maximum of 1–100,000 rows for future desktop HAR imports or choose **Keep all** (zero), the default. **Preview change** uses the unfiltered rows of the current HAR source. It counts the rows that would be kept and evicted and lists up to twelve affected source ordinals. Editing the limit requires a fresh preview. Cancel leaves the policy alone.
 
@@ -405,7 +417,7 @@ Run `build/ui/apps/desktop/test_projects storageRetention inaccessibleRetention`
 
 Open the project for editing and choose **Project → Delete local project**. Check the full path and project ID. **Cancel** is the default. Escape or Cancel before confirmation leaves the project and its settings untouched. To proceed, acknowledge that MAPP cannot undo the deletion and choose **Delete project**. Close other views of this project first. Read-only windows cannot delete a project.
 
-The command removes the local layout, retention policy, saved searches, collections and project preference overrides for this ID. Copies with the same ID share these settings on this installation. The selected database goes last, including its revisions, history and notebook. Closing the view releases its in-memory search index. MAPP keeps no recent-project list. User preferences, keyboard shortcuts, unrelated projects, original inputs, exports and independent copies **including backups** remain. MAPP does not search for copies or guarantee physical erasure.
+The command removes the local layout, retention policy, saved searches, collections, note review states and project preference overrides for this ID. Copies with the same ID share these settings on this installation. The selected database goes last, including its revisions, history and notebook. Closing the view releases its in-memory search index. MAPP keeps no recent-project list. User preferences, keyboard shortcuts, unrelated projects, original inputs, exports and independent copies **including backups** remain. MAPP does not search for copies or guarantee physical erasure.
 
 If cleanup stops, the dialog reports the step and any completed removals. Check access, close other views and choose **Retry**. Cancel stops further work and cannot undo completed steps. Changed or unrecognized files require a new review. Leave SQLite recovery files and writer locks in place. If the final database removal fails after closing, reopen the original file for editing, verify its path and repeat the confirmation.
 

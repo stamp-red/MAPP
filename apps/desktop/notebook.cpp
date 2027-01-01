@@ -1,9 +1,11 @@
 #include "clipboard.hpp"
 #include "project_tabs.hpp"
+#include "review_queue.hpp"
 #include "workspace.hpp"
 #include <QCheckBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QFontDatabase>
 #include <QFormLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -12,6 +14,7 @@
 #include <QPushButton>
 #include <QShortcut>
 #include <QStatusBar>
+#include <QTabWidget>
 #include <QTableView>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -21,27 +24,12 @@ namespace {
 using mapp::ComparisonNote;
 using mapp::SavedProfile;
 
-QString profileName(SavedProfile profile) {
-    switch (profile) {
-    case SavedProfile::lines_v1:
-        return "Lines v1";
-    case SavedProfile::preserved_v1:
-        return "Preserved text v1";
-    case SavedProfile::distinct_v1:
-        return "Distinct values v1";
-    case SavedProfile::json_v1:
-        return "JSON values v1";
-    default:
-        return QString("Unsupported notebook profile #%1").arg(static_cast<qint64>(profile));
-    }
-}
-
 QString reference(const ComparisonNote& n) {
     auto text = QString("Source r%1   ·   A #%2 / B #%3   ·   %4")
                     .arg(n.source.number)
                     .arg(n.a)
                     .arg(n.b)
-                    .arg(profileName(n.selection.profile));
+                    .arg(notebookProfileName(n.selection.profile));
     if (n.selection.profile == SavedProfile::lines_v1) {
         text += n.selection.second ? "   ·   Alignment 2" : "   ·   Alignment 1";
         if (n.selection.line_a || n.selection.line_b) {
@@ -186,8 +174,11 @@ void Workspace::notebook() {
         return;
     }
     std::vector<ComparisonNote> notes;
+    qint64 latest = 0;
     try {
         notes = project->notes();
+        if (const auto key = project->latest())
+            latest = key->number;
     } catch (const mapp::ProjectError&) {
         statusBar()->showMessage("Cannot read this project's notebook.");
         return;
@@ -207,38 +198,10 @@ void Workspace::notebook() {
     auto* columns = new QHBoxLayout;
     columns->setSpacing(18);
     layout->addLayout(columns, 1);
-    auto* side = new QVBoxLayout;
-    columns->addLayout(side, 1);
-    side->setSpacing(10);
-    auto* heading = plain("notebookProject", context());
-    auto headingFont = heading->font();
-    headingFont.setBold(true);
-    heading->setFont(headingFont);
-    side->addWidget(heading);
-    auto* search = new QLineEdit;
-    search->setObjectName("noteFilter");
-    search->setPlaceholderText("Find name, tag or author");
-    search->setAccessibleName("Find snapshot by name, tag or author");
-    side->addWidget(search);
-    auto* only = new QCheckBox("&Bookmarks only");
-    only->setObjectName("onlyBookmarks");
-    side->addWidget(only);
-    auto* list = new QListWidget;
-    list->setObjectName("snapshots");
-    list->setAccessibleName("Comparison snapshots, newest first");
-    list->setSpacing(3);
-    side->addWidget(list, 1);
-    for (const auto& note : notes) {
-        QString text = QString("#%1   ").arg(note.result) + QString::fromStdString(note.name) +
-                       "\n" + profileName(note.selection.profile);
-        if (note.bookmarked)
-            text += "   ·   Bookmarked";
-        auto* item = new QListWidgetItem(text, list);
-        item->setData(Qt::UserRole, note.bookmarked);
-        item->setData(Qt::UserRole + 1,
-                      QString::fromStdString(note.name + "\n" + note.author + "\n" + note.tags));
-        item->setToolTip(text.toHtmlEscaped());
-    }
+    const auto entries = std::make_shared<const std::vector<ComparisonNote>>(std::move(notes));
+    auto* queue = new ReviewQueue(dialog, *project, preferences, context(), entries, latest);
+    auto* list = queue->list();
+    columns->addWidget(queue, 1);
     auto* panel = new QVBoxLayout;
     panel->setSpacing(10);
     columns->addLayout(panel, 3);
@@ -252,8 +215,56 @@ void Workspace::notebook() {
     details->setReadOnly(true);
     details->setAccessibleName("Saved name, author, tags and note");
     details->setTabChangesFocus(true);
-    details->setMaximumHeight(135);
-    panel->addWidget(details);
+    auto* citations = new QTabWidget;
+    citations->setObjectName("notebookCitations");
+    citations->setDocumentMode(true);
+    citations->setMaximumHeight(155);
+    citations->addTab(details, "Note");
+    for (const auto* side : {"A", "B"}) {
+        auto* body = new QPlainTextEdit;
+        body->setReadOnly(true);
+        body->setTabChangesFocus(true);
+        body->setTextInteractionFlags(Qt::NoTextInteraction);
+        body->setContextMenuPolicy(Qt::NoContextMenu);
+        body->setFocusPolicy(Qt::StrongFocus);
+        auto fixed = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        fixed.setStyleHint(QFont::Monospace);
+        fixed.setFixedPitch(true);
+        body->setFont(fixed);
+        body->document()->setDocumentMargin(9);
+        citations->addTab(body, side);
+    }
+    for (int i = 0; i < citations->count(); ++i)
+        new QShortcut(QKeySequence(QString("Ctrl+%1").arg(i)), dialog, [citations, i] {
+            if (citations->isTabEnabled(i)) {
+                citations->setCurrentIndex(i);
+                citations->currentWidget()->setFocus();
+            }
+        });
+    // Fetch only the requested citation. An undisplayed large body never enters
+    // the text editor, and the active History selection stays untouched.
+    connect(citations, &QTabWidget::currentChanged, dialog, [=, this](int index) {
+        const auto row = list->currentRow();
+        if (index <= 0 || !dialog->isVisible() || row < 0 || list->isRowHidden(row))
+            return;
+        const auto& note = entries->at(size_t(row));
+        if (projectId() != note.source.project)
+            return;
+        auto* body = static_cast<QPlainTextEdit*>(citations->widget(index));
+        try {
+            const auto source = project->load(note.source);
+            const auto ordinal = index == 1 ? note.a : note.b;
+            const auto found = std::ranges::find(source.rows, ordinal, &Record::ordinal);
+            if (found != source.rows.end() && found->body == mapp::har::BodyState::present) {
+                body->setPlainText(QString::fromStdString(found->text));
+                return;
+            }
+        } catch (const mapp::ProjectError&) {
+            // Never substitute the same ordinal in a newer revision.
+        }
+        body->setPlainText("Cited source unavailable.");
+    });
+    panel->addWidget(citations);
     auto* result = new Comparison;
     result->setObjectName("savedComparison");
     for (bool reverse : {false, true}) {
@@ -268,7 +279,6 @@ void Workspace::notebook() {
     auto* open = buttons->addButton("&Open in comparison tab", QDialogButtonBox::ActionRole);
     open->setObjectName("openSnapshotTab");
     open->setEnabled(false);
-    const auto entries = std::make_shared<const std::vector<ComparisonNote>>(std::move(notes));
     auto* copy = buttons->addButton("&Copy note…", QDialogButtonBox::ActionRole);
     copy->setObjectName("copyNote");
     copy->setFocusPolicy(Qt::StrongFocus);
@@ -294,6 +304,22 @@ void Workspace::notebook() {
     connect(list, &QListWidget::currentRowChanged, dialog,
             [=, this](int row) {
                 details->clear();
+                citations->setCurrentIndex(0);
+                for (int i : {1, 2}) {
+                    auto* body = static_cast<QPlainTextEdit*>(citations->widget(i));
+                    body->clear();
+                    const auto side = i == 1 ? "A" : "B";
+                    auto text = QString(side);
+                    if (row >= 0) {
+                        const auto& note = entries->at(size_t(row));
+                        text += QString("  #%1  ·  r%2")
+                                    .arg(i == 1 ? note.a : note.b)
+                                    .arg(note.source.number);
+                    }
+                    citations->setTabText(i, text);
+                    citations->setTabEnabled(i, row >= 0);
+                    body->setAccessibleName("Cited source " + text);
+                }
                 copy->setEnabled(row >= 0);
                 open->setEnabled(false);
                 result->clear();
@@ -312,8 +338,10 @@ void Workspace::notebook() {
                                   slotA->ordinal == note.a && slotB->ordinal == note.b &&
                                   current == note.selection;
                 QString status = same ? "Current selection" : "Earlier result";
+                if (note.source.number < latest)
+                    status += QString("   ·   Outdated evidence   ·   Latest r%1").arg(latest);
                 if (current && current->profile != note.selection.profile)
-                    status += "   ·   Active profile " + profileName(current->profile);
+                    status += "   ·   Active profile " + notebookProfileName(current->profile);
                 title->setText(QString("%1   ·   Result #%2\n%3")
                                    .arg(status)
                                    .arg(note.result)
@@ -351,22 +379,6 @@ void Workspace::notebook() {
                 result->clear();
                 title->setText(title->text() + "\nThe saved selection could not be reproduced.");
             });
-    auto filterNotes = [=] {
-        int first = -1;
-        for (int i = 0; i < list->count(); ++i) {
-            auto* item = list->item(i);
-            const bool match = (!only->isChecked() || item->data(Qt::UserRole).toBool()) &&
-                               item->data(Qt::UserRole + 1)
-                                   .toString()
-                                   .contains(search->text().trimmed(), Qt::CaseInsensitive);
-            item->setHidden(!match);
-            if (match && first < 0)
-                first = i;
-        }
-        list->setCurrentRow(first);
-    };
-    connect(search, &QLineEdit::textChanged, dialog, filterNotes);
-    connect(only, &QCheckBox::toggled, dialog, filterNotes);
     list->setCurrentRow(0);
     dialog->open();
     dialog->activateWindow();

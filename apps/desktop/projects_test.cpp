@@ -1,4 +1,5 @@
 #include "backup.hpp"
+#include "collections.hpp"
 #include "mapp/import_revision.hpp"
 #include "mapp/project.hpp"
 #include "privacy-markers.hpp"
@@ -12,6 +13,7 @@
 #include <QFile>
 #include <QFutureWatcher>
 #include <QInputDialog>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
@@ -153,6 +155,7 @@ class ProjectTest : public QObject {
     void errors();
     void migration();
     void notebook();
+    void noteReview();
     void collections();
     void reviewedCopy();
     void pinnedProfiles();
@@ -430,6 +433,10 @@ void ProjectTest::deleteProject() {
     const auto layout = prefs.workspacePath(id);
     const auto policy = prefs.retentionPath(id);
     const auto searches = prefs.searchPath(id);
+    const auto reviews = prefs.reviewPath(id);
+    QVERIFY(QDir().mkpath(QFileInfo(reviews).absolutePath()));
+    writeFile(reviews, R"({"version":1,"project":")" + QByteArray::fromStdString(id) +
+                           R"(","resolved":[[1,2]]})");
     const auto collectionFile = prefs.collectionPath(id);
     QVERIFY(QDir().mkpath(QFileInfo(collectionFile).absolutePath()));
     writeFile(collectionFile, "{\"version\":1,\"project\":\"" + QByteArray::fromStdString(id) +
@@ -505,6 +512,7 @@ void ProjectTest::deleteProject() {
     QVERIFY(!QFile::exists(policy));
     QVERIFY(!QFile::exists(searches));
     QVERIFY(!QFile::exists(collectionFile));
+    QVERIFY(!QFile::exists(reviews));
     configBusy.unlock();
     remove->click();
     QTRY_VERIFY(!QApplication::activeModalWidget());
@@ -1472,6 +1480,208 @@ void ProjectTest::collections() {
     }
 }
 
+void ProjectTest::noteReview() {
+    applyTheme();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    Preferences prefs(root.filePath("preferences.json"));
+    QVERIFY(prefs.edit("appearance.theme", Scope::user, "", std::string("dark")).isEmpty());
+    const auto path = root.filePath("delivery.db");
+    const auto other = root.filePath("unrelated.db");
+    QString store;
+    for (const auto& file : {path, other}) {
+        mapp::Project project(QFile(file).filesystemFileName());
+        auto source = texts("Standard\nExpress", "Standard\nPickup");
+        source.rows[1].ordinal = 3;
+        source.skipped = {{2, mapp::har::Reason::excluded}};
+        const auto old = project.save(source).value();
+        const auto current = project.save(texts("Today", "Tomorrow")).value();
+        QCOMPARE(project.save_note({old,
+                                    1,
+                                    3,
+                                    {mapp::SavedProfile::lines_v1, false, false, 1, 1},
+                                    "Shipping options",
+                                    "Review team",
+                                    "checkout",
+                                    "Did pickup replace express delivery?",
+                                    true}),
+                 1);
+        for (auto name : {"Dispatch times", "Arrival window", "Local delivery"})
+            QVERIFY(project.save_note({current,
+                                       1,
+                                       2,
+                                       {mapp::SavedProfile::preserved_v1},
+                                       name,
+                                       "Review team",
+                                       "timing",
+                                       "Confirm the new window."}));
+        if (file == other)
+            continue;
+        store = prefs.reviewPath(project.id());
+        QVERIFY(prefs.isStoragePath(store));
+        CollectionStore groups(prefs.collectionPath(project.id()), project);
+        // Same result as a comparison, a stale revision, a duplicate and a second collection.
+        QVERIFY(groups
+                    .replace({{"Delivery",
+                               {{CollectionEntry::comparison, 2, 4},
+                                {CollectionEntry::note, 1, 3},
+                                {CollectionEntry::note, 2, 2},
+                                {CollectionEntry::note, 1, 1},
+                                {CollectionEntry::note, 1, 1}}},
+                              {"Shipping", {{CollectionEntry::note, 1, 1}}}})
+                    .isEmpty());
+    }
+    const auto original = contents(path);
+    QPointer<QWidget> dialog;
+    QListWidget* list = nullptr;
+    QComboBox *group = nullptr, *filter = nullptr;
+    QPushButton* toggle = nullptr;
+    auto press = [](Qt::Key key, Qt::KeyboardModifiers mods = Qt::ControlModifier) {
+        QVERIFY(QApplication::focusWidget());
+        QTest::keyClick(QApplication::focusWidget(), key, mods);
+        QCoreApplication::processEvents();
+    };
+    auto open = [&](Workspace& w) {
+        focus(w);
+        press(Qt::Key_B, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        dialog = QApplication::activeModalWidget();
+        list = dialog->findChild<QListWidget*>("snapshots");
+        group = dialog->findChild<QComboBox*>("noteCollection");
+        filter = dialog->findChild<QComboBox*>("reviewFilter");
+        toggle = dialog->findChild<QPushButton*>("toggleReview");
+        QVERIFY(list && group && filter && toggle);
+        QTRY_VERIFY(list->hasFocus());
+    };
+    {
+        Workspace w(prefs);
+        QVERIFY(w.openProject(path));
+        focus(w);
+        press(Qt::Key_A, Qt::AltModifier);
+        press(Qt::Key_Down, Qt::NoModifier);
+        press(Qt::Key_B, Qt::AltModifier);
+        press(Qt::Key_Return);
+        const auto before = state(w);
+        auto* active = w.findChild<Comparison*>();
+        const auto selection = active->selection();
+        QVERIFY(selection);
+        open(w);
+        press(Qt::Key_G);
+        QTRY_VERIFY(group->hasFocus());
+        press(Qt::Key_Down, Qt::NoModifier);
+        QCOMPARE(group->currentText(), "Delivery");
+        press(Qt::Key_T);
+        QTRY_VERIFY(filter->hasFocus());
+        press(Qt::Key_Down, Qt::NoModifier);
+        QCOMPARE(filter->currentText(), "Open");
+        press(Qt::Key_L);
+        QTRY_VERIFY(list->hasFocus());
+        QCOMPARE(list->currentRow(), 2);
+        QVERIFY(list->isRowHidden(0) && list->isRowHidden(1));
+        QVERIFY(!list->item(2)->text().contains("Outdated"));
+        press(Qt::Key_Down, Qt::NoModifier);
+        QCOMPARE(list->currentRow(), 3);
+        auto* reference = dialog->findChild<QLabel*>("snapshotReference");
+        QVERIFY(reference->text().contains("Outdated evidence"));
+        QVERIFY(reference->text().contains("Latest r2"));
+        QVERIFY(reference->text().contains("Source r1"));
+        auto* tabs = dialog->findChild<QTabWidget*>("notebookCitations");
+        QVERIFY(tabs);
+        press(Qt::Key_1);
+        QCOMPARE(tabs->currentIndex(), 1);
+        QVERIFY(tabs->currentWidget()->hasFocus());
+        QCOMPARE(static_cast<QPlainTextEdit*>(tabs->currentWidget())->toPlainText(),
+                 "Standard\nExpress");
+        press(Qt::Key_2);
+        QCOMPARE(tabs->currentIndex(), 2);
+        QVERIFY(tabs->tabText(2).contains("#3"));
+        QCOMPARE(static_cast<QPlainTextEdit*>(tabs->currentWidget())->toPlainText(),
+                 "Standard\nPickup");
+        press(Qt::Key_0);
+        QCOMPARE(tabs->currentIndex(), 0);
+        if (auto folder = qEnvironmentVariable("MAPP_SHOTS"); !folder.isEmpty()) {
+            QTest::qWait(60);
+            QVERIFY(dialog->grab().save(folder + "/note-review.png"));
+        }
+        press(Qt::Key_R);
+        QCOMPARE(list->currentRow(), 2);
+        QVERIFY(list->isRowHidden(3));
+        QVERIFY(list->item(3)->text().contains("Resolved"));
+        QVERIFY(list->item(3)->text().contains("Outdated"));
+        QVERIFY(!contents(store).contains("Shipping"));
+        press(Qt::Key_Escape, Qt::NoModifier);
+        QTRY_VERIFY(!dialog);
+        QCOMPARE(state(w), before);
+        QCOMPARE(active->selection(), selection);
+        QCOMPARE(model(w).revision().number, 2);
+    }
+    const auto saved = contents(store);
+    QVERIFY(!saved.isEmpty());
+    {
+        mapp::Project writer(QFile(path).filesystemFileName());
+        Workspace w(prefs);
+        QTimer::singleShot(30, &w, [] {
+            auto* prompt = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            QVERIFY(prompt);
+            for (auto* action : prompt->buttons())
+                if (action->text() == "Open read-only") {
+                    action->click();
+                    return;
+                }
+            prompt->reject();
+        });
+        QVERIFY(w.openProject(path));
+        open(w);
+        filter->setCurrentText("Resolved");
+        QCOMPARE(list->currentRow(), 3);
+        QVERIFY(!toggle->isEnabled());
+        press(Qt::Key_R);
+        QCOMPARE(contents(store), saved);
+    }
+    {
+        Workspace w(prefs);
+        QVERIFY(w.openProject(other));
+        open(w);
+        filter->setCurrentText("Resolved");
+        QCOMPARE(list->currentRow(), -1);
+        QVERIFY(!toggle->isEnabled());
+        QCOMPARE(group->count(), 1);
+        QVERIFY(w.openProject(path));
+        QTRY_VERIFY(!dialog);
+        open(w);
+        press(Qt::Key_G);
+        press(Qt::Key_End, Qt::NoModifier);
+        QCOMPARE(group->currentText(), "Shipping");
+        press(Qt::Key_T);
+        press(Qt::Key_End, Qt::NoModifier);
+        QCOMPARE(filter->currentText(), "Resolved");
+        QCOMPARE(list->currentRow(), 3);
+        QVERIFY(toggle->text().contains("Reopen"));
+        press(Qt::Key_R);
+        QCOMPARE(list->currentRow(), -1);
+        QVERIFY(!toggle->isEnabled());
+        QVERIFY(dialog->findChild<QPlainTextEdit*>("savedNote")->toPlainText().isEmpty());
+        QVERIFY(QJsonDocument::fromJson(contents(store)).object()["resolved"].toArray().isEmpty());
+        QVERIFY(!contents(store).isEmpty() && saved != contents(store));
+        filter->setCurrentText("Open");
+        QCOMPARE(list->currentRow(), 3);
+        QVERIFY(list->item(3)->text().contains("Open"));
+        // External changes block overwrites, leaving the in-memory state intact.
+        writeFile(store, "{}");
+        press(Qt::Key_R);
+        QVERIFY(dialog->findChild<QLabel*>("reviewStatus")->text().contains("Cannot save"));
+        QCOMPARE(list->currentRow(), 3);
+        QCOMPARE(contents(store), "{}");
+        dialog->close();
+        QTRY_VERIFY(!dialog);
+        open(w);
+        QVERIFY(!toggle->isEnabled() && !filter->isEnabled());
+        QVERIFY(dialog->findChild<QLabel*>("reviewStatus")->text().contains("Cannot read"));
+        QCOMPARE(contents(store), "{}");
+    }
+    QCOMPARE(contents(path), original);
+}
+
 void ProjectTest::notebook() {
     applyTheme();
     QTemporaryDir root;
@@ -2332,7 +2542,7 @@ void ProjectTest::interruptedBackup() {
     QVERIFY(!restoreBackup(newer, prefs, source));
     for (const auto& name :
          {"preferences.json.workspaces", "preferences.json.retention", "preferences.json.searches",
-          "preferences.json.collections", ".mapp-writer-42"}) {
+          "preferences.json.collections", "preferences.json.reviews", ".mapp-writer-42"}) {
         const auto directory = root.filePath(name);
         QVERIFY(QDir().mkpath(directory));
         QVERIFY(!restoreBackup(newer, prefs, directory + "/copy.db"));
@@ -2520,6 +2730,7 @@ void ProjectTest::storageRetention() {
         QCOMPARE(cell("Project database", 1), QString::number(QFileInfo(file).size()) + " B");
         QVERIFY(cell("Project database", 2).contains(QFileInfo(file).canonicalFilePath()));
         QCOMPARE(cell("Search cache", 1), "0 B");
+        QCOMPARE(cell("Note reviews", 2), prefs.reviewPath(original.project));
         QCOMPARE(cell("Collections", 2), prefs.collectionPath(original.project));
         QCOMPARE(cell("Project workspace", 2), prefs.workspacePath(original.project));
         QCOMPARE(cell("Keyboard shortcuts", 2), prefs.shortcutPath());

@@ -126,6 +126,8 @@ QTableWidget* inventory(const QString& db, const Preferences& prefs, const std::
     add("Saved searches", diskBytes({searches}), searches);
     const auto collections = prefs.collectionPath(owner);
     add("Collections", diskBytes({collections}), collections);
+    const auto reviews = prefs.reviewPath(owner);
+    add("Note reviews", diskBytes({reviews}), reviews);
     add("Search cache", "0 B", "In memory only. Closing the project releases the index.");
     add("Managed backups", "0 B",
         "No automatic backups. Independent copies remain where you saved them.");
