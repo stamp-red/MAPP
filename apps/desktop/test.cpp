@@ -22,6 +22,7 @@
 class DesktopTest : public QObject {
     Q_OBJECT
   private slots:
+    void welcome();
     void keyboard();
     void regions();
     void displayMatrix_data();
@@ -78,6 +79,7 @@ QTEST_MAIN(DesktopTest)
 #include <QTableView>
 #include <QTextBlock>
 #include <QTextBrowser>
+#include <QToolButton>
 #include <QTreeWidget>
 
 using namespace desktop;
@@ -692,7 +694,7 @@ void DesktopTest::displayMatrix() {
             for (auto* view : {history, table}) {
                 const auto p = view->palette();
                 QCOMPARE(p.base().color(), contrast          ? QColor(Qt::black)
-                                           : theme == "dark" ? QColor("#141619")
+                                           : theme == "dark" ? QColor("#101010")
                                                              : QColor(Qt::white));
                 if (contrast) {
                     QCOMPARE(p.text().color(), QColor(Qt::white));
@@ -778,6 +780,75 @@ void DesktopTest::linkStates() {
     QCOMPARE(match(0), "+ Added. B line 1");
     QCOMPARE(match(1), "○ Optional. A line 1. B line 2");
     QCOMPARE(match(2), "● Required. A line 2. B line 3");
+}
+
+void DesktopTest::welcome() {
+    applyTheme();
+    QTemporaryDir root;
+    Preferences prefs(root.filePath("welcome.json"));
+    QVERIFY(prefs.edit("appearance.theme", Scope::user, "", std::string("dark")).isEmpty());
+    Workspace w(prefs);
+    w.showWelcome();
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    auto* create = w.findChild<QPushButton*>("welcomeNew");
+    auto* example = w.findChild<QPushButton*>("welcomeExample");
+    auto* history = w.findChild<QTableView*>("history");
+    auto* comparison = w.findChild<QTableView*>("comparison");
+    auto* historyTab = w.findChild<QToolButton*>("navHistory");
+    auto* compareTab = w.findChild<QToolButton*>("navCompare");
+    QVERIFY(create && example && historyTab && compareTab);
+    QVERIFY(create->hasFocus());
+    QVERIFY(!history->isVisible());
+    capture(w, "welcome");
+    w.resize(800, 500);
+    QCoreApplication::processEvents();
+    capture(w, "welcome-small");
+    for (auto* control : {create, example})
+        QVERIFY(control->visibleRegion().contains(control->rect().center()));
+    key(Qt::Key_Escape);
+    QVERIFY(history->hasFocus());
+    w.resize(1200, 750);
+    w.showWelcome();
+    for (const auto* name : {"welcomeOpen", "welcomeCompare", "welcomeExample"}) {
+        key(Qt::Key_Tab);
+        QCOMPARE(w.focusWidget()->objectName(), name);
+    }
+    key(Qt::Key_Return);
+    QVERIFY(!example->isVisible());
+    QCOMPARE(history->model()->rowCount(), 2);
+    QVERIFY(label(w, "slots").contains("#1  Before"));
+    QVERIFY(label(w, "slots").contains("#2  After"));
+    QCOMPARE(label(w, "summary"), "Different  ·  1 deletion");
+    QVERIFY(comparison->hasFocus());
+    QVERIFY(compareTab->property("activePane").toBool());
+    capture(w, "workspace");
+    w.resize(620, 740);
+    QCoreApplication::processEvents();
+    QCOMPARE(historyTab->toolButtonStyle(), Qt::ToolButtonIconOnly);
+    QVERIFY(w.rect().contains(historyTab->mapTo(&w, historyTab->rect().center())));
+    capture(w, "workspace-small");
+    w.resize(1200, 750);
+    QCOMPARE(historyTab->toolButtonStyle(), Qt::ToolButtonTextBesideIcon);
+    historyTab->click();
+    QVERIFY(history->hasFocus());
+    QVERIFY(historyTab->property("activePane").toBool());
+    QVERIFY(!compareTab->property("activePane").toBool());
+    compareTab->click();
+    QVERIFY(comparison->hasFocus());
+    w.showWelcome();
+    QVERIFY(history->isVisible());
+    // The existing menu and keyboard path still lets a user choose their own pair.
+    Workspace other(prefs);
+    other.showWelcome();
+    other.show();
+    other.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&other));
+    key(Qt::Key_D, Qt::ControlModifier);
+    QVERIFY(other.findChild<QTableView*>("history")->hasFocus());
+    QCOMPARE(other.findChild<QTableView*>("comparison")->model()->rowCount(), 0);
+    QVERIFY(label(other, "slots").contains("Unassigned"));
 }
 
 void DesktopTest::keyboard() {

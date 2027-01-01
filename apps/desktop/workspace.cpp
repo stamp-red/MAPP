@@ -1,5 +1,6 @@
 #include "workspace.hpp"
 #include "bundle_reader.hpp"
+#include "chrome.hpp"
 #include "history_table.hpp"
 #include "mapp/accounting.hpp"
 #include "mapp/import_revision.hpp"
@@ -30,6 +31,7 @@
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSplitter>
+#include <QStackedWidget>
 #include <QStatusBar>
 #include <QStringDecoder>
 #include <QStringList>
@@ -73,11 +75,13 @@ std::optional<std::string> readText(QString path) {
 } // namespace
 Workspace::Workspace(Preferences& settings, LargeLoader loader)
     : preferences(settings), largeLoader(std::move(loader)) {
+    applyTheme();
     if (!largeLoader)
         largeLoader = loadLarge;
     setWindowTitle("MAPP   /   Comparison workspace");
-    resize(1080, 660);
+    resize(1200, 750);
     auto* center = new QWidget;
+    center->setObjectName("workbench");
     // A monitor change can leave less room than the combined pane minimums.
     // Let the content scroll without forcing the window beyond the work area.
     auto* viewport = new QScrollArea;
@@ -85,30 +89,42 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     viewport->setFrameShape(QFrame::NoFrame);
     viewport->setFocusPolicy(Qt::NoFocus);
     viewport->setWidget(center);
-    setCentralWidget(viewport);
+    pages = new QStackedWidget;
+    pages->addWidget(viewport);
+    setCentralWidget(pages);
     auto* stack = new QVBoxLayout(center);
-    stack->setContentsMargins(16, 10, 16, 8);
-    stack->setSpacing(12);
-    auto* top = new QHBoxLayout;
-    stack->addLayout(top);
+    stack->setContentsMargins(0, 0, 0, 0);
+    stack->setSpacing(0);
+    auto* strip = new QWidget;
+    strip->setObjectName("toolStrip");
+    auto* top = new QHBoxLayout(strip);
+    top->setContentsMargins(12, 0, 14, 0);
+    top->setSpacing(8);
+    stack->addWidget(strip);
+    auto* contextBar = new QHBoxLayout;
+    contextBar->setContentsMargins(16, 8, 14, 0);
+    stack->addLayout(contextBar);
     title = label("MAPP   /   Local workspace", "title");
     auto headingFont = title->font();
     headingFont.setBold(true);
-    headingFont.setPointSizeF(QFontInfo(headingFont).pointSizeF() * 1.25);
+    headingFont.setPointSizeF(QFontInfo(headingFont).pointSizeF() * 1.15);
     title->setFont(headingFont);
-    top->addWidget(title, 1);
+    contextBar->addWidget(title, 1);
     split = new QSplitter;
     stack->addWidget(split, 1);
     auto* pane = new QWidget;
     auto* side = new QVBoxLayout(pane);
-    side->setContentsMargins(0, 0, 0, 0);
+    side->setContentsMargins(14, 10, 12, 12);
+    side->setSpacing(9);
     auto* header = new QHBoxLayout;
     side->addLayout(header);
     filter = new QLineEdit;
     filter->setObjectName("filter");
     filter->setPlaceholderText("Filter history");
+    filter->setClearButtonEnabled(true);
+    filter->addAction(glyph(Glyph::search, QColor("#909090")), QLineEdit::LeadingPosition);
     filter->setAccessibleName("Filter history by source");
-    header->addWidget(filter);
+    header->addWidget(filter, 1);
     visible = label("", "visibleRows");
     header->addWidget(visible);
     filterConditions = new QPushButton;
@@ -140,7 +156,8 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     side->addWidget(details);
     preview = new QPlainTextEdit;
     preview->setObjectName("sourcePreview");
-    preview->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    preview->setFont(sourceFont());
+    preview->document()->setDocumentMargin(9);
     preview->setReadOnly(true);
     preview->setAccessibleName("Selected text");
     preview->setTabChangesFocus(true);
@@ -150,7 +167,8 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     side->addLayout(actions);
     auto* right = new QWidget;
     auto* panel = new QVBoxLayout(right);
-    panel->setContentsMargins(12, 0, 0, 0);
+    panel->setContentsMargins(12, 10, 14, 12);
+    panel->setSpacing(7);
     slotInfo = label("A   Unassigned     /     B   Unassigned", "slots");
     projectTabs = new ProjectTabs(*this);
     panel->addWidget(projectTabs);
@@ -160,7 +178,7 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     panel->addWidget(diff, 1);
     split->addWidget(pane);
     split->addWidget(right);
-    split->setSizes({350, 680});
+    split->setSizes({390, 740});
     menuBar()->setNativeMenuBar(false);
     auto* file = menuBar()->addMenu("&File");
     auto* projects = menuBar()->addMenu("&Project");
@@ -184,8 +202,9 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
         b->setAccessibleName(action->text());
         b->setFocusPolicy(Qt::StrongFocus);
         layout->addWidget(b);
+        return b;
     };
-    button(top,
+    button(contextBar,
            add(file, "file.delivery", "Open delivery example", "Ctrl+D", [this] { delivery(); }),
            "Delivery", true);
     add(file, "file.text", "Open text pair", "Ctrl+O", [this] {
@@ -214,6 +233,7 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     add(projects, "window.new", "New window", "Ctrl+N", [this] {
         auto* other = new Workspace(preferences);
         other->setAttribute(Qt::WA_DeleteOnClose);
+        other->showWelcome();
         other->show();
     });
     add(projects, "file.create_project", "Create project", "Ctrl+Shift+N",
@@ -302,7 +322,10 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
         reverse->setChecked(false);
         reorder();
     });
-    add(view, "history.focus", "Focus history", "Ctrl+H", [this] { history->setFocus(); });
+    add(view, "history.focus", "Focus history", "Ctrl+H", [this] {
+        showWorkbench();
+        history->setFocus();
+    });
     add(view, "history.fields", "Inspect saved fields", "Ctrl+I", [this] { inspectFields(); });
     add(view, "history.document", "Inspect document…", "Ctrl+Alt+I", [this] { inspectDocument(); });
     add(view, "history.representations", "Text representations…", "Ctrl+Alt+U",
@@ -314,6 +337,7 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
         add(view, "history.copy", "Copy selected row…", "Ctrl+Shift+C", [this] { copyHistory(); });
     historyPane->reviewCopyKeys(copyRow);
     add(view, "history.filter", "Filter history", "Ctrl+F", [this] {
+        showWorkbench();
         filter->setFocus();
         filter->selectAll();
     });
@@ -332,13 +356,13 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     });
     button(actions,
            add(compareMenu, "compare.assign_a", "Assign A", "Alt+A", [this] { assign(true); }),
-           "Set A");
+           "Pin A");
     button(actions,
            add(compareMenu, "compare.assign_b", "Assign B", "Alt+B", [this] { assign(false); }),
-           "Set B");
-    button(actions,
-           add(compareMenu, "compare.text", "Compare texts", "Ctrl+Return", [this] { compare(); }),
-           "Compare", true);
+           "Pin B");
+    auto* run =
+        add(compareMenu, "compare.text", "Compare texts", "Ctrl+Return", [this] { compare(); });
+    button(actions, run, "Compare", true)->setObjectName("runComparison");
     add(compareMenu, "compare.bytes", "Compare preserved bytes", "Ctrl+B",
         [this] { compareBytes(); });
     add(compareMenu, "compare.fields", "Compare saved fields", "Ctrl+Shift+I",
@@ -347,10 +371,14 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
         [this] { pairCases(); });
     add(compareMenu, "compare.read", "Linear reading view", "Ctrl+Shift+L",
         [this] { readingView(); });
-    add(compareMenu, "compare.next_region", "Next comparison region", "F6",
-        [this] { diff->focusRegion(false); });
-    add(compareMenu, "compare.previous_region", "Previous comparison region", "Shift+F6",
-        [this] { diff->focusRegion(true); });
+    add(compareMenu, "compare.next_region", "Next comparison region", "F6", [this] {
+        showWorkbench();
+        diff->focusRegion(false);
+    });
+    add(compareMenu, "compare.previous_region", "Previous comparison region", "Shift+F6", [this] {
+        showWorkbench();
+        diff->focusRegion(true);
+    });
     add(
         compareMenu, "window.zoom_in", "Zoom in", "Ctrl++", [this] { zoom(magnification + 25); },
         "Ctrl+=");
@@ -387,8 +415,41 @@ Workspace::Workspace(Preferences& settings, LargeLoader loader)
     auto* paletteAction = commands.add(view, "window.palette", "Command palette", "Ctrl+K");
     connect(paletteAction, &QAction::triggered, this, &Workspace::paletteDialog,
             Qt::QueuedConnection);
-    button(top, paletteAction, "Commands", true);
-    button(top, exportAction, "Review export");
+    top->addWidget(commandButton(commands.action("window.new"), {}, Glyph::ring));
+    auto tab = [&](QString id, QString label, Glyph icon) {
+        auto* tool = commandButton(commands.action(id), label, icon);
+        tool->setObjectName("nav" + label);
+        tool->setProperty("section", true);
+        sectionButtons << tool;
+        top->addWidget(tool);
+        return tool;
+    };
+    auto* historyTab = tab("history.focus", "History", Glyph::history);
+    auto* compareTab = tab("compare.next_region", "Compare", Glyph::compare);
+    tab("project.collections", "Collections", Glyph::collection);
+    tab("project.notebook", "Notebook", Glyph::book);
+    top->addStretch();
+    top->addWidget(commandButton(paletteAction, {}, Glyph::command));
+    top->addWidget(commandButton(commands.action("settings.edit"), {}, Glyph::settings));
+    top->addWidget(commandButton(exportAction, "Review export", Glyph::upload));
+    // Both panes remain visible. Show the last active pane while a menu is open.
+    connect(qApp, &QApplication::focusChanged, this,
+            [pane, right, historyTab, compareTab](QWidget*, QWidget* now) {
+                if (!now || !(pane->isAncestorOf(now) || right->isAncestorOf(now)))
+                    return;
+                auto active = [now](QWidget* region, QToolButton* tool) {
+                    if (tool->property("activePane").toBool() == region->isAncestorOf(now))
+                        return;
+                    tool->setProperty("activePane", region->isAncestorOf(now));
+                    tool->style()->unpolish(tool);
+                    tool->style()->polish(tool);
+                    tool->update();
+                };
+                active(pane, historyTab);
+                active(right, compareTab);
+            });
+    workbench = center;
+    styleWorkbench();
     commands.setProjectState(false, false);
     auto loadKeys = [this] {
         const auto warning = commands.load(preferences);
@@ -440,6 +501,9 @@ Workspace::~Workspace() {
 }
 void Workspace::resizeEvent(QResizeEvent* event) {
     QMainWindow::resizeEvent(event);
+    for (auto* button : sectionButtons)
+        button->setToolButtonStyle(width() < 860 ? Qt::ToolButtonIconOnly
+                                                 : Qt::ToolButtonTextBesideIcon);
     split->setOrientation(width() < 800 ? Qt::Vertical : Qt::Horizontal);
 }
 void Workspace::delivery() {
@@ -538,6 +602,7 @@ void Workspace::openLarge(QString path) {
     }
 }
 void Workspace::showSource(Snapshot data, mapp::Revision revision, QString name) {
+    showWorkbench();
     if (!project || revision.project != project->id())
         projectTabs->suspend();
     emit sourceChanging();

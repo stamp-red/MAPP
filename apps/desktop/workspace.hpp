@@ -11,6 +11,8 @@
 
 class QLineEdit;
 class QSplitter;
+class QStackedWidget;
+class QToolButton;
 class QPlainTextEdit;
 class QPushButton;
 namespace desktop {
@@ -22,6 +24,7 @@ class Workspace final : public QMainWindow {
   public:
     explicit Workspace(Preferences& preferences = Preferences::local(), LargeLoader loader = {});
     ~Workspace() override;
+    void showWelcome();
     void showSource(Snapshot data, mapp::Revision revision, QString name);
     void openPair(const QString& a, const QString& b);
     void openLarge(QString path);
@@ -35,6 +38,7 @@ class Workspace final : public QMainWindow {
 
   protected:
     void closeEvent(QCloseEvent*) override;
+    void changeEvent(QEvent* event) override;
     void resizeEvent(QResizeEvent*) override;
 
   private:
@@ -58,7 +62,14 @@ class Workspace final : public QMainWindow {
     QLabel* visible;
     void settingsDialog();
     void showPreferences();
+    void styleWorkbench();
+    QWidget* workbench = nullptr;
+    QList<QToolButton*> sectionButtons;
     void updateAppearance();
+    void showWorkbench();
+    void compareInitialPair();
+    QStackedWidget* pages;
+    QWidget* welcome = nullptr;
     void readingView();
     void zoom(int percent);
     int magnification = 100;

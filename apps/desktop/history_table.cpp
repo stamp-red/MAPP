@@ -1,4 +1,5 @@
 #include "history_table.hpp"
+#include "chrome.hpp"
 #include "clipboard.hpp"
 #include "focus_delegate.hpp"
 #include <QAction>
@@ -23,6 +24,23 @@
 
 namespace desktop {
 using namespace mapp;
+
+class HistoryDelegate final : public FocusDelegate {
+    QTableView* view;
+
+  public:
+    explicit HistoryDelegate(QTableView* table) : FocusDelegate(table), view(table) {}
+    void paint(QPainter* painter, const QStyleOptionViewItem& option,
+               const QModelIndex& index) const override {
+        FocusDelegate::paint(painter, option, index);
+        const QRect cell = option.rect;
+        auto rule = option.palette.mid().color();
+        rule.setAlpha(100);
+        painter->fillRect(cell.left(), cell.bottom(), cell.width(), 1, rule);
+        if ((option.state & QStyle::State_Selected) && index.column() == view->columnAt(0))
+            painter->fillRect(0, cell.top(), 3, cell.height(), option.palette.highlightedText());
+    }
+};
 
 // Preserve the original history viewport density. Both panes use identical
 // row height and header geometry so they scroll to the same observation.
@@ -75,12 +93,15 @@ HistoryPane::HistoryPane(Rows& model) : rows(model) {
     main->setAccessibleName("History");
     main->setModel(&rows);
     for (auto* table : {static_cast<QTableView*>(main), pinned}) {
-        table->setItemDelegate(new FocusDelegate(table));
+        table->setItemDelegate(new HistoryDelegate(table));
+        table->setFont(sourceFont());
+        table->horizontalHeader()->setFont(font());
         table->setSelectionBehavior(QAbstractItemView::SelectRows);
         table->setSelectionMode(QAbstractItemView::SingleSelection);
         table->setMinimumHeight(130);
         table->setShowGrid(false);
         table->verticalHeader()->hide();
+        table->verticalHeader()->setMinimumSectionSize(28);
         table->verticalHeader()->setDefaultSectionSize(36);
         table->horizontalHeader()->setMinimumSectionSize(min_history_width);
         table->horizontalHeader()->setSectionsMovable(false);

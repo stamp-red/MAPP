@@ -5,7 +5,7 @@
 namespace desktop {
 // Both tables keep their selection. Only the cell receiving keyboard input
 // gets this outline, using the foreground for its current background.
-class FocusDelegate final : public QStyledItemDelegate {
+class FocusDelegate : public QStyledItemDelegate {
   public:
     using QStyledItemDelegate::QStyledItemDelegate;
     void paint(QPainter* painter, const QStyleOptionViewItem& option,
