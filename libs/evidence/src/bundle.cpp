@@ -1,4 +1,5 @@
 #include "mapp/bundle.hpp"
+#include "comparison.hpp"
 #include "mapp/input.hpp"
 #include "mapp/utf8.hpp"
 
@@ -104,14 +105,21 @@ Serialization serialize(const ApprovedLines& selection) {
         }
     }
 
+    const auto measured = detail::measure(selection.left, selection.right);
+    if (const auto* error = std::get_if<SerializeError>(&measured))
+        return *error;
+    const auto [left, right, retained] = std::get<detail::Counts>(measured);
+    return encode(selection, result_text(left, right, retained));
+}
+
+std::variant<detail::Counts, SerializeError>
+detail::measure(std::optional<std::string_view> first, std::optional<std::string_view> second) {
     constexpr ComparisonLimits limits{max_member_bytes, max_sequence_lines,
                                       (max_sequence_lines + 1) * (max_sequence_lines + 1)};
     // Validate all included text before offering a summary for a missing side.
     // A present, empty sequence is distinct from an absent Source.
-    const auto left =
-        selection.left ? parse_lines(Side::left, *selection.left, limits) : ParsedInput{Source{}};
-    const auto right = selection.right ? parse_lines(Side::right, *selection.right, limits)
-                                       : ParsedInput{Source{}};
+    const auto left = first ? parse_lines(Side::left, *first, limits) : ParsedInput{Source{}};
+    const auto right = second ? parse_lines(Side::right, *second, limits) : ParsedInput{Source{}};
     for (const auto* input : {&left, &right}) {
         if (const auto* error = std::get_if<InputFailure>(input)) {
             switch (error->reason) {
@@ -134,6 +142,6 @@ Serialization serialize(const ApprovedLines& selection) {
     const auto* exact = std::get_if<ExactAlignment>(&comparison);
     if (!exact)
         return SerializeError::incomplete_comparison;
-    return encode(selection, result_text(a->size(), b->size(), exact->choices.size()));
+    return Counts{a->size(), b->size(), exact->choices.size()};
 }
 } // namespace mapp::evidence

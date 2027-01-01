@@ -80,6 +80,24 @@ Send a summary as plain text. It contains neither source sequence and cannot be 
 
 Run `cmake --build --preset core-debug --target test_bundle_export` and `ctest --preset core-debug -R '^bundle_export$' --no-tests=error` for the [delivery checks](../tests/bundle_export.cpp).
 
+## Review a redacted comparison
+
+Suppose two fictional delivery records differ only in their shipping option. Comparing that field locally finds a difference. Withhold the right option and the recipient can no longer check the claim. Lines v1 requires both complete fields. Treat a redacted field as absent, even if a viewer draws a placeholder for it.
+
+| Audience | What they see after redaction |
+| --- | --- |
+| Local reviewer | The original comparison differs. The recipient comparison is incomplete because required input is missing. |
+| Recipient of an explicitly chosen summary | The right sequence is missing, independent recomputation is unavailable and the conclusion is unknown. The local finding and counts stay private. |
+
+Use one [`ExportReview`](../libs/evidence/include/mapp/export_review.hpp) per recipient.
+
+1. Call `prepare(selection, mode)` on every edit. Keep the locally available text in the frozen selection and use `Disclosure::omit` to withhold a field. The review runs the same Lines v1 calculation as the serializer. Only approved fields enter the recipient comparison.
+2. Show `explanation()` locally alongside the candidate. A reproducible request with missing evidence has no approvable bytes. Selecting summary requires a new review. A complete but empty field remains a real input.
+3. Pass the exact preview the reviewer saw to `approve`. Preparing a replacement invalidates the previous decision even if the new output looks identical. Call `invalidate()` on cancellation or a recipient switch.
+4. Immediately before publication, call `approved_bytes(current, mode)`. This rechecks the approved inputs, commentary, mode, profile and local comparison. A mismatch clears approval. Only the returned bytes belong in the recipient document.
+
+Run `cmake --build --preset core-debug --target test_bundle_review` and `ctest --preset core-debug -R '^bundle_review$' --no-tests=error` for the [synthetic review checks](../tests/bundle_review.cpp).
+
 ## Recompute the result
 
 1. Split each text at LF or CRLF, consuming the longest terminator. Emit the content of each terminated line, even when empty, then any nonempty suffix. Preserve lone CR, case, spacing, a leading BOM, Unicode composition and repeats. Compare line content by exact UTF-8 bytes.
