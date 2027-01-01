@@ -900,6 +900,19 @@ void ProxyPage::applyHistory(const QJsonObject& value) {
             history->setFocus();
             jumpExchange = 0;
         }
+    } else {
+        // The bounded live projection can evict the selected exchange while
+        // retaining the same row count. Clear its current index as well as the
+        // visible comparison, so the next refresh cannot select a new row by
+        // reusing the evicted row's index.
+        if (jumpExchange) {
+            jumpExchange = 0;
+            setMessage("The requested exchange is not available in the recent desktop history view.");
+        }
+        const QSignalBlocker blocker(history);
+        history->clearSelection();
+        history->setCurrentCell(-1, -1);
+        showHistoryComparison(-1);
     }
 }
 

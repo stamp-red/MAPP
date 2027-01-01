@@ -140,6 +140,12 @@ message capture await MAP-190.
 listener, authorized synthetic client, and owned origin. It verifies edit,
 forward, drop, paired live history, display limits, expiry, Stop, project
 switch, and child failure. Run it with Qt 6.5+ and the desktop CMake option;
-the required Linux and Windows jobs also run it from a fresh Desktop install
-layout. Offscreen Qt testing proves control behavior and rendered widgets,
-while a native display session remains a separate visual check.
+`desktop_proxy_installed_e2e` additionally exercises a fresh Desktop install
+when `MAPP_DESKTOP_SMOKE=ON`: it runs the installed `mapp_desktop --smoke`, then
+runs the linked Qt Workspace test from that install's `bin` directory against
+the installed sibling `mapp`. The keyboard-driven forwarding flow runs through
+the linked Workspace test, not the installed desktop process. Core-only CI
+does not run these Qt tests; platform acceptance requires the separate
+desktop-enabled Linux and Windows checks. Offscreen Qt testing proves control
+behavior and rendered widgets, while a native display session remains a
+separate visual check.

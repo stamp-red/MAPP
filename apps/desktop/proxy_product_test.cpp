@@ -116,6 +116,7 @@ class DesktopProxyProductTest final : public QObject {
   private slots:
     void ownedClientKeyboardHistoryAndLifecycle();
     void shortPausedViewLifetime();
+    void historyProjectionRolloverClearsEvictedSelection();
 };
 
 void DesktopProxyProductTest::shortPausedViewLifetime() {
@@ -150,6 +151,66 @@ void DesktopProxyProductTest::shortPausedViewLifetime() {
     history->setCurrentCell(0, 0);
     QVERIFY(controller->findChild<QLabel*>("proxyHistoryDetails")->text().contains(
         "duration 12.75 ms"));
+}
+
+void DesktopProxyProductTest::historyProjectionRolloverClearsEvictedSelection() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    Preferences prefs(root.filePath("settings.json"));
+    Workspace workspace(prefs);
+    workspace.findChild<QTabWidget*>("mainWorkspaceTabs")->setCurrentIndex(1);
+    auto* controller = workspace.findChild<ProxyPage*>("proxyWorkspace");
+    QVERIFY(controller);
+    auto* history = controller->findChild<QTableWidget*>("proxyHttpHistory");
+    auto* details = controller->findChild<QLabel*>("proxyHistoryDetails");
+    auto* comparison = controller->findChild<QTableView*>("comparison");
+    QVERIFY(history && details && comparison);
+
+    const auto projection = [](int first) {
+        QJsonArray rows;
+        for (int id = first; id < first + 16; ++id) {
+            rows.append(QJsonObject{{"id", id}, {"connection_id", id},
+                                    {"scheme", "http"}, {"protocol", "HTTP/1.1"},
+                                    {"destination", "127.0.0.1:1234"},
+                                    {"started_ms", id}, {"duration_ms", 1.25},
+                                    {"original_request", QJsonObject{{"method", "GET"},
+                                                                     {"target", QString("/rollover-%1").arg(id)}}},
+                                    {"outcome", "complete"}});
+        }
+        return QJsonObject{{"rows", rows}, {"visible", 16}, {"retained", first + 15},
+                           {"display_limited", first > 1}};
+    };
+    controller->applyHistory(projection(1));
+    QCOMPARE(history->rowCount(), 16);
+    history->setCurrentCell(0, 0);
+    QVERIFY(details->text().contains("/rollover-1"));
+    QVERIFY(comparison->model()->rowCount() > 0);
+
+    controller->applyHistory(projection(2));
+    QCOMPARE(history->rowCount(), 16);
+    QCOMPARE(history->currentRow(), -1);
+    QVERIFY(history->selectedItems().isEmpty());
+    QVERIFY(details->text().startsWith("Select an HTTP row"));
+    QCOMPARE(comparison->model()->rowCount(), 0);
+    QCOMPARE(controller->findChild<QPlainTextEdit*>("profileA")->toPlainText(), "");
+    QCOMPARE(controller->findChild<QPlainTextEdit*>("profileB")->toPlainText(), "");
+
+    // A repeated refresh must not rebind the old row index to a new exchange.
+    controller->applyHistory(projection(2));
+    QCOMPARE(history->currentRow(), -1);
+    QCOMPARE(comparison->model()->rowCount(), 0);
+    controller->jumpExchange = 1;
+    controller->applyHistory(projection(2));
+    QCOMPARE(controller->jumpExchange, qint64(0));
+    QCOMPARE(history->currentRow(), -1);
+    QVERIFY(controller->findChild<QLabel*>("proxyMessage")->text().contains(
+        "not available in the recent desktop history view"));
+    history->setCurrentCell(8, 0); // Exchange 10 remains visible on the next rollover.
+    QVERIFY(details->text().contains("/rollover-10"));
+    controller->applyHistory(projection(3));
+    QCOMPARE(history->item(history->currentRow(), 0)->data(Qt::UserRole)
+                 .toJsonObject().value("id").toInteger(), qint64(10));
+    QVERIFY(details->text().contains("/rollover-10"));
 }
 
 void DesktopProxyProductTest::ownedClientKeyboardHistoryAndLifecycle() {
@@ -357,6 +418,20 @@ void DesktopProxyProductTest::ownedClientKeyboardHistoryAndLifecycle() {
     QVERIFY(page->findChild<QLabel*>("proxyHistoryDetails")->text().contains(
         "/same-client-second"));
     QTRY_COMPARE_WITH_TIMEOUT(origin.received.size(), 3, 5000);
+    // Revisit the earlier exchange using the actual captured rows. A
+    // connection-ID jump would incorrectly choose the later exchange here.
+    QJsonArray capturedRows;
+    for (int row = 0; row < history->rowCount(); ++row)
+        capturedRows.append(history->item(row, 0)->data(Qt::UserRole).toJsonObject());
+    auto* activePage = qobject_cast<ProxyPage*>(page);
+    QVERIFY(activePage);
+    activePage->jumpExchange = firstExchange;
+    activePage->applyHistory(QJsonObject{{"rows", capturedRows},
+                                         {"visible", capturedRows.size()}});
+    QCOMPARE(history->item(history->currentRow(), 0)->data(Qt::UserRole)
+                 .toJsonObject().value("id").toInteger(), firstExchange);
+    QVERIFY(page->findChild<QLabel*>("proxyHistoryDetails")->text().contains(
+        "/same-client-first"));
 
     views->setCurrentIndex(0);
     QTcpSocket cancelled;
