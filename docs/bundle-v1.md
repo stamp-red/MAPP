@@ -113,7 +113,7 @@ Run `cmake --build --preset core-debug --target test_bundle_packet` and `ctest -
 
 After [review](#review-a-redacted-comparison), call [`render_report(review, current, mode)`](../libs/evidence/include/mapp/report.hpp) to get a standalone UTF-8 HTML document. It calls `approved_bytes` before rendering. If the approval is missing or stale, it returns no document. Only the approved export supplies content. The local explanation stays private.
 
-The first heading asks whether the ordered lines agree. The answer and limits precede the approved result. A reproducible report includes both sequences. A summary excludes both, even if they were available for the comparison. With a missing input the conclusion is **unknown**. Reviewed commentary appears separately. All supplied text stays literal, with a zero byte shown as `\x00`. Keep the original bundle for exact bytes and independent checks.
+The first heading asks whether the ordered lines agree. The answer and limits precede the approved result. A reproducible report includes both sequences. A summary excludes both, even if they were available for the comparison. With a missing input the conclusion is **unknown**. Reviewed commentary appears separately. Supplied text is inert, with a zero byte shown as `\x00`. Keep the original bundle for exact bytes and independent checks.
 
 Generate two fictional delivery reports from the repository root.
 
@@ -128,6 +128,26 @@ build/core-debug/test_bundle_report redacted > build/redacted-report.html
 Open either file locally while offline. Use **Tab** and **Shift+Tab** to move between links and **Enter** to jump to a heading. **Back to question** returns to the start. In the first example, the delivery option changed from Express to Pickup. In the second, the right sequence is missing. Neither the delivery options nor the local difference should appear.
 
 The [HTML checks](../tests/bundle_report.py) inspect the heading order, internal links, resource policy, escaped content and omissions. With a Qt desktop build, run `QT_QPA_PLATFORM=offscreen build/ui/apps/desktop/test_desktop offlineReport` (adjust the build path as needed). The [keyboard test](../apps/desktop/test.cpp) follows the links in both modes and counts resource requests. Expect zero. In a browser's Network panel, reloading the local file and following its links should show no external requests.
+
+## Print a reviewed report
+
+Use the same approved [offline report](#read-an-offline-report) for screen and print. The answer stays with the scope, missing-input warning, source references and approved result. In a reproducible report, read `left.txt` before `right.txt`. Each table gives the one-based line number, literal value and terminator. An empty row with LF differs from an empty file. Commentary follows the tables only when approved.
+
+Print styles request light paper, repeating table headings, unsplit short rows and page numbers. Pagination and page counters depend on the print engine. Check print preview before sharing and turn off browser-added headers and footers that could include a local path. Keep the approved bundle to verify the result independently.
+
+For a UTF-8 alternative pass `ReportFormat::plain_text` as the fourth argument to `render_report`. Supply the same export mode and current selection. The text version labels every row with its filename, ordinal and ending. A line beginning with `| ` belongs to reviewed commentary. Both formats show backslashes as `\\` and ASCII control bytes as `\xNN`, preserving line feeds between commentary lines. Neither format recovers omitted text when the approval covers only a summary.
+
+Generate these examples with the [test executable](../tests/bundle_report.cpp) built above.
+
+```sh
+build/core-debug/test_bundle_report delivery text > build/delivery-report.txt
+build/core-debug/test_bundle_report redacted text > build/redacted-report.txt
+build/core-debug/test_bundle_report long > build/long-report.html
+build/core-debug/test_bundle_report long text > build/long-report.txt
+QT_QPA_PLATFORM=offscreen build/ui/apps/desktop/test_desktop offlineReport printReport
+```
+
+Compare the long example on screen, across print page boundaries and in plain text. Expect Before-1 through Before-256, then After-1 through After-256 with no private note. The [Qt check](../apps/desktop/test.cpp) compares all 512 rows by position in continuous and paginated layouts. It also checks the summary with a missing right sequence. This test covers Qt's document layout. Browser print preview, physical printers and assistive technology require separate checks.
 
 ## Recompute the result
 
