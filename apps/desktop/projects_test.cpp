@@ -170,6 +170,7 @@ class ProjectTest : public QObject {
     void diagnostics();
     void revisionBackup();
     void interruptedBackup();
+    void movedStorage();
     void inaccessibleRetention();
     void staleLargeImportDoesNotCrossProjects_data();
     void staleLargeImportDoesNotCrossProjects();
@@ -2346,6 +2347,96 @@ void ProjectTest::interruptedBackup() {
     QVERIFY(!validateBackup(next));
     QVERIFY(!saveBackup(newer, prefs, next));
     QCOMPARE(contents(next), bytes.left(bytes.size() - 1));
+}
+
+void ProjectTest::movedStorage() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    Preferences prefs(root.filePath("preferences.json"));
+    // Model a local sync mirror and a detachable backup folder, with no external service.
+    const auto mirror = root.filePath("mirror");
+    const auto renamed = root.filePath("renamed");
+    const auto volume = root.filePath("backups");
+    const auto detached = root.filePath("absent");
+    QVERIFY(QDir().mkdir(mirror));
+    QVERIFY(QDir().mkdir(volume));
+    const auto original = mirror + "/project.db";
+    const auto moved = renamed + "/project.db";
+    const auto conflict = renamed + "/conflicted copy.db";
+    const auto previous = volume + "/previous.mapp-backup";
+    const auto target = volume + "/new.mapp-backup";
+    mapp::Revision first;
+    {
+        mapp::Project file(QFile(original).filesystemFileName());
+        first = file.save(texts("ice", "snow")).value();
+        QVERIFY(saveBackup(file.backup(first), prefs, previous));
+    }
+    const auto backup = contents(previous);
+    QVERIFY(!backup.isEmpty());
+    Workspace w(prefs);
+    QVERIFY(w.openProject(original));
+    focus(w);
+    QTest::keyClick(history(w), Qt::Key_Down);
+    QCOMPARE(previewId(w), "snow");
+    w.closeProject();
+    QVERIFY(QDir().rename(mirror, renamed));
+    QVERIFY(QFile::copy(moved, conflict));
+    const auto copy = contents(conflict);
+    // The local copy now trails the renamed project by one revision.
+    {
+        mapp::Project file(QFile(moved).filesystemFileName(), mapp::Project::Open::existing);
+        QCOMPARE(file.save(texts("snow", "ice"))->number, first.number + 1);
+    }
+    QVERIFY(w.createProject(root.filePath("other.db")));
+    const auto other = state(w);
+    QVERIFY(!w.openProject(original));
+    QCOMPARE(state(w), other);
+    QVERIFY(!QFileInfo::exists(mirror));
+    QVERIFY(w.openProject(moved));
+    QCOMPARE(model(w).revision().project, first.project);
+    QCOMPARE(model(w).revision().number, first.number + 1);
+    auto* tabs = w.findChild<QTabBar*>("comparisonTabs");
+    QVERIFY(tabs);
+    QCOMPARE(tabs->count(), 2);
+    tabs->setCurrentIndex(0);
+    QCOMPARE(model(w).revision(), first);
+    QCOMPARE(history(w)->currentIndex().row(), 1);
+    QCOMPARE(previewId(w), "snow");
+    tabs->setCurrentIndex(1);
+    QCOMPARE(model(w).revision().number, first.number + 1);
+    const auto active = state(w);
+    QVERIFY(!w.openProject(conflict));
+    QVERIFY(w.statusBar()->currentMessage().contains("already open"));
+    QCOMPARE(state(w), active);
+
+    for (auto* action : w.findChildren<QAction*>())
+        if (action->text() == "Back up revision…")
+            action->trigger();
+    QTRY_VERIFY(QApplication::activeModalWidget());
+    auto* dialog = QApplication::activeModalWidget();
+    QCOMPARE(dialog->objectName(), "revisionBackup");
+    dialog->findChild<QLineEdit*>("backupDestination")->setText(target);
+    dialog->findChild<QCheckBox*>("privateBackup")->click();
+    auto* save = dialog->findChild<QPushButton*>("confirmBackup");
+    QVERIFY(save->isEnabled());
+    QVERIFY(QDir().rename(volume, detached));
+    save->click();
+    QVERIFY(dialog->findChild<QLabel*>("backupError")->isVisible());
+    QVERIFY(!validateBackup(previous));
+    QVERIFY(!QFileInfo::exists(volume));
+    QCOMPARE(state(w), active);
+    QVERIFY(QDir().rename(detached, volume));
+    QVERIFY(!QFileInfo::exists(target));
+    save->click();
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    QCOMPARE(contents(previous), backup);
+    const auto prior = validateBackup(previous);
+    const auto retried = validateBackup(target);
+    QVERIFY(prior && retried);
+    QCOMPARE(prior->number(), first.number);
+    QCOMPARE(retried->number(), first.number + 1);
+    QCOMPARE(state(w), active);
+    QCOMPARE(contents(conflict), copy);
 }
 
 void ProjectTest::storageRetention() {

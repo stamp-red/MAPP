@@ -338,6 +338,18 @@ Run `build/ui/apps/desktop/test_projects comparisonTabs workspaceReset recovery`
 
 Run `ctest --test-dir build/ui -R '^desktop_projects$' --no-tests=error -V` on a display for cancellation, isolation, marker controls, reopening in a child process and invalid files.
 
+### Interrupted storage
+
+If a commit fails, restore free space or write access. Check the last committed revision before retrying. Keep any unsaved inputs available separately. **Recover last commit** replaces the displayed source, including unsaved edits.
+
+Close the project before renaming its folder. Open it at the new location and check the project ID, revision and selected row. Opening the old path leaves the active project in place. If a synchronization service creates conflicting copies, pause synchronization, preserve both copies and inspect one at a time in a trusted local folder. Copies can have the same ID while containing different revisions. Local writer locks cannot reconcile changes on other machines.
+
+If a backup folder disappears, check the volume and destination before retrying. The dialog keeps the selected revision. Reconnect the volume or choose a new path and validate the saved backup.
+
+Run `ctest --preset core-debug -R '^project$' -V` for the write failure and retry. A test-only SQLite virtual filesystem lets the database grow by 64 KiB before returning `SQLITE_FULL` during a 256 KiB write. The writer and a separate reader must still see only the previous revision. Reopening with normal storage and retrying once must add exactly one revision, including the skipped ordinal and rebuilt indexes.
+
+Run `build/ui/apps/desktop/test_projects movedStorage interruptedBackup` for folder renames, a conflicting copy, a missing backup destination and a short write. The tests use temporary local folders to model these events. They never fill the host disk, disconnect hardware or run a synchronization service.
+
 ### Revision backups
 
 1. Choose **Project → Back up revision** and select a committed revision. The preview freezes that revision and its notebook results at selection time. It includes rows hidden by filters, approved original bytes, skipped positions and the eviction count. Inspecting a project read-only also permits backup. Drafts, other revisions, live and event history, clipboard contents, preferences, saved searches, collections and layouts stay out.

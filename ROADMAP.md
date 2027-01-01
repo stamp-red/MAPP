@@ -399,7 +399,7 @@ Record the reference version, test data, platforms, expected result and observed
 - [x] [MAP-139] **M3** · Support explicit copy actions with a plain-text preview, field exclusions and a warning for user-written content. [Review clipboard text](docs/desktop.md#review-clipboard-text)
 - [x] [MAP-140] **M3** · Offer a minimal diagnostic file with versions, counts and reason codes. Explain omissions before the user saves it. [Review diagnostics](docs/desktop.md#review-diagnostics)
 - [x] [MAP-141] **M3** · Provide on-demand backup, validation and restore without overwriting an open project. Identify backups separately from portable evidence. [Revision backups](docs/desktop.md#revision-backups)
-- [ ] [MAP-142] **M3** · Exercise write failures, renamed project folders and missing backup volumes, including project files in synchronized folders.
+- [x] [MAP-142] **M3** · Exercise write failures, renamed project folders and missing backup volumes, including project files in synchronized folders. [Interrupted storage](docs/desktop.md#interrupted-storage)
 - [ ] [MAP-143] **M4** · Document local paths, defaults, retention changes, diagnostics, clipboard behavior, backups, deletion and third-party folder synchronization before desktop distribution.
 - [ ] [MAP-144] **M4** · Extend the early marker corpus through the real desktop, diagnostic and export surfaces, including crash recovery and stale background jobs.
 
