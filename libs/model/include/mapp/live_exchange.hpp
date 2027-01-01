@@ -135,6 +135,12 @@ class LiveCapture {
   public:
     virtual ~LiveCapture() = default;
     virtual std::uint64_t start(LiveExchangeStart request) = 0;
+    // The H2 client stream is admitted before its separately authorized
+    // origin dial. Commit one verified ALPN/stream refinement before sending
+    // origin request bytes; an unfinished row keeps unknown hop metadata.
+    virtual void origin_negotiated(std::uint64_t id, LiveHopProtocol protocol,
+                                   std::uint32_t stream_id,
+                                   LiveNormalization normalization) = 0;
     // Refine the admitted original request as body bytes arrive. The method,
     // target and headers are immutable; only monotonic body accounting moves.
     virtual void request_observed(std::uint64_t id, LiveBody body) = 0;

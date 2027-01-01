@@ -1136,6 +1136,19 @@ LiveExchange Project::update_live(const LiveExchange& exchange) {
     const auto prior = journal_row(db, proposed.id);
     auto prior_start = prior.start;
     prior_start.original_request.body = proposed.start.original_request.body;
+    const bool negotiated_hop =
+        prior.start.protocol == "HTTP/2" &&
+        prior.start.origin_protocol == LiveHopProtocol::unknown &&
+        prior.start.client_stream_id > 0 &&
+        proposed.start.origin_protocol != LiveHopProtocol::unknown &&
+        !prior.transmitted_request && !prior.received_response &&
+        !prior.delivered_response && !proposed.transmitted_request &&
+        !proposed.received_response && !proposed.delivered_response;
+    if (negotiated_hop) {
+        prior_start.origin_protocol = proposed.start.origin_protocol;
+        prior_start.origin_stream_id = proposed.start.origin_stream_id;
+        prior_start.normalization = proposed.start.normalization;
+    }
     require(prior_start == proposed.start &&
             can_refine(prior.start.original_request, proposed.start.original_request) &&
             prior.outcome == LiveOutcome::in_flight &&

@@ -57,6 +57,23 @@ std::uint64_t LiveHistory::start(LiveExchangeStart request) {
     return id;
 }
 
+void LiveHistory::origin_negotiated(std::uint64_t id, LiveHopProtocol protocol,
+                                    std::uint32_t stream_id,
+                                    LiveNormalization normalization) {
+    std::lock_guard guard{mutex_};
+    auto& row = find_open(id);
+    if (row.start.protocol != "HTTP/2" ||
+        protocol == LiveHopProtocol::unknown ||
+        row.start.origin_protocol != LiveHopProtocol::unknown ||
+        row.transmitted_request || row.received_response || row.delivered_response)
+        throw ProjectError{};
+    auto proposed = row;
+    proposed.start.origin_protocol = protocol;
+    proposed.start.origin_stream_id = stream_id;
+    proposed.start.normalization = normalization;
+    row = project_.update_live(proposed);
+}
+
 void LiveHistory::request_transmitted(std::uint64_t id, LiveRequest request) {
     std::lock_guard guard{mutex_};
     auto& row = find_open(id);

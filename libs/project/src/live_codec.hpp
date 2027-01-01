@@ -137,8 +137,14 @@ inline void sanitize(LiveExchange& row) {
     check(row.start.origin_protocol <= LiveHopProtocol::http_2 &&
           row.start.normalization <= LiveNormalization::h2_to_h1);
     if (row.start.origin_protocol == LiveHopProtocol::unknown) {
-        // MXL1/2 could store any safe protocol label and no per-hop evidence.
-        check(row.start.client_stream_id == 0 && row.start.origin_stream_id == 0 &&
+        // MXL1/2 could store another safe label with no hop evidence. MXL3
+        // can also durably admit an H2 client stream before its origin dial.
+        const bool provisional_h2 = client_h2 && row.start.client_stream_id > 0 &&
+            row.start.client_stream_id <=
+                static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()) &&
+            row.start.client_stream_id % 2 == 1;
+        check((row.start.client_stream_id == 0 || provisional_h2) &&
+              row.start.origin_stream_id == 0 &&
               row.start.normalization == LiveNormalization::unknown);
     } else {
         check(row.start.protocol == "HTTP/1.1" || client_h2);
