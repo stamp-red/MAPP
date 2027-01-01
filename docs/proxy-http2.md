@@ -22,12 +22,20 @@ History uses MXL3 **normalized message projections**, not raw HPACK, TLS, or
 HTTP/2 frame octets. Typed method, target, scheme, destination, client stream
 ID, origin stream ID, hop protocols, and normalization describe each exchange.
 The original regular-header list does not invent an H2 `Host`; an H1 origin
-projection includes the synthesized `Host` actually sent. Terminal trailer
-fields are forwarded, but H2 message projections do not persist their names
-and values as separate revisions. Use the owned endpoint transcript and client
-peer for trailer verification. Body `omitted_by_policy` with a complete outcome means
-network transfer completed while body bytes were not retained; an
-`incomplete_transfer` body or incomplete outcome indicates a different result.
+projection includes the synthesized `Host` field with its value redacted.
+Terminal trailer fields are forwarded, but H2 message projections do not
+persist their names and values as separate revisions. Use the owned endpoint
+transcript and client peer for trailer verification. Body `omitted_by_policy`
+with a complete outcome means network transfer completed while body bytes
+were not retained; an `incomplete_transfer` body or incomplete outcome
+indicates a different result.
+
+The client H2 `:authority` is validated against the authenticated CONNECT
+authority and project route before an origin request. Its value is deliberately
+not retained in the original or transmitted message projection, just as a
+regular `Host` value is redacted. `destination` identifies the approved pinned
+numeric endpoint, not the client's logical authority. A saved history row
+therefore cannot reconstruct the exact `:authority` field from the H2 wire.
 
 The H2 path requires TLS ALPN and the existing loopback client credential,
 verified origin certificate, destination pin, project scope, and explicit

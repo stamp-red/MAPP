@@ -430,8 +430,11 @@ void client(const char* proxy_port, const char* origin_port,
                mode == "client-h2-trailers" ? "/with-trailer" :
                mode == "client-bad-origin-length" ? "/bad-length" :
                mode == "client-overflow-length" ? "/bad-request-length" :
+               mode == "client-route-excluded" ? "/excluded" :
                slow_flow ? "/large-binary" : "/ok",
-        authority, {}, false,
+        mode == "client-wrong-authority"
+            ? std::string("synthetic-secret.invalid:") + origin_port : authority,
+        {}, false,
         mode == "client-overflow-length" ? "18446744073709551616" : "");
     if (slow_flow)
         peer.slow_stream_id = first;
@@ -505,7 +508,11 @@ void client(const char* proxy_port, const char* origin_port,
         const bool denied_length = mode == "client-overflow-length" && id == first &&
                                    (stream.status == "400" || stream.status == "413") &&
                                    stream.body.empty();
-        if (!local_failure && !denied_length &&
+        const bool denied_scope = (mode == "client-wrong-authority" ||
+                                   mode == "client-route-excluded") && id == first &&
+                                  (stream.status == "400" || stream.status == "403") &&
+                                  stream.body.empty();
+        if (!local_failure && !denied_length && !denied_scope &&
             ((stream.status != "200" && stream.status != "202") || stream.body.empty()))
             throw std::runtime_error("owned HTTP/2 response mismatch stream " +
                                      std::to_string(id) + " status " + stream.status +
@@ -546,7 +553,9 @@ int main(int argc, char** argv) {
                   std::string_view(argv[1]) == "client-trailers" ||
                   std::string_view(argv[1]) == "client-h2-trailers" ||
                   std::string_view(argv[1]) == "client-bad-origin-length" ||
-                  std::string_view(argv[1]) == "client-overflow-length"))
+                  std::string_view(argv[1]) == "client-overflow-length" ||
+                  std::string_view(argv[1]) == "client-wrong-authority" ||
+                  std::string_view(argv[1]) == "client-route-excluded"))
             client(argv[2], argv[3], argv[4], argv[5], argv[1]);
         else
             throw std::runtime_error("usage: proxy-h2-peer origin cert key | client proxy_port origin_port token_file ca_file");

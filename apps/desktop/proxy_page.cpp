@@ -955,6 +955,8 @@ void ProxyPage::showHistoryComparison(int row) {
     if (const auto normalization = value.value("normalization").toString();
         !normalization.isEmpty() && normalization != "none")
         metadata += "  ·  " + normalization;
+    if (value.value("protocol").toString() == "HTTP/2")
+        metadata += "  ·  :authority value not retained";
     const auto source = QStringList{metadata} +
                         messageLines(value.value("original_request").toObject(), false) +
                         QStringList{""} +

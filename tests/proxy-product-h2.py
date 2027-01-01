@@ -590,6 +590,58 @@ with product.product_directory() as temp, product.fixture.OriginFixture(
         print('H2_OVERFLOW_LENGTH_DENIED_PASS', flush=True)
 
 with product.product_directory() as temp, product.fixture.OriginFixture(
+        'portable-h2-authority-scope', 'inspection_origin_valid') as owned_scope:
+    token = temp / 'token.txt'
+    token.write_text(product.TOKEN, encoding='ascii')
+    product.secure_token_file(token)
+    port = owned_scope.port('https')
+    scope = product.private_scope_file(temp, (
+        f'deny-h2-path route request exclude localhost {port} /excluded GET * *',
+    ))
+    project = temp / 'authority-scope.db'
+    with product.ProductProxy(project, token, owned_scope,
+                              temp / 'ca', temp / 'public-ca.crt',
+                              roles['trust_certificate'], scope_file=scope) as proxy:
+        assert owned_scope.accepted_connections('https') == 0
+        for mode, denied_status in (('client-wrong-authority', '400'),
+                                    ('client-route-excluded', '403')):
+            with client(proxy, port, token, temp / 'public-ca.crt',
+                        expected_status={1: denied_status, 3: '200'},
+                        mode=mode) as (peer_rows, peer_output):
+                by_stream = {int(row[1]): row for row in peer_rows}
+                assert by_stream[1][3:] == ['0', digest(b'')] and \
+                       by_stream[3][3:] == ['4', digest(b'\x00\xffOK')], peer_output
+                rows = history(proxy, 1 if mode == 'client-wrong-authority' else 2)
+            assert all(row['client_stream_id'] == 3 and
+                       row['original_request']['target'] == '/binary' and
+                       row['outcome'] == 'complete' for row in rows), rows
+            assert [entry.request_line for entry in
+                    owned_scope.transcript.snapshot()] == [
+                        b'POST /binary HTTP/1.1\r\n'] * len(rows)
+            # Each client first verifies one CONNECT origin. Only its allowed
+            # sibling stream may open one additional per-stream origin socket.
+            assert owned_scope.accepted_connections('https') == 2 * len(rows)
+        assert proxy.command('STATUS', 'status')['route_excluded'] == 1
+        assert f'localhost:{port}' not in json.dumps(rows)
+        proxy.command('STOP', 'stopped')
+        revision = proxy.command('FREEZE', 'frozen')['revision']
+    reopened = subprocess.run(
+        [product.MAPP, 'proxy', 'reopen', '--project', str(project),
+         '--revision', str(revision)], text=True, capture_output=True, timeout=10)
+    assert reopened.returncode == 0 and \
+           json.loads(reopened.stdout)['rows'] == rows, reopened.stderr
+    saved_output = ('\n'.join(proxy.output) + proxy.stderr + reopened.stdout +
+                    reopened.stderr).encode('utf-8')
+    project_files = list(temp.glob('authority-scope.db*'))
+    assert project_files
+    for authority in (f'synthetic-secret.invalid:{port}', f'localhost:{port}'):
+        encoded = authority.encode('ascii')
+        assert encoded not in saved_output
+        assert all(encoded not in path.read_bytes() for path in project_files)
+    print('H2_AUTHORITY_SCOPE_DENIED_PASS',
+          [row['client_stream_id'] for row in rows], flush=True)
+
+with product.product_directory() as temp, product.fixture.OriginFixture(
         'portable-h2-response-edit', 'inspection_origin_valid') as owned_response:
     token = temp / 'token.txt'
     token.write_text(product.TOKEN, encoding='ascii')
