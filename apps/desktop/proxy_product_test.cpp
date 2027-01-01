@@ -443,7 +443,22 @@ void DesktopProxyProductTest::ownedWebSocketHistoryAndPrivacy() {
             press(page->findChild<QPushButton*>("proxyDrop"));
             QTRY_COMPARE_WITH_TIMEOUT(queued->rowCount(), 0, 5000);
             QTRY_VERIFY_WITH_TIMEOUT(history->rowCount() >= 5, 10000);
-            QCOMPARE(history->item(history->rowCount() - 1, 7)->text(), "dropped");
+            const auto droppedId = history->item(history->rowCount() - 1, 0)->text();
+            QVERIFY(!droppedId.isEmpty());
+            const auto droppedRow = [history, droppedId] {
+                for (int row = 0; row < history->rowCount(); ++row) {
+                    if (history->item(row, 0) && history->item(row, 0)->text() == droppedId)
+                        return row;
+                }
+                return -1;
+            };
+            const auto droppedOutcome = [history, droppedRow] {
+                const int row = droppedRow();
+                return row >= 0 ? history->item(row, 7)->text() : QString("missing-row");
+            };
+            // Queue removal and the journal's terminal update arrive in separate polls.
+            QTRY_COMPARE_WITH_TIMEOUT(droppedOutcome(), QString("dropped"), 5000);
+            QCOMPARE(history->item(droppedRow(), 3)->text(), QString("client-to-origin"));
             QCOMPARE(received.size(), 2);
         }
         client.disconnectFromHost();
