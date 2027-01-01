@@ -75,7 +75,7 @@ target_sources(mapp_evidence PRIVATE libs/evidence/src/frame.cpp libs/evidence/s
 target_sources(mapp_evidence PRIVATE libs/evidence/src/verify.cpp)
 target_sources(mapp_evidence PRIVATE libs/evidence/src/report.cpp)
 
-add_library(mapp_proxy STATIC libs/proxy/src/listener.cpp libs/proxy/src/access.cpp
+add_library(mapp_proxy STATIC libs/proxy/src/listener.cpp libs/proxy/src/h2_wire.cpp libs/proxy/src/access.cpp
     libs/proxy/src/ca.cpp libs/proxy/src/scope.cpp libs/proxy/src/upstream.cpp
     libs/proxy/src/credential_store.cpp)
 target_include_directories(mapp_proxy PUBLIC libs/proxy/include)
