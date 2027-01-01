@@ -32,6 +32,102 @@ template <class F> void rejected(F operation) {
     check(false);
 }
 
+// One writer in this test process gets a bounded database file. Let the host VFS
+// do the real page and journal I/O, including rollback after SQLITE_FULL.
+struct TestVolume final : sqlite3_vfs {
+    struct Pages final : sqlite3_io_methods {
+        const sqlite3_io_methods* host = nullptr;
+        sqlite3_int64 original = 0;
+        mutable bool grew = false, full = false;
+    } pages{};
+    sqlite3_vfs* host = sqlite3_vfs_find(nullptr);
+
+    explicit TestVolume(const std::filesystem::path& file) {
+        check(host != nullptr);
+        pages.original = static_cast<sqlite3_int64>(std::filesystem::file_size(file));
+        static_cast<sqlite3_vfs&>(*this) = *host;
+        zName = "mapp-test-volume";
+        pNext = nullptr;
+        xOpen = [](sqlite3_vfs* vfs, const char* name, sqlite3_file* handle, int flags, int* out) {
+            auto& volume = *static_cast<TestVolume*>(vfs);
+            const auto rc = volume.host->xOpen(volume.host, name, handle, flags, out);
+            if (rc != SQLITE_OK || !(flags & SQLITE_OPEN_MAIN_DB) ||
+                !(flags & SQLITE_OPEN_READWRITE) || volume.pages.host)
+                return rc;
+            auto& pages = volume.pages;
+            pages.host = handle->pMethods;
+            static_cast<sqlite3_io_methods&>(pages) = *pages.host;
+            pages.xWrite = [](sqlite3_file* f, const void* data, int length, sqlite3_int64 start) {
+                const auto& io = *static_cast<const Pages*>(f->pMethods);
+                if (start + length > io.original + 64 * 1024) {
+                    io.full = true;
+                    return SQLITE_FULL;
+                }
+                const auto result = io.host->xWrite(f, data, length, start);
+                if (result == SQLITE_OK && start + length > io.original)
+                    io.grew = true;
+                return result;
+            };
+            handle->pMethods = &pages;
+            return rc;
+        };
+        check(sqlite3_vfs_register(this, 1) == SQLITE_OK);
+    }
+    TestVolume(const TestVolume&) = delete;
+    TestVolume& operator=(const TestVolume&) = delete;
+    ~TestVolume() {
+        sqlite3_vfs_unregister(this);
+    }
+};
+
+void interrupted_storage(const std::filesystem::path& path) {
+    har::Snapshot prior;
+    prior.rows = {{1, "GET", "delivery", 200, 1, har::MediaType::text_plain,
+                   har::BodyState::present, "original"}};
+    auto candidate = prior;
+    candidate.rows[0].text = "retry-only";
+    candidate.rows.push_back({3, "GET", "delivery", 200, 2, har::MediaType::text_plain,
+                              har::BodyState::present, std::string(256 * 1024, 'x')});
+    candidate.skipped.push_back({2, har::Reason::excluded});
+    Revision first;
+    {
+        Project seed(path);
+        first = seed.save(prior).value();
+    }
+    auto unchanged = [&](const Project& file) {
+        check(file.revisions() == std::vector{first} && file.latest() == first);
+        check(file.load(first).rows == prior.rows);
+        check(file.find_text("retry-only").empty());
+        rejected([&] { (void)file.load({first.project, first.number + 1}); });
+    };
+    auto* normal = sqlite3_vfs_find(nullptr);
+    {
+        TestVolume volume(path);
+        Project writer(path, Project::Open::existing);
+        unchanged(writer);
+        rejected([&] { (void)writer.save(candidate); });
+        check(volume.pages.grew && volume.pages.full);
+        unchanged(writer);
+        Project reader(path, Project::Open::read_only);
+        unchanged(reader);
+    }
+    check(sqlite3_vfs_find(nullptr) == normal);
+    const Revision next{first.project, first.number + 1};
+    {
+        Project retry(path, Project::Open::existing);
+        unchanged(retry);
+        check(retry.save(candidate) == next);
+    }
+    Project reopened(path, Project::Open::read_only);
+    check(reopened.revisions() == std::vector{first, next} && reopened.latest() == next);
+    check(reopened.load(first).rows == prior.rows);
+    const auto saved = reopened.load(next);
+    check(saved.rows == candidate.rows && saved.skipped == candidate.skipped);
+    check(saved.route_ordinals.at("delivery") == std::vector<std::size_t>{1, 3});
+    check(reopened.find_text("retry-only") == std::vector<TextHit>{{next, 1, 0}});
+    std::cout << "SQLITE_FULL after page growth, rollback and single retry passed\n";
+}
+
 // Independent oracle: scan committed rows in source order and notes oldest first.
 std::vector<TextHit> scan_text(const Project& project, const std::vector<Revision>& revisions,
                                std::string_view literal) {
@@ -279,6 +375,8 @@ int main() {
     const auto dir = fs::path(
         "storage-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     check(fs::create_directory(dir));
+    interrupted_storage(dir / "quota.db");
+    check(fs::remove(dir / "quota.db"));
     text_index(dir / "search.db", dir / "separate.db");
     check(fs::remove(dir / "search.db") && fs::remove(dir / "separate.db"));
     check_writer(dir / "writer.db");
