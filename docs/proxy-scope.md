@@ -53,10 +53,12 @@ keeps the omission visible. Response-capture exclusion still delivers the
 origin response and keeps the admitted paired row, status, body byte counts,
 outcome, and an explicit `response_capture_excluded` marker. Its received and
 delivered response header lists are empty. The project journal saves that
-marker in its versioned live payload and can reopen older rows. The existing
-zero-retained-body privacy policy remains in force.
+marker in its versioned live payload and can reopen older rows. The HTTP
+body policy still retains zero bytes. WebSocket logical-message retention is
+a separate explicit opt-in described in the [WebSocket contract](proxy-websocket.md).
 
 An included interception decision can now enter the [bounded local queue](proxy-interception.md)
-when the listener's interception switch is on. Editing and desktop controls are
-later tasks. HTTP/2, WebSocket, and installed authenticated remote service
-ingress are separate roadmap gates.
+when the listener's interception switch is on. The local HTTP/2 and
+[WebSocket relay](proxy-websocket.md) apply those rules to their parsed
+messages. Installed authenticated remote service ingress is a separate
+roadmap gate.

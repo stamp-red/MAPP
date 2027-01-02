@@ -9,10 +9,12 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
 namespace {
 
@@ -30,6 +32,8 @@ struct ExhaustedCapture final : mapp::LiveCapture {
 
     std::atomic<bool> deny{false};
     std::atomic<bool> invalid_callback{false};
+    std::mutex ws_mutex;
+    std::vector<mapp::LiveWsMessage> ws_rows;
     std::uint64_t start(mapp::LiveExchangeStart) override {
         return deny.load() ? 0 : ++next;
     }
@@ -48,6 +52,12 @@ struct ExhaustedCapture final : mapp::LiveCapture {
     void finish(std::uint64_t id, mapp::LiveOutcome outcome, std::optional<double>) override {
         if (!id) invalid_callback = true;
         if (id == failed) incomplete = outcome == mapp::LiveOutcome::incomplete;
+    }
+    std::uint64_t ws_begin(mapp::LiveWsMessage) override { return ++next; }
+    void ws_finish(std::uint64_t id, mapp::LiveWsMessage message) override {
+        if (!id || message.id != id) invalid_callback = true;
+        std::lock_guard lock(ws_mutex);
+        ws_rows.push_back(std::move(message));
     }
 };
 
@@ -108,7 +118,9 @@ void print_status(const mapp::proxy::ListenerStatus& status, std::string_view pr
 } // namespace
 
 int main(int argc, char** argv) {
-    const bool reduced = argc == 7 && std::string_view(argv[2]) == "limits";
+    const bool ws_limits = argc == 7 && std::string_view(argv[2]) == "ws-limits";
+    const bool reduced = argc == 7 &&
+        (std::string_view(argv[2]) == "limits" || ws_limits);
     const bool inspect = reduced || (argc >= 3 && std::string_view(argv[2]) == "inspect");
     if ((!inspect && argc != 2 && argc != 3) || (inspect && argc != 7 && argc != 8)) {
         std::cerr << "usage: proxy-e2e-host <http-port> [<passthrough-port>] | "
@@ -207,6 +219,13 @@ int main(int argc, char** argv) {
         selector.path_prefix = "/paused";
         scope.intercept.rules.push_back({"queue", ScopePhase::request,
                                          ScopeAction::include, selector});
+        if (ws_limits) {
+            ScopeSelector ws_selector;
+            ws_selector.path_prefix = "/echo";
+            scope.intercept.rules.push_back({"ws-queue", ScopePhase::request,
+                                             ScopeAction::include, ws_selector});
+            config.websocket_retain_payload = true;
+        }
         config.scope = scope;
         config.capture = sink;
     }
@@ -234,6 +253,36 @@ int main(int argc, char** argv) {
                       << ' ' << sink->incomplete.load() << ' ' << s.body_refusals
                       << ' ' << s.capture_admission_failures << ' ' << sink->invalid_callback.load()
                       << std::endl;
+        } else if (ws_limits && command == "WS_ROWS") {
+            std::lock_guard lock(sink->ws_mutex);
+            std::cout << "WS_ROWS " << sink->ws_rows.size();
+            for (const auto& row : sink->ws_rows)
+                std::cout << ' ' << row.original_size << ',' << row.original_content.size()
+                          << ',' << static_cast<int>(row.original_availability)
+                          << ',' << row.transmitted_size << ',' << row.transmitted_content.size()
+                          << ',' << static_cast<int>(row.transmitted_availability)
+                          << ',' << static_cast<int>(row.outcome);
+            std::cout << std::endl;
+        } else if (ws_limits && command == "WS_INTERCEPT_OFF") {
+            if (!listener.set_interception(config.generation, false)) return 1;
+            std::cout << "OFF" << std::endl;
+        } else if (ws_limits && command == "WS_INTERCEPT_ON") {
+            if (!listener.set_interception(config.generation, true)) return 1;
+            std::cout << "ON" << std::endl;
+        } else if (ws_limits && command == "WS_EDIT_OVER_LIMIT") {
+            const auto items = listener.interceptions().pending;
+            if (items.size() != 1 || !items.front().websocket) return 1;
+            const auto result = listener.edit_interception(config.project_id, config.generation,
+                items.front().id, items.front().revision,
+                InterceptEdit{InterceptEditKind::replace_body, {}, std::string(17, 'x')});
+            if (result.error != InterceptEditError::resource_limit) return 1;
+            std::cout << "EDIT_REFUSED" << std::endl;
+        } else if (ws_limits && command == "WS_FORWARD") {
+            const auto items = listener.interceptions().pending;
+            if (items.size() != 1 || !items.front().websocket ||
+                !listener.decide_interception(config.generation, items.front().id,
+                                              InterceptDecision::forward)) return 1;
+            std::cout << "FORWARDED" << std::endl;
         } else if (reduced && (command == "DENY" || command == "ALLOW")) {
             sink->deny = command == "DENY";
             std::cout << "OK" << std::endl;

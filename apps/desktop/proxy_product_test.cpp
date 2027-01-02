@@ -3,6 +3,8 @@
 #include "workspace.hpp"
 
 #include <QApplication>
+#include <QCheckBox>
+#include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -25,6 +27,14 @@
 #include <QTableWidget>
 #include <QTimer>
 #include <QtTest>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 namespace {
 constexpr auto token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -122,6 +132,7 @@ class DesktopProxyProductTest final : public QObject {
     void ownedClientKeyboardHistoryAndLifecycle();
     void shortPausedViewLifetime();
     void historyProjectionRolloverClearsEvictedSelection();
+    void ownedWebSocketHistoryAndPrivacy();
 };
 
 void DesktopProxyProductTest::connectClientsAndProfileCleanup() {
@@ -212,6 +223,65 @@ void DesktopProxyProductTest::connectClientsAndProfileCleanup() {
     const auto second = clients->profilePath();
     QVERIFY(second != first);
     QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(second + "/launched.json"), 5000);
+    const auto port = page->clientSession.port;
+#ifdef _WIN32
+    // A Windows file handle without FILE_SHARE_DELETE makes profile cleanup
+    // fail while keeping this owned profile intact for explicit retry.
+    struct HoldProfileFile {
+        HANDLE file = INVALID_HANDLE_VALUE;
+        ~HoldProfileFile() { close(); }
+        void close() {
+            if (file != INVALID_HANDLE_VALUE) {
+                CloseHandle(file);
+                file = INVALID_HANDLE_VALUE;
+            }
+        }
+    } hold;
+    const auto userPath = second + "/user.js";
+    hold.file = CreateFileW(reinterpret_cast<LPCWSTR>(userPath.utf16()), GENERIC_READ,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                            FILE_ATTRIBUTE_NORMAL, nullptr);
+    QVERIFY(hold.file != INVALID_HANDLE_VALUE);
+#else
+    // A replaced profile root must be retained rather than followed or
+    // deleted. The original owned directory remains private for retry.
+    const auto moved = root.filePath("moved-owned-browser-profile");
+    QVERIFY(QDir().rename(second, moved));
+    QVERIFY(QFile::link(moved, second));
+    struct RestoreProfile {
+        QString path;
+        QString moved;
+        ~RestoreProfile() {
+            if (QFileInfo(path).isSymLink())
+                QFile::remove(path);
+            if (QFileInfo(moved).isDir())
+                QDir().rename(moved, path);
+        }
+    } restore{second, moved};
+    QVERIFY(QFileInfo(second).isSymLink());
+#endif
+    press(page->findChild<QPushButton*>("proxyStop"));
+    QTRY_COMPARE_WITH_TIMEOUT(page->state->text(), QString("Stopped"), 10000);
+    QCOMPARE(page->child.state(), QProcess::NotRunning);
+    QVERIFY(page->message->text().contains("profile retained"));
+    QTcpSocket closed;
+    closed.connectToHost(QHostAddress::LocalHost, port);
+    QTRY_COMPARE_WITH_TIMEOUT(closed.state(), QAbstractSocket::UnconnectedState, 5000);
+    QCOMPARE(closed.error(), QAbstractSocket::ConnectionRefusedError);
+    QCOMPARE(origin.received.size(), 1);
+    QVERIFY(!workspace.createProject(root.filePath("blocked.db")));
+    QVERIFY(!QFileInfo::exists(root.filePath("blocked.db")));
+    QCOMPARE(clients->profilePath(), second);
+#ifdef _WIN32
+    QVERIFY(QFileInfo(second).isDir());
+    hold.close();
+#else
+    QVERIFY(QFileInfo(second).isSymLink());
+    QVERIFY(QFileInfo(moved).isDir());
+    QVERIFY(QFile::remove(second));
+    QVERIFY(QDir().rename(moved, second));
+#endif
+    QVERIFY(clients->removeProfile());
     QVERIFY(workspace.createProject(root.filePath("two.db")));
     QVERIFY(!QFileInfo::exists(second));
     QVERIFY(!launch->isEnabled() && !test->isEnabled());
@@ -348,6 +418,223 @@ void DesktopProxyProductTest::historyProjectionRolloverClearsEvictedSelection() 
     QVERIFY(details->text().contains("/rollover-10"));
 }
 
+void DesktopProxyProductTest::ownedWebSocketHistoryAndPrivacy() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    QVERIFY(privatePath(root.path(), true));
+    const auto tokenPath = root.filePath("owned-ws-token.txt");
+    QFile tokenFile(tokenPath);
+    QVERIFY(tokenFile.open(QIODevice::WriteOnly));
+    QCOMPARE(tokenFile.write(token), qint64(64));
+    tokenFile.close();
+    QVERIFY(privatePath(tokenPath, false));
+
+    QTcpServer origin;
+    QVERIFY(origin.listen(QHostAddress::LocalHost, 0));
+    const auto scopePath = root.filePath("owned-ws-scope.txt");
+    QFile scopeFile(scopePath);
+    QVERIFY(scopeFile.open(QIODevice::WriteOnly));
+    const auto rule = QByteArray("owned-ws-edit intercept request include 127.0.0.1 ") +
+        QByteArray::number(origin.serverPort()) + " /echo GET * *\n";
+    QCOMPARE(scopeFile.write(rule), qint64(rule.size()));
+    scopeFile.close();
+    QVERIFY(privatePath(scopePath, false));
+    QHash<QTcpSocket*, QByteArray> incoming;
+    QSet<QTcpSocket*> upgraded;
+    QList<QByteArray> received;
+    QList<QByteArray> requests;
+    bool badFrame = false;
+    connect(&origin, &QTcpServer::newConnection, &origin, [&] {
+        while (auto* peer = origin.nextPendingConnection()) {
+            connect(peer, &QTcpSocket::readyRead, &origin, [&, peer] {
+                auto& wire = incoming[peer];
+                wire += peer->readAll();
+                if (!upgraded.contains(peer)) {
+                    const auto end = wire.indexOf("\r\n\r\n");
+                    if (end < 0) return;
+                    const auto header = wire.left(end + 4);
+                    requests << header;
+                    QByteArray key;
+                    for (const auto& line : header.split('\n')) {
+                        if (line.toLower().startsWith("sec-websocket-key:"))
+                            key = line.mid(line.indexOf(':') + 1).trimmed();
+                    }
+                    if (key.isEmpty() || header.contains("Proxy-Authorization")) {
+                        badFrame = true;
+                        peer->disconnectFromHost();
+                        return;
+                    }
+                    const auto accept = QCryptographicHash::hash(
+                        key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11",
+                        QCryptographicHash::Sha1).toBase64();
+                    peer->write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                                "Connection: Upgrade\r\nSec-WebSocket-Accept: " +
+                                accept + "\r\n\r\n");
+                    wire.remove(0, end + 4);
+                    upgraded.insert(peer);
+                }
+                while (wire.size() >= 6) {
+                    const auto first = static_cast<unsigned char>(wire[0]);
+                    const auto second = static_cast<unsigned char>(wire[1]);
+                    const auto count = second & 127;
+                    if (first != 0x81 || !(second & 0x80) || count > 125) {
+                        badFrame = true;
+                        peer->disconnectFromHost();
+                        return;
+                    }
+                    if (wire.size() < 6 + count) return;
+                    QByteArray payload;
+                    for (int index = 0; index < count; ++index)
+                        payload.append(char(wire[6 + index] ^ wire[2 + index % 4]));
+                    wire.remove(0, 6 + count);
+                    received << payload;
+                    QByteArray answer;
+                    answer.append(char(0x81));
+                    answer.append(char(count));
+                    answer += payload;
+                    peer->write(answer);
+                }
+            });
+            connect(peer, &QTcpSocket::disconnected, &origin, [&, peer] {
+                incoming.remove(peer);
+                upgraded.remove(peer);
+                peer->deleteLater();
+            });
+        }
+    });
+
+    Preferences prefs(root.filePath("settings.json"));
+    Workspace workspace(prefs);
+    QVERIFY(workspace.createProject(root.filePath("owned-ws-project.db")));
+    workspace.show();
+    workspace.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&workspace));
+    workspace.findChild<QTabWidget*>("mainWorkspaceTabs")->setCurrentIndex(1);
+    auto* page = workspace.findChild<ProxyPage*>("proxyWorkspace");
+    QVERIFY(page);
+    page->findChild<QLineEdit*>("proxyBearerFile")->setText(tokenPath);
+    page->findChild<QLineEdit*>("proxyHttpOriginPort")->setText(QString::number(origin.serverPort()));
+    page->findChild<QLineEdit*>("proxyScopeFile")->setText(scopePath);
+    auto* state = page->findChild<QLabel*>("proxyState");
+    auto* retain = page->findChild<QCheckBox*>("proxyWsRetainPayload");
+    auto* history = page->findChild<QTableWidget*>("proxyWsHistory");
+    auto* details = page->findChild<QPlainTextEdit*>("proxyWsDetails");
+    auto* queued = page->findChild<QTableWidget*>("proxyQueued");
+    auto* sourceKind = page->findChild<QLabel*>("proxySourceKind");
+    auto* sourceBody = page->findChild<QPlainTextEdit*>("proxySourceBody");
+    auto* stagedBody = page->findChild<QPlainTextEdit*>("proxyStagedBody");
+    QVERIFY(state && retain && history && details && queued && sourceKind &&
+            sourceBody && stagedBody);
+    const QByteArray payload("owned-ws");
+    for (int pass = 0; pass < 2; ++pass) {
+        retain->setChecked(pass == 1);
+        press(page->findChild<QPushButton*>("proxyStart"));
+        QTRY_VERIFY_WITH_TIMEOUT(state->text().startsWith("running"), 15000);
+        const QRegularExpression address(R"(127\.0\.0\.1:(\d+))");
+        const auto port = address.match(state->text()).captured(1).toUShort();
+        QVERIFY(port > 0);
+        if (pass == 1) {
+            press(page->findChild<QPushButton*>("proxyInterceptOn"));
+            QTRY_VERIFY_WITH_TIMEOUT(page->findChild<QLabel*>("proxyInterceptState")
+                                         ->text().contains("armed"), 5000);
+        }
+        QTcpSocket client;
+        client.connectToHost(QHostAddress::LocalHost, port);
+        QTRY_COMPARE(client.state(), QAbstractSocket::ConnectedState);
+        const auto authority = QByteArray("127.0.0.1:") + QByteArray::number(origin.serverPort());
+        const auto header = "GET ws://" + authority + "/echo HTTP/1.1\r\nHost: " + authority +
+            "\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+            "Sec-WebSocket-Key: MDEyMzQ1Njc4OWFiY2RlZg==\r\n"
+            "Sec-WebSocket-Version: 13\r\nProxy-Authorization: Bearer " +
+            QByteArray(token) + "\r\n\r\n";
+        QCOMPARE(client.write(header), qint64(header.size()));
+        QByteArray reply;
+        QTRY_VERIFY_WITH_TIMEOUT((reply += client.readAll()).contains("\r\n\r\n"), 10000);
+        QVERIFY(reply.startsWith("HTTP/1.1 101"));
+        QByteArray outbound;
+        outbound.append(char(0x81));
+        outbound.append(char(0x80 | payload.size()));
+        const QByteArray mask = QByteArray::fromHex("12345678");
+        outbound += mask;
+        for (int index = 0; index < payload.size(); ++index)
+            outbound.append(char(payload[index] ^ mask[index % 4]));
+        QCOMPARE(client.write(outbound), qint64(outbound.size()));
+        const QByteArray delivered = pass == 1 ? QByteArray("edited-ws") : payload;
+        if (pass == 1) {
+            QTRY_COMPARE_WITH_TIMEOUT(queued->rowCount(), 1, 10000);
+            QVERIFY(queued->item(0, 2)->text().contains("WS text #1"));
+            QTRY_VERIFY_WITH_TIMEOUT(sourceKind->text().contains("WebSocket logical message"),
+                                     5000);
+            QVERIFY(!page->findChild<QPushButton*>("proxyApplyHeader")->isEnabled());
+            QVERIFY(!page->findChild<QPushButton*>("proxyApplyRaw")->isEnabled());
+            QVERIFY(sourceBody->toPlainText().contains("6f 77 6e 65 64 2d 77 73"));
+            stagedBody->setPlainText(QString::fromLatin1(delivered.toHex(' ')));
+            press(page->findChild<QPushButton*>("proxyApplyBody"));
+            QTRY_VERIFY_WITH_TIMEOUT(page->findChild<QLabel*>("proxyEditState")
+                                         ->text().contains("Revision 2"), 5000);
+            press(page->findChild<QPushButton*>("proxyForward"));
+            QTRY_COMPARE_WITH_TIMEOUT(queued->rowCount(), 0, 5000);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(received.size(), pass + 1, 10000);
+        QCOMPARE(received.last(), delivered);
+        QByteArray echoed;
+        QTRY_VERIFY_WITH_TIMEOUT((echoed += client.readAll()).contains(delivered), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(history->rowCount() >= (pass + 1) * 2, 10000);
+        QCOMPARE(history->item(history->rowCount() - 2, 3)->text(), "client-to-origin");
+        QCOMPARE(history->item(history->rowCount() - 1, 3)->text(), "origin-to-client");
+        history->setCurrentCell(history->rowCount() - 1, 0);
+        if (pass == 0) {
+            QVERIFY(details->toPlainText().contains("omitted-by-policy"));
+            QVERIFY(!details->toPlainText().contains("owned-ws"));
+        } else {
+            QVERIFY(details->toPlainText().contains("retained"));
+            QVERIFY(details->toPlainText().contains("UTF-8 text: edited-ws"));
+            QVERIFY(details->toPlainText().contains("Hex bytes: 65 64 69 74 65 64 2d 77 73"));
+            history->setCurrentCell(history->rowCount() - 2, 0);
+            QVERIFY(details->toPlainText().contains("UTF-8 text: owned-ws"));
+            QVERIFY(details->toPlainText().contains("UTF-8 text: edited-ws"));
+
+            // The same native controls can drop the next selected message
+            // without sending a speculative frame to the owned origin.
+            const QByteArray dropped("drop-me");
+            QByteArray dropFrame;
+            dropFrame.append(char(0x81));
+            dropFrame.append(char(0x80 | dropped.size()));
+            dropFrame += mask;
+            for (int index = 0; index < dropped.size(); ++index)
+                dropFrame.append(char(dropped[index] ^ mask[index % 4]));
+            QCOMPARE(client.write(dropFrame), qint64(dropFrame.size()));
+            QTRY_COMPARE_WITH_TIMEOUT(queued->rowCount(), 1, 10000);
+            QVERIFY(queued->item(0, 2)->text().contains("WS text #3"));
+            press(page->findChild<QPushButton*>("proxyDrop"));
+            QTRY_COMPARE_WITH_TIMEOUT(queued->rowCount(), 0, 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(history->rowCount() >= 5, 10000);
+            const auto droppedId = history->item(history->rowCount() - 1, 0)->text();
+            QVERIFY(!droppedId.isEmpty());
+            const auto droppedRow = [history, droppedId] {
+                for (int row = 0; row < history->rowCount(); ++row) {
+                    if (history->item(row, 0) && history->item(row, 0)->text() == droppedId)
+                        return row;
+                }
+                return -1;
+            };
+            const auto droppedOutcome = [history, droppedRow] {
+                const int row = droppedRow();
+                return row >= 0 ? history->item(row, 7)->text() : QString("missing-row");
+            };
+            // Queue removal and the journal's terminal update arrive in separate polls.
+            QTRY_COMPARE_WITH_TIMEOUT(droppedOutcome(), QString("dropped"), 5000);
+            QCOMPARE(history->item(droppedRow(), 3)->text(), QString("client-to-origin"));
+            QCOMPARE(received.size(), 2);
+        }
+        client.disconnectFromHost();
+        press(page->findChild<QPushButton*>("proxyStop"));
+        QTRY_COMPARE_WITH_TIMEOUT(state->text(), QString("Stopped"), 10000);
+    }
+    QCOMPARE(requests.size(), 2);
+    QVERIFY(!badFrame);
+}
+
 void DesktopProxyProductTest::ownedClientKeyboardHistoryAndLifecycle() {
     QTemporaryDir root;
     QVERIFY(root.isValid());
@@ -393,7 +680,8 @@ void DesktopProxyProductTest::ownedClientKeyboardHistoryAndLifecycle() {
     QCOMPARE(views->tabText(1), "HTTP history");
     QCOMPARE(views->tabText(2), "WebSocket history");
     QCOMPARE(views->tabText(3), "Settings");
-    QVERIFY(page->findChild<QLabel*>("proxyWebSocketUnavailable")->text().contains("MAP-190"));
+    QVERIFY(page->findChild<QTableWidget*>("proxyWsHistory"));
+    QVERIFY(!page->findChild<QCheckBox*>("proxyWsRetainPayload")->isChecked());
     page->findChild<QLineEdit*>("proxyBearerFile")->setText(secret);
     page->findChild<QLineEdit*>("proxyHttpOriginPort")->setText(QString::number(origin.port()));
     page->findChild<QLineEdit*>("proxyScopeFile")->setText(scope);

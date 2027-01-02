@@ -102,7 +102,8 @@ class ProductProxy:
                  origin_ca: Optional[Path] = None, scope_file: Optional[Path] = None,
                  intercept_queue_limit: Optional[int] = None,
                  intercept_timeout_ms: Optional[int] = None,
-                 upstream_file: Optional[Path] = None):
+                 upstream_file: Optional[Path] = None,
+                 ws_retain_payload: bool = False):
         self.project = project
         self.public_ca = public_ca
         if (ca_store is None) != (public_ca is None) or (ca_store is None) != (origin_ca is None):
@@ -118,6 +119,8 @@ class ProductProxy:
             args += ["--intercept-queue-limit", str(intercept_queue_limit)]
         if intercept_timeout_ms is not None:
             args += ["--intercept-timeout-ms", str(intercept_timeout_ms)]
+        if ws_retain_payload:
+            args += ["--ws-retain-payload", "yes"]
         if ca_store is not None:
             args += ["--https-origin", str(origin.port("https")),
                      "--origin-ca", str(origin_ca), "--ca-store", str(ca_store),

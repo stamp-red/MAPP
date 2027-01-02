@@ -127,6 +127,42 @@ struct LiveRevision {
     bool operator==(const LiveRevision&) const = default;
 };
 
+// WebSocket messages have their own bounded project journal. These are
+// logical messages after Beast has reassembled fragments and (when negotiated)
+// decompressed them; they are never represented as HTTP response bodies.
+enum class LiveWsDirection { client_to_origin, origin_to_client };
+enum class LiveWsOutcome { in_flight, forwarded, dropped, cancelled, incomplete };
+enum class LiveWsAvailability { none, retained, omitted_by_policy, truncated_by_limit };
+
+struct LiveWsMessage {
+    std::uint64_t id = 0;
+    std::string project_id;
+    std::uint64_t generation = 0;
+    std::uint64_t connection_id = 0;
+    std::uint64_t exchange_id = 0;
+    std::uint64_t ordinal = 0;
+    LiveWsDirection direction = LiveWsDirection::client_to_origin;
+    bool text = true;
+    std::uint64_t original_size = 0;
+    std::uint64_t transmitted_size = 0;
+    LiveWsAvailability original_availability = LiveWsAvailability::omitted_by_policy;
+    LiveWsAvailability transmitted_availability = LiveWsAvailability::none;
+    // Binary-safe, policy-projected bytes. Empty with omitted_by_policy means
+    // the original application payload was never written to the project.
+    std::string original_content;
+    std::string transmitted_content;
+    LiveWsOutcome outcome = LiveWsOutcome::in_flight;
+    std::chrono::sys_time<std::chrono::milliseconds> started_at{};
+    std::optional<double> duration_ms;
+    bool operator==(const LiveWsMessage&) const = default;
+};
+
+struct LiveWsSnapshot {
+    std::vector<LiveWsMessage> messages;
+    std::size_t evicted = 0;
+    bool operator==(const LiveWsSnapshot&) const = default;
+};
+
 // start() acknowledges only after the project journal has committed the
 // admitted request. A failure throws and the caller must not dial the origin.
 // Later failures cannot retroactively cancel bytes already forwarded; the
@@ -150,6 +186,10 @@ class LiveCapture {
     virtual void mark_response_capture_excluded(std::uint64_t id) = 0;
     virtual void finish(std::uint64_t id, LiveOutcome outcome,
                         std::optional<double> duration_ms) = 0;
+    // A capture implementation without WS support returns zero. The network
+    // caller must then close before forwarding an admitted message.
+    virtual std::uint64_t ws_begin(LiveWsMessage) { return 0; }
+    virtual void ws_finish(std::uint64_t, LiveWsMessage) {}
 };
 
 } // namespace mapp

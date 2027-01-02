@@ -251,6 +251,12 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-product-h2.py"
         $<TARGET_FILE:mapp> $<TARGET_FILE:proxy_h2_peer>)
     set_tests_properties(proxy_product_h2 PROPERTIES TIMEOUT 90)
+    add_test(NAME proxy_product_ws COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-product-ws.py" $<TARGET_FILE:mapp>)
+    set_tests_properties(proxy_product_ws PROPERTIES TIMEOUT 90)
+    add_test(NAME proxy_ws_resources COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-ws-resources.py" $<TARGET_FILE:proxy_e2e_host>)
+    set_tests_properties(proxy_ws_resources PROPERTIES TIMEOUT 90)
     add_test(NAME proxy_fixture COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-fixture.py")
     add_executable(test_proxy_desktop_text tests/proxy-desktop-text.cpp)

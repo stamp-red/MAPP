@@ -49,7 +49,8 @@ It does not grant arbitrary Internet destinations or enable a remote service.
    including cookies, cache and profile-local CA trust. Stopping the listener,
    switching projects and normal desktop shutdown also perform this cleanup.
    If Firefox has not exited or deletion fails, MAPP retains the directory
-   and shows its path; project switching is blocked until cleanup succeeds.
+   and shows its path. The listener stops even when cleanup fails; project
+   switching stays blocked until the retained profile is removed.
 
 A desktop crash can leave a temporary `mapp-browser-*` directory. Close the
 corresponding dedicated Firefox instance before removing that exact directory.
