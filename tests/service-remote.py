@@ -32,6 +32,9 @@ class OwnedOrigin(http.server.ThreadingHTTPServer):
     def __init__(self):
         self.accepts = 0
         self.requests = []
+        self.upload_started = threading.Event()
+        self.upload_closed = threading.Event()
+        self.upload_bytes = bytearray()
         super().__init__(("127.0.0.1", 0), OwnedHandler)
 
     def get_request(self):
@@ -51,6 +54,27 @@ class OwnedHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def do_POST(self):
+        assert self.path == "/slow-upload", self.path
+        self.server.requests.append((self.path, dict(self.headers)))
+        expected = int(self.headers["Content-Length"])
+        self.connection.settimeout(4)
+        try:
+            while len(self.server.upload_bytes) < expected:
+                piece = self.rfile.read(min(4096, expected - len(self.server.upload_bytes)))
+                if not piece:
+                    break
+                self.server.upload_bytes.extend(piece)
+                self.server.upload_started.set()
+        except (socket.timeout, ConnectionResetError, ConnectionAbortedError):
+            pass
+        finally:
+            self.server.upload_closed.set()
+        if len(self.server.upload_bytes) == expected:
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
     def log_message(self, *_):
         pass
@@ -96,6 +120,28 @@ def server_certificates(root):
                      "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1",
                      "-keyout", key, "-out", cert)
     return key, cert
+
+
+def reissued_ca_with_key(root, key, name):
+    cert = root / f"{name}.pem"
+    auth.run_openssl("req", "-x509", "-new", "-key", key, "-days", "30",
+                     "-subj", f"/CN={name}",
+                     "-addext", "basicConstraints=critical,CA:TRUE",
+                     "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+                     "-out", cert)
+    return cert
+
+
+def server_leaf_with_key(root, key):
+    cert = root / "shared-key-server.pem"
+    auth.run_openssl("req", "-x509", "-new", "-key", key, "-days", "30",
+                     "-subj", "/CN=localhost",
+                     "-addext", "basicConstraints=critical,CA:FALSE",
+                     "-addext", "keyUsage=critical,digitalSignature",
+                     "-addext", "extendedKeyUsage=serverAuth",
+                     "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1",
+                     "-out", cert)
+    return cert
 
 
 def short_lived_client(root):
@@ -275,7 +321,7 @@ def main(admin_binary, remote_binary, h2_peer_binary):
         token_file.write_text(TOKEN)
         token_file.chmod(0o600)
         public_inspection_ca = root / "inspection-ca.pem"
-        inspection_store = root / "inspection-store"
+        inspection_store = state / "trust" / "inspection-ca"
         other_remote = subprocess.Popen(
             [remote_binary, str(runtime), str(group.gr_gid), group.gr_name, str(state),
              other, str(origin.server_port), str(tunnel.server_address[1]),
@@ -549,6 +595,93 @@ def main(admin_binary, remote_binary, h2_peer_binary):
                 head, body = request(active, origin.server_port, path="/after-ca-rotation")
                 assert head.startswith(b"HTTP/1.1 200") and body == b"owned:/after-ca-rotation"
             assert wait_rows(remote, 8)[0] == 8 and origin.accepts == before + 1
+            first_upload = b"fictional-owned-upload-prefix".ljust(4096, b"u")
+            with connect(port, server_cert, untrusted_cert,
+                         other_root / "client1.key") as active:
+                active.sendall(
+                    (f"POST http://127.0.0.1:{origin.server_port}/slow-upload HTTP/1.1\r\n"
+                     f"Host: 127.0.0.1:{origin.server_port}\r\n"
+                     f"Proxy-Authorization: Bearer {TOKEN}\r\n"
+                     "Content-Length: 1048576\r\nConnection: keep-alive\r\n\r\n").encode("ascii")
+                    + first_upload)
+                assert origin.upload_started.wait(3), "owned origin did not receive upload prefix"
+                assert bytes(origin.upload_bytes) == first_upload
+                assert wait_rows(remote, 9)[0] == 9
+                inflight = command(remote, "ROWS").split()
+                assert len(inflight) == 11 and inflight[1] == "9", inflight
+                assert inflight[-1].split(",")[1:6] == [
+                    "POST", f"127.0.0.1:{origin.server_port}", "0", "0", "0"], inflight
+                with auth.connected(runtime) as control:
+                    revoked = auth.exchange(control, 270, "RevokeClient", project, rotated_id)
+                    assert revoked[3] == "OK", revoked
+                assert_closed(active)
+                try:
+                    active.sendall(b"late-bytes-after-revoke")
+                except (ssl.SSLError, OSError):
+                    pass
+                assert origin.upload_closed.wait(3), "origin upload leg remained open"
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                upload_row = command(remote, "ROWS").split()
+                if len(upload_row) == 11 and upload_row[1] == "9" and \
+                        upload_row[-1].split(",")[5] != "0":
+                    break
+                time.sleep(0.02)
+            assert len(upload_row) == 11 and upload_row[1] == "9", upload_row
+            fields = upload_row[-1].split(",")
+            assert fields[1:5] == ["POST", f"127.0.0.1:{origin.server_port}", "0", "0"]
+            assert fields[5:] == ["4", "HTTP/1.1", "1"], upload_row
+            assert bytes(origin.upload_bytes) == first_upload
+            assert origin.accepts == before + 2 and len(origin.requests) >= 4
+            stable_accepts = origin.accepts
+            inspection_state_path = inspection_store / "ca-state.bin"
+            inspection_state = inspection_state_path.read_bytes()
+            inspection_state_path.write_bytes(inspection_state + b"UNRECOGNIZED-TAIL\n")
+            assert command(remote, "RESTART") == "RESTART_DENIED", \
+                "malformed inspection CA tail was accepted"
+            inspection_state_path.write_bytes(inspection_state)
+            restarted = command(remote, "RESTART").split()
+            assert len(restarted) == 2 and restarted[0] == "RESTARTED", restarted
+            private_marker = b"-----BEGIN PRIVATE KEY-----"
+            assert inspection_state.startswith(b"-----BEGIN CERTIFICATE-----")
+            assert private_marker in inspection_state
+            inspection_key = root / "inspection-key-copy.pem"
+            inspection_key.write_bytes(inspection_state[inspection_state.index(private_marker):])
+            inspection_key.chmod(0o600)
+            reissued = reissued_ca_with_key(root, inspection_key, "reissued-inspection-ca")
+            assert reissued.read_bytes() != public_inspection_ca.read_bytes()
+            inbound.write_bytes(reissued.read_bytes())
+            assert command(remote, "RESTART") == "RESTART_DENIED", \
+                "reissued inspection signing key became inbound client trust"
+            inbound.write_bytes(other_ca.read_bytes())
+            restarted = command(remote, "RESTART").split()
+            assert len(restarted) == 2 and restarted[0] == "RESTARTED", restarted
+            port = int(restarted[1])
+            server_key_path = state / "trust" / "listener-server" / "key.pem"
+            shared_inbound_leaf = server_leaf_with_key(root, other_root / "ca.key")
+            ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(
+                str(shared_inbound_leaf), str(other_root / "ca.key"))
+            server_path.write_bytes(shared_inbound_leaf.read_bytes())
+            server_key_path.write_bytes((other_root / "ca.key").read_bytes())
+            assert command(remote, "RESTART") == "RESTART_DENIED", \
+                "inbound client signing key became the server key"
+            server_path.write_bytes(server_cert.read_bytes())
+            server_key_path.write_bytes(server_key.read_bytes())
+            restarted = command(remote, "RESTART").split()
+            assert len(restarted) == 2 and restarted[0] == "RESTARTED", restarted
+            port = int(restarted[1])
+            shared_inspection_leaf = server_leaf_with_key(root, inspection_key)
+            ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(
+                str(shared_inspection_leaf), str(inspection_key))
+            server_path.write_bytes(shared_inspection_leaf.read_bytes())
+            server_key_path.write_bytes(inspection_key.read_bytes())
+            assert command(remote, "RESTART") == "RESTART_DENIED", \
+                "inspection signing key became the server key"
+            server_path.write_bytes(server_cert.read_bytes())
+            server_key_path.write_bytes(server_key.read_bytes())
+            restarted = command(remote, "RESTART").split()
+            assert len(restarted) == 2 and restarted[0] == "RESTARTED", restarted
+            assert origin.accepts == stable_accepts and wait_rows(remote, 9)[0] == 9
             print("SERVICE_REMOTE owned TLS, HTTP, CONNECT, WS, nested H2, expiry, rotation and live revoke passed")
         finally:
             if remote.poll() is None:

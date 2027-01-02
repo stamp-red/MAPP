@@ -15,6 +15,7 @@
 #include <memory>
 #include <openssl/bio.h>
 #include <openssl/bn.h>
+#include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/pem.h>
 #include <openssl/sha.h>
@@ -113,6 +114,16 @@ std::string hex_digest(const unsigned char* data, std::size_t length) {
         result.push_back(alphabet[byte & 15]);
     }
     return result;
+}
+
+std::optional<std::string> public_key_hash(X509* certificate) {
+    auto* key = certificate ? X509_get_X509_PUBKEY(certificate) : nullptr;
+    const int length = key ? i2d_X509_PUBKEY(key, nullptr) : 0;
+    if (length <= 0 || length > 8192) return std::nullopt;
+    std::vector<unsigned char> bytes(static_cast<std::size_t>(length));
+    auto* at = bytes.data();
+    if (i2d_X509_PUBKEY(key, &at) != length) return std::nullopt;
+    return hex_digest(bytes.data(), bytes.size());
 }
 
 struct CertificateIdentity {
@@ -236,6 +247,44 @@ std::vector<Owned<X509, X509_free>> parse_public_chain(std::string_view pem) {
         pem.remove_prefix(block.size());
     }
     return chain;
+}
+
+// LocalCa's owned `ca-state.bin` is exactly one public PEM certificate and
+// its matching unencrypted PKCS#8 private key. Inspect the public certificate
+// for role separation while rejecting any malformed or extra tail. The key
+// stays in this private read and is cleansed by the caller after inspection.
+std::optional<Owned<X509, X509_free>> parse_inspection_state(std::string_view content) {
+    constexpr std::string_view cert_end = "-----END CERTIFICATE-----";
+    constexpr std::string_view key_begin = "-----BEGIN PRIVATE KEY-----";
+    constexpr std::string_view key_end = "-----END PRIVATE KEY-----";
+    const auto cert_at = content.find(cert_end);
+    if (!content.starts_with("-----BEGIN CERTIFICATE-----") ||
+        cert_at == std::string_view::npos) return std::nullopt;
+    const auto certificates = parse_public_chain(content.substr(0, cert_at + cert_end.size()));
+    if (certificates.size() != 1 || !anchor_policy(certificates[0].get()))
+        return std::nullopt;
+    content.remove_prefix(cert_at + cert_end.size());
+    while (!content.empty() && std::isspace(static_cast<unsigned char>(content.front())))
+        content.remove_prefix(1);
+    if (!content.starts_with(key_begin)) return std::nullopt;
+    const auto key_at = content.find(key_end, key_begin.size());
+    if (key_at == std::string_view::npos) return std::nullopt;
+    const auto pem = content.substr(0, key_at + key_end.size());
+    content.remove_prefix(pem.size());
+    if (!std::all_of(content.begin(), content.end(), [](unsigned char c) {
+            return std::isspace(c) != 0;
+        })) return std::nullopt;
+    Owned<BIO, BIO_free> source(BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size())),
+                               BIO_free);
+    if (!source) return std::nullopt;
+    Owned<EVP_PKEY, EVP_PKEY_free> key(
+        PEM_read_bio_PrivateKey(source.get(), nullptr, nullptr, nullptr), EVP_PKEY_free);
+    if (!key || X509_check_private_key(certificates[0].get(), key.get()) != 1 ||
+        X509_verify(certificates[0].get(), key.get()) != 1)
+        return std::nullopt;
+    auto* copy = X509_dup(certificates[0].get());
+    if (!copy) return std::nullopt;
+    return Owned<X509, X509_free>(copy, X509_free);
 }
 
 std::optional<CertificateIdentity> validate_chain(
@@ -443,12 +492,18 @@ std::optional<std::string> ClientAuthRegistry::inbound_ca_pem() const {
     if (!inbound) return std::nullopt;
     const auto anchors = parse_public_chain(*inbound);
     if (anchors.empty()) return std::nullopt;
-    for (const auto& anchor : anchors)
+    std::vector<std::string> anchor_keys;
+    for (const auto& anchor : anchors) {
         if (!anchor_policy(anchor.get())) return std::nullopt;
+        auto key = public_key_hash(anchor.get());
+        if (!key) return std::nullopt;
+        anchor_keys.push_back(std::move(*key));
+    }
     Fd trust(private_directory(state_, "trust"));
     if (trust.value < 0) return std::nullopt;
     Fd inspection(private_directory(trust.value, "inspection-ca"));
     if (inspection.value < 0) return std::nullopt;
+    std::vector<std::string> inspection_keys;
     const int duplicate = ::openat(inspection.value, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     DIR* directory = duplicate < 0 ? nullptr : ::fdopendir(duplicate);
     if (!directory) {
@@ -468,20 +523,64 @@ std::optional<std::string> ClientAuthRegistry::inbound_ca_pem() const {
         Fd file(::openat(inspection.value, item->d_name,
                          O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
         std::string content;
-        if (!private_file(file.value) || !read_bounded(file.value, max_chain_bytes, content)) {
+        struct CleanseContent {
+            std::string& value;
+            ~CleanseContent() {
+                if (!value.empty()) OPENSSL_cleanse(value.data(), value.size());
+            }
+        } cleanse{content};
+        if (!private_file(file.value) || !read_bounded(file.value, 64 * 1024, content)) {
             distinct = false;
             break;
         }
-        if (content.find("-----BEGIN CERTIFICATE-----") == std::string::npos) continue;
+        if (name == "ca.lock") {
+            if (content != "MAPP-CA-INITIALIZED-1\n") distinct = false;
+            if (!distinct) break;
+            continue;
+        }
+        if (name == "ca-state.bin") {
+            const auto certificate = parse_inspection_state(content);
+            const auto key = certificate ? public_key_hash(certificate->get()) : std::nullopt;
+            if (!key || std::find(anchor_keys.begin(), anchor_keys.end(), *key) !=
+                            anchor_keys.end()) distinct = false;
+            else inspection_keys.push_back(*key);
+            if (!distinct) break;
+            continue;
+        }
+        if (content.find("-----BEGIN CERTIFICATE-----") == std::string::npos) {
+            if (content.find("PRIVATE KEY") != std::string::npos) distinct = false;
+            if (!distinct) break;
+            continue;
+        }
         const auto certificates = parse_public_chain(content);
         if (certificates.empty()) { distinct = false; break; }
-        for (const auto& candidate : certificates)
-            for (const auto& anchor : anchors)
-                if (X509_cmp(candidate.get(), anchor.get()) == 0)
-                    distinct = false;
+        for (const auto& candidate : certificates) {
+            const auto key = public_key_hash(candidate.get());
+            if (!key || std::find(anchor_keys.begin(), anchor_keys.end(), *key) !=
+                            anchor_keys.end()) distinct = false;
+            else inspection_keys.push_back(*key);
+        }
         if (!distinct) break;
     }
     (void)::closedir(directory);
+    if (!distinct) return std::nullopt;
+    if (const auto server = server_cert_pem()) {
+        const auto certificates = parse_public_chain(*server);
+        if (certificates.empty()) return std::nullopt;
+        for (const auto& candidate : certificates) {
+            const auto key = public_key_hash(candidate.get());
+            if (!key || std::find(anchor_keys.begin(), anchor_keys.end(), *key) !=
+                            anchor_keys.end() ||
+                std::find(inspection_keys.begin(), inspection_keys.end(), *key) !=
+                            inspection_keys.end()) return std::nullopt;
+        }
+        for (const auto& anchor : anchors)
+            if (X509_check_issued(anchor.get(), certificates[0].get()) == X509_V_OK) {
+                Owned<EVP_PKEY, EVP_PKEY_free> key(X509_get_pubkey(anchor.get()), EVP_PKEY_free);
+                if (key && X509_verify(certificates[0].get(), key.get()) == 1)
+                    return std::nullopt;
+            }
+    }
     return distinct ? inbound : std::nullopt;
 }
 std::optional<std::string> ClientAuthRegistry::server_cert_pem() const {

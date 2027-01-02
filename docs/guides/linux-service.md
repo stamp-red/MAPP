@@ -258,6 +258,11 @@ and durable revocation tombstones. It stores no client private key, bearer
 token, caller path or captured message. The inbound CA at
 `trust/client-auth/inbound-ca.pem`, the server leaf and key at
 `trust/listener-server/`, and the inspection CA remain separate private roles.
+Admission compares their public-key identities, including the inspection
+CA's public certificate inside its private `ca-state.bin` certificate-and-key
+file. Reissued certificates with a reused signing key and malformed extra
+state bytes are refused; the inspection private key is never accepted as an
+inbound trust file or copied into client enrollment.
 
 An authenticated local operator with the current project `operate` grant may
 send these `MAPP/2` commands on the existing restricted Unix socket, with
