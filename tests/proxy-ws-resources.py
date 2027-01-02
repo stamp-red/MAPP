@@ -36,13 +36,35 @@ def counts(host, **minimum):
     raise AssertionError((minimum, value))
 
 
+def terminal_counts(host, **minimum):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        state = counts(host, **minimum)
+        if state["active"] == 0:
+            return state
+        time.sleep(0.02)
+    raise AssertionError((minimum, state))
+
+
+def empty_queue_counts(host, **minimum):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        state = counts(host, **minimum)
+        if state["pending"] == 0:
+            return state
+        time.sleep(0.02)
+    raise AssertionError((minimum, state))
+
+
 def rows(host, expected):
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
         fields = host.command("WS_ROWS", "WS_ROWS").split()
         if int(fields[1]) >= expected:
             assert int(fields[1]) == len(fields) - 2
-            return [tuple(map(int, field.split(","))) for field in fields[2:]]
+            parsed = [tuple(map(int, field.split(","))) for field in fields[2:]]
+            if all(row[6] != 0 for row in parsed):
+                return parsed
         time.sleep(0.02)
     raise AssertionError((expected, fields))
 
@@ -79,7 +101,7 @@ def run_budget(host, echo):
     recorded = rows(host, 2)
     assert len(recorded) == 2 and all(row == (20, 16, 3, 20, 16, 3, 1)
                                       for row in recorded), recorded
-    assert counts(host, body_refused=0, queue_refused=0)["failed"] == 0
+    assert terminal_counts(host)["failed"] == 0
 
     # A selected message larger than the configured editable body budget is
     # dropped before an application frame reaches the approved origin.
@@ -90,7 +112,7 @@ def run_budget(host, echo):
             assert client.recv(1) == b""
         except ConnectionResetError:
             pass
-    state = counts(host, body_refused=1, pending=0)
+    state = terminal_counts(host, body_refused=1)
     assert state["queue_refused"] == 0 and echo.messages.empty(), state
     recorded = rows(host, 3)
     assert recorded[2] == (20, 16, 3, 0, 0, 0, 2), recorded[2]
@@ -117,7 +139,7 @@ def run_budget(host, echo):
         second.sendall(ws.frame(2, b"queuetwo", masked=True))
         state = counts(host, queue_refused=1, pending=1)
         assert state["body_refused"] == 2 and echo.messages.empty(), state
-        state = counts(host, expired=1)
+        state = empty_queue_counts(host, expired=1)
         assert state["pending"] == 0 and echo.messages.empty(), state
     recorded = rows(host, 7)
     assert all(row[3:6] == (0, 0, 0) for row in recorded[5:]) and \
@@ -155,7 +177,7 @@ with tempfile.TemporaryDirectory(prefix="mapp-ws-resource-") as directory, \
                                     f"ws://127.0.0.1:{padded.port_number}/echo",
                                     f"127.0.0.1:{padded.port_number}", token=True)
                 assert status.startswith(b"HTTP/1.1 502 "), status
-            state = counts(host, header_refused=1)
+            state = terminal_counts(host, header_refused=1, failed=1)
             assert state["failed"] == 1 and rows(host, 0) == [], state
             assert padded.messages.empty()
 
@@ -174,7 +196,7 @@ with tempfile.TemporaryDirectory(prefix="mapp-ws-resource-") as directory, \
                                     f"127.0.0.1:{padded.port_number}", token=True)
                 assert status.startswith(b"HTTP/1.1 502 "), status
             assert len(padded.response_headers.get(timeout=5)) == 748
-            state = counts(host, header_refused=1)
+            state = terminal_counts(host, header_refused=1, failed=1)
             assert state["failed"] == 1 and rows(host, 0) == [], state
             assert padded.messages.empty() and padded.errors.empty()
 
@@ -193,7 +215,7 @@ with tempfile.TemporaryDirectory(prefix="mapp-ws-resource-") as directory, \
                                     f"127.0.0.1:{provisional.port_number}", token=True)
                 assert status.startswith(b"HTTP/1.1 502 "), status
             assert len(provisional.response_headers.get(timeout=5)) == len(interim) + 748
-            assert counts(host, failed=1)["active"] == 0
+            assert terminal_counts(host, failed=1)["active"] == 0
             assert rows(host, 0) == [] and provisional.messages.empty()
 
     # The exact 512-byte boundary remains valid. A frame sent in the same
@@ -212,7 +234,7 @@ with tempfile.TemporaryDirectory(prefix="mapp-ws-resource-") as directory, \
                 assert ws.receive_message(client) == (2, b"boundary")
                 assert exact.messages.get(timeout=5) == (2, b"boundary")
                 graceful_close(client)
-            state = counts(host)
+            state = terminal_counts(host)
             assert state["header_refused"] == 0 and state["failed"] == 0, state
 
     # The same raw cap applies after explicitly trusted TLS inspection.
@@ -234,7 +256,7 @@ with tempfile.TemporaryDirectory(prefix="mapp-ws-resource-") as directory, \
                                         f"localhost:{secure.port_number}", token=False)
                     assert status.startswith(b"HTTP/1.1 502 "), status
             assert len(secure.response_headers.get(timeout=5)) == 748
-            state = counts(host, header_refused=1)
+            state = terminal_counts(host, header_refused=1, failed=1)
             assert state["failed"] == 1 and rows(host, 0) == [], state
             assert secure.messages.empty() and secure.errors.empty()
 
@@ -246,11 +268,7 @@ with tempfile.TemporaryDirectory(prefix="mapp-ws-resource-") as directory, \
                          ws_limits=True) as host:
         assert host.command("WS_INTERCEPT_OFF", "OFF") == "OFF"
         with connect(host, echo):
-            state = counts(host, idle=1, failed=1)
-            deadline = time.monotonic() + 5
-            while state["active"] and time.monotonic() < deadline:
-                time.sleep(0.02)
-                state = counts(host)
+            state = terminal_counts(host, idle=1, failed=1)
             assert state["active"] == 0 and state["idle"] == 1 and \
                    state["failed"] == 1 and echo.messages.empty(), state
 

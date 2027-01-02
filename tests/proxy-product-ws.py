@@ -338,6 +338,18 @@ def wait_for_queue(product: http_product.ProductProxy, expected: int) -> list[di
     raise AssertionError(f"expected {expected} pending WS messages")
 
 
+def wait_for_ws_outcomes(product: http_product.ProductProxy,
+                         expected: list[str]) -> list[dict]:
+    deadline = time.monotonic() + TIMEOUT
+    while time.monotonic() < deadline:
+        rows = product.command("WS HISTORY", "ws-history")["rows"]
+        if len(rows) == len(expected) and [row["outcome"] for row in rows] == expected:
+            return rows
+        time.sleep(0.01)
+    raise AssertionError(f"expected terminal WS outcomes {expected}, got "
+                         f"{[row['outcome'] for row in rows]}")
+
+
 def encoded(payload: bytes) -> str:
     return base64.b64encode(payload).decode("ascii") if payload else "~"
 
@@ -549,7 +561,7 @@ class ProductWebSocket(unittest.TestCase):
                     self.assertTrue(echo.messages.empty())
                     product.command(f"INTERCEPT DROP {first['id']}", "intercept-action")
                     self.assertEqual([row["outcome"] for row in
-                                      product.command("WS HISTORY", "ws-history")["rows"]],
+                                      wait_for_ws_outcomes(product, ["dropped", "dropped"])],
                                      ["dropped", "dropped"])
                 finally:
                     for peer in sockets:
@@ -636,7 +648,7 @@ class ProductWebSocket(unittest.TestCase):
                     self.assertEqual(echo.messages.get(timeout=TIMEOUT), (2, secret))
                     connection.sendall(frame(8, b"\x03\xe8", masked=True))
                     self.assertEqual(receive_frame(connection)[0], 8)
-                rows = product.command("WS HISTORY", "ws-history")["rows"]
+                rows = wait_for_ws_outcomes(product, ["forwarded"] * 2)
                 self.assertEqual(len(rows), 2)
                 self.assertTrue(all(row["original_base64"] is None and
                                     row["transmitted_base64"] is None and
@@ -757,7 +769,7 @@ class ProductWebSocket(unittest.TestCase):
                     self.assertEqual(echo.messages.get(timeout=TIMEOUT), (2, large))
                     connection.sendall(frame(8, b"\x03\xe8", masked=True))
                     self.assertEqual(receive_frame(connection)[0], 8)
-                rows = product.command("WS HISTORY", "ws-history")["rows"]
+                rows = wait_for_ws_outcomes(product, ["forwarded"] * 4)
                 self.assertEqual([row["outcome"] for row in rows], ["forwarded"] * 4)
                 for row in rows[-2:]:
                     self.assertEqual(row["original_size"], len(large))
@@ -799,7 +811,7 @@ class ProductWebSocket(unittest.TestCase):
                     self.assertTrue(echo.compressed_messages.get(timeout=TIMEOUT))
                     connection.sendall(frame(8, b"\x03\xe8", masked=True))
                     self.assertEqual(receive_frame(connection)[0], 8)
-                rows = product.command("WS HISTORY", "ws-history")["rows"]
+                rows = wait_for_ws_outcomes(product, ["forwarded"] * 2)
                 self.assertEqual(len(rows), 2)
                 self.assertEqual([base64.b64decode(row["original_base64"])
                                   for row in rows], [payload[:65536]] * 2)
@@ -839,7 +851,7 @@ class ProductWebSocket(unittest.TestCase):
                     self.assertTrue(echo.compressed_messages.get(timeout=TIMEOUT))
                     connection.sendall(frame(8, b"\x03\xe8", masked=True))
                     self.assertEqual(receive_frame(connection)[0], 8)
-                rows = product.command("WS HISTORY", "ws-history")["rows"]
+                rows = wait_for_ws_outcomes(product, ["forwarded"] * 4)
                 self.assertEqual([row["kind"] for row in rows],
                                  ["text", "text", "binary", "binary"])
                 self.assertEqual([row["original_size"] for row in rows],
@@ -911,22 +923,22 @@ class ProductWebSocket(unittest.TestCase):
                 self.assertEqual(len(history["rows"]), 3)
                 self.assertEqual([row["received_response"]["status"]
                                   for row in history["rows"]], [101, 101, 101])
-                ws_history = product.command("WS HISTORY", "ws-history")
-                self.assertEqual(len(ws_history["rows"]), 6)
-                self.assertEqual([row["direction"] for row in ws_history["rows"]],
+                ws_rows = wait_for_ws_outcomes(product, ["forwarded"] * 6)
+                self.assertEqual(len(ws_rows), 6)
+                self.assertEqual([row["direction"] for row in ws_rows],
                                  ["client-to-origin", "origin-to-client"] * 3)
-                self.assertEqual([row["outcome"] for row in ws_history["rows"]],
+                self.assertEqual([row["outcome"] for row in ws_rows],
                                  ["forwarded"] * 6)
                 self.assertTrue(all(row["original_availability"] == "omitted-by-policy"
                                     and row["original_base64"] is None and
                                     row["transmitted_base64"] is None
-                                    for row in ws_history["rows"]))
+                                    for row in ws_rows))
                 self.assertTrue(plain.errors.empty() and secure.errors.empty())
             reopened = json.loads(subprocess.check_output(
                 [http_product.MAPP, "proxy", "ws-reopen", "--project", str(project)],
                 text=True))
             self.assertEqual(reopened["event"], "ws-reopened")
-            self.assertEqual(reopened["rows"], ws_history["rows"])
+            self.assertEqual(reopened["rows"], ws_rows)
 
     def test_basic_client_ws_and_wss_still_require_authorization(self):
         # MAP-188's browser credential must pass the same gate as Bearer before
@@ -993,7 +1005,7 @@ class ProductWebSocket(unittest.TestCase):
                                     .startswith(b"HTTP/1.1 407"))
                 self.assertEqual(secure.accepts, 0)
                 self.assertTrue(secure.messages.empty())
-                self.assertEqual(len(product.command("WS HISTORY", "ws-history")["rows"]), 2)
+                self.assertEqual(len(wait_for_ws_outcomes(product, ["forwarded"] * 2)), 2)
 
                 with socket.create_connection(("127.0.0.1", product.port), TIMEOUT) as raw:
                     raw.settimeout(TIMEOUT)
@@ -1016,7 +1028,7 @@ class ProductWebSocket(unittest.TestCase):
                         client.sendall(frame(8, b"\x03\xe8", masked=True))
                         self.assertEqual(receive_frame(client)[0], 8)
 
-                rows = product.command("WS HISTORY", "ws-history")["rows"]
+                rows = wait_for_ws_outcomes(product, ["forwarded"] * 4)
                 self.assertEqual([row["direction"] for row in rows],
                                  ["client-to-origin", "origin-to-client"] * 2)
                 self.assertTrue(all(row["outcome"] == "forwarded" and
@@ -1087,7 +1099,7 @@ class ProductWebSocket(unittest.TestCase):
                                     f"{encoded(delivered)}", "intercept-edit")
                     product.command(f"INTERCEPT FORWARD {response['id']}", "intercept-action")
                     self.assertEqual(receive_frame(connection), (1, True, delivered))
-                    history = product.command("WS HISTORY", "ws-history")["rows"]
+                    history = wait_for_ws_outcomes(product, ["forwarded"] * 2)
                     self.assertEqual(len(history), 2)
                     self.assertEqual([base64.b64decode(row["original_base64"])
                                       for row in history], [original, edited])
@@ -1140,10 +1152,12 @@ class ProductWebSocket(unittest.TestCase):
                                      (1, True, b"after-drop"))
                     self.assertEqual(echo.messages.get(timeout=TIMEOUT),
                                      (1, b"after-drop"))
-                    rows = product.command("WS HISTORY", "ws-history")["rows"]
+                    expected_outcomes = (["forwarded"] * 4 +
+                                         ["dropped", "forwarded", "dropped"] +
+                                         ["forwarded"] * 2)
+                    rows = wait_for_ws_outcomes(product, expected_outcomes)
                     self.assertEqual([row["outcome"] for row in rows],
-                                     ["forwarded"] * 4 + ["dropped", "forwarded", "dropped"] +
-                                     ["forwarded"] * 2)
+                                     expected_outcomes)
                     self.assertEqual(rows[4]["transmitted_availability"], "none")
                     self.assertEqual(rows[6]["direction"], "origin-to-client")
                     self.assertEqual(rows[6]["transmitted_availability"], "none")
