@@ -68,6 +68,10 @@ struct Stream {
     std::string method;
     std::string path;
     std::string status;
+    std::string owned_request_header;
+    std::string owned_response_header;
+    std::string request_length;
+    std::string response_length;
     std::string body;
     std::vector<std::pair<std::string, std::string>> trailers;
     Body outgoing;
@@ -136,6 +140,14 @@ struct Peer {
         if (field == ":method") stream.method = contents;
         if (field == ":path") stream.path = contents;
         if (field == ":status") stream.status = contents;
+        if (self.server && field == "x-owned-request")
+            stream.owned_request_header = contents;
+        if (!self.server && field == "x-owned-response")
+            stream.owned_response_header = contents;
+        if (self.server && field == "content-length")
+            stream.request_length = contents;
+        if (!self.server && field == "content-length")
+            stream.response_length = contents;
         if (frame->headers.cat == NGHTTP2_HCAT_HEADERS)
             stream.trailers.emplace_back(field, contents);
         return 0;
@@ -224,6 +236,12 @@ struct Peer {
             std::lock_guard lock(output_mutex);
             std::cout << "ORIGIN " << id << ' ' << stream.method << ' ' << stream.path
                       << ' ' << stream.body.size() << ' ' << digest(stream.body) << std::endl;
+            if (stream.path == "/rewrite-owned")
+                std::cout << "ORIGIN_HEADER " << id << ' ' << stream.owned_request_header
+                          << std::endl;
+            if (stream.path == "/rewrite-owned")
+                std::cout << "ORIGIN_LENGTH " << id << ' ' << stream.request_length
+                          << std::endl;
             for (const auto& [name, value] : stream.trailers)
                 std::cout << "ORIGIN_TRAILER " << id << ' ' << name << ' '
                           << value << std::endl;
@@ -240,7 +258,9 @@ struct Peer {
                 throw std::runtime_error("owned origin GOAWAY submission failed");
             return;
         }
-        if (stream.path == "/bad-length")
+        if (stream.path == "/rewrite-owned")
+            stream.outgoing.bytes = "A";
+        else if (stream.path == "/bad-length")
             stream.outgoing.bytes = "X";
         else if (stream.path == "/large-binary")
             stream.outgoing.bytes.assign(2 * 1024 * 1024, 'L');
@@ -260,11 +280,14 @@ struct Peer {
                                        interim_nv.data(), interim_nv.size(), nullptr) != 0)
                 throw std::runtime_error("origin 103 submission failed");
         }
-        const std::vector<std::pair<std::string, std::string>> fields = {
-            {":status", "200"}, {"content-type", "application/octet-stream"},
+        std::vector<std::pair<std::string, std::string>> fields = {
+            {":status", "200"}, {"content-type", stream.path == "/rewrite-owned"
+                                            ? "text/plain" : "application/octet-stream"},
             {"content-length", stream.path == "/bad-length" ? "2" :
                                std::to_string(stream.outgoing.bytes.size())},
         };
+        if (stream.path == "/rewrite-owned")
+            fields.emplace_back("x-owned-response", "A");
         const auto nv = names(fields);
         nghttp2_data_provider2 provider{};
         provider.source.ptr = &stream.outgoing;
@@ -276,14 +299,18 @@ struct Peer {
     std::int32_t submit_request(const std::string& method, const std::string& path,
                                 const std::string& authority, std::string body,
                                 bool trailing = false,
-                                std::string_view length_override = {}) {
+                                std::string_view length_override = {},
+                                std::string_view owned_header = {},
+                                std::string_view media_type = "application/octet-stream") {
         const auto length_value = length_override.empty()
             ? std::to_string(body.size()) : std::string(length_override);
-        const std::vector<std::pair<std::string, std::string>> fields = {
+        std::vector<std::pair<std::string, std::string>> fields = {
             {":method", method}, {":scheme", "https"}, {":authority", authority},
-            {":path", path}, {"content-type", "application/octet-stream"},
+            {":path", path}, {"content-type", std::string(media_type)},
             {"content-length", length_value},
         };
+        if (!owned_header.empty())
+            fields.emplace_back("x-owned-request", owned_header);
         const auto nv = names(fields);
         nghttp2_data_provider2 provider{};
         const auto next = static_cast<std::int32_t>(nghttp2_session_get_next_stream_id(session));
@@ -428,9 +455,12 @@ void client_over(Transport& socket, const char* origin_port,
                            mode == "client-remote-slow-revoke";
     Peer peer(false, slow_flow);
     const auto first = peer.submit_request(
-        "GET", mode == "client-origin-reset" ? "/abort" :
+        mode == "client-rewrite-pause" ? "POST" : "GET",
+        mode == "client-origin-reset" ? "/abort" :
                mode == "client-origin-goaway" ? "/goaway" :
                mode == "client-h2-response-edit" ? "/portable-get" :
+               (mode == "client-rewrite" || mode == "client-rewrite-pause") ?
+                   "/rewrite-owned" :
                mode == "client-nine-interim" ? "/response-9-interim" :
                mode == "client-trailers" ? "/response-trailer" :
                mode == "client-h2-trailers" ? "/with-trailer" :
@@ -440,8 +470,10 @@ void client_over(Transport& socket, const char* origin_port,
                slow_flow ? "/large-binary" : "/ok",
         mode == "client-wrong-authority"
             ? std::string("synthetic-secret.invalid:") + origin_port : authority,
-        {}, false,
-        mode == "client-overflow-length" ? "18446744073709551616" : "");
+        mode == "client-rewrite-pause" ? "A" : "", false,
+        mode == "client-overflow-length" ? "18446744073709551616" : "",
+        (mode == "client-rewrite" || mode == "client-rewrite-pause") ? "A" : "",
+        mode == "client-rewrite-pause" ? "text/plain" : "application/octet-stream");
     if (slow_flow)
         peer.slow_stream_id = first;
     const auto upload = std::string(25600, 'P');
@@ -569,6 +601,12 @@ void client_over(Transport& socket, const char* origin_port,
                                      " bytes " + std::to_string(stream.body.size()));
         std::cout << "RESULT " << id << ' ' << stream.status << ' '
                   << stream.body.size() << ' ' << digest(stream.body) << std::endl;
+        if ((mode == "client-rewrite" || mode == "client-rewrite-pause") && id == first)
+            std::cout << "OWNED_HEADER " << id << ' ' << stream.owned_response_header
+                      << std::endl;
+        if (mode == "client-rewrite-pause" && id == first)
+            std::cout << "OWNED_LENGTH " << id << ' ' << stream.response_length
+                      << std::endl;
         for (const auto& [name, value] : stream.trailers)
             std::cout << "TRAILER " << id << ' ' << name << ' ' << value << std::endl;
     }
@@ -637,6 +675,8 @@ int main(int argc, char** argv) {
                   std::string_view(argv[1]) == "client-origin-reset" ||
                   std::string_view(argv[1]) == "client-origin-goaway" ||
                   std::string_view(argv[1]) == "client-h2-response-edit" ||
+                  std::string_view(argv[1]) == "client-rewrite" ||
+                  std::string_view(argv[1]) == "client-rewrite-pause" ||
                   std::string_view(argv[1]) == "client-nine-interim" ||
                   std::string_view(argv[1]) == "client-slow" ||
                   std::string_view(argv[1]) == "client-slow-stop" ||

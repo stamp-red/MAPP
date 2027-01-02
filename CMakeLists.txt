@@ -76,7 +76,7 @@ target_sources(mapp_evidence PRIVATE libs/evidence/src/verify.cpp)
 target_sources(mapp_evidence PRIVATE libs/evidence/src/report.cpp)
 
 add_library(mapp_proxy STATIC libs/proxy/src/resources.cpp libs/proxy/src/listener.cpp libs/proxy/src/h2_wire.cpp libs/proxy/src/access.cpp
-    libs/proxy/src/ca.cpp libs/proxy/src/scope.cpp libs/proxy/src/upstream.cpp
+    libs/proxy/src/ca.cpp libs/proxy/src/scope.cpp libs/proxy/src/rewrite.cpp libs/proxy/src/upstream.cpp
     libs/proxy/src/credential_store.cpp)
 target_include_directories(mapp_proxy PUBLIC libs/proxy/include)
 target_link_libraries(mapp_proxy PRIVATE mapp_boost_beast)
@@ -197,6 +197,15 @@ if(BUILD_TESTING)
     target_link_libraries(test_proxy_scope PRIVATE mapp_proxy)
     add_test(NAME proxy_scope COMMAND test_proxy_scope)
 
+    add_executable(test_proxy_rewrite tests/proxy-rewrite.cpp)
+    target_link_libraries(test_proxy_rewrite PRIVATE mapp_proxy mapp_project)
+    if(MSVC)
+        target_link_libraries(test_proxy_rewrite PRIVATE winsqlite3)
+    else()
+        target_link_libraries(test_proxy_rewrite PRIVATE SQLite::SQLite3)
+    endif()
+    add_test(NAME proxy_rewrite COMMAND test_proxy_rewrite)
+
     add_executable(test_proxy_listener tests/proxy-listener.cpp)
     target_link_libraries(test_proxy_listener PRIVATE mapp_proxy mapp_boost_asio)
     add_test(NAME proxy_listener COMMAND test_proxy_listener)
@@ -257,6 +266,10 @@ if(BUILD_TESTING)
     add_test(NAME proxy_product_ws COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-product-ws.py" $<TARGET_FILE:mapp>)
     set_tests_properties(proxy_product_ws PROPERTIES TIMEOUT 90)
+    add_test(NAME proxy_product_rewrite COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-product-rewrite.py"
+        $<TARGET_FILE:mapp> $<TARGET_FILE:proxy_h2_peer>)
+    set_tests_properties(proxy_product_rewrite PROPERTIES TIMEOUT 90)
     add_test(NAME proxy_ws_resources COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-ws-resources.py" $<TARGET_FILE:proxy_e2e_host>)
     set_tests_properties(proxy_ws_resources PROPERTIES TIMEOUT 90)

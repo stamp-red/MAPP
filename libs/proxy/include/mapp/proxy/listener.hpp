@@ -3,6 +3,7 @@
 #include "mapp/live_exchange.hpp"
 #include "mapp/proxy/access.hpp"
 #include "mapp/proxy/resources.hpp"
+#include "mapp/proxy/rewrite.hpp"
 #include "mapp/proxy/ca.hpp"
 #include "mapp/proxy/scope.hpp"
 #include "mapp/proxy/upstream.hpp"
@@ -89,6 +90,7 @@ struct ListenerConfig {
     // Scope can only narrow the separately authorized destination set. The
     // project and generation must match this listener before it binds.
     std::optional<ScopeConfig> scope;
+    std::optional<RewriteConfig> rewrite;
     // Outbound route selection cannot expand forwarding_access. The provider
     // resolves opaque references without writing secrets to project storage.
     std::optional<UpstreamConfig> upstream;
@@ -309,6 +311,9 @@ class Listener {
                                                         std::uint64_t expected_revision,
                                                         const InterceptEdit& edit);
     [[nodiscard]] InterceptResult set_interception(std::uint64_t generation, bool enabled);
+    // Replaces the policy for new exchanges on the listener worker. Existing
+    // exchanges retain their admitted immutable revision.
+    [[nodiscard]] bool set_rewrite(const RewriteConfig& config);
     [[nodiscard]] InterceptResult decide_interception(std::uint64_t generation,
                                                        std::uint64_t id,
                                                        InterceptDecision decision);

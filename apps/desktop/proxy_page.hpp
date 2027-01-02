@@ -3,6 +3,7 @@
 #include "proxy_clients.hpp"
 
 #include <QByteArray>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
 #include <QProcess>
@@ -12,6 +13,7 @@
 
 class QLabel;
 class QCheckBox;
+class QComboBox;
 class QLineEdit;
 class QPlainTextEdit;
 class QTableWidget;
@@ -82,6 +84,17 @@ class ProxyPage final : public QWidget {
     QLineEdit *httpsPort = nullptr, *originCa = nullptr, *caStore = nullptr;
     QLineEdit *publicCa = nullptr, *upstreamFile = nullptr;
     QCheckBox* wsRetainPayload = nullptr;
+    QTableWidget* rulesTable = nullptr;
+    QComboBox* ruleTarget = nullptr;
+    QCheckBox* ruleEnabled = nullptr;
+    QLineEdit *ruleId = nullptr, *ruleHeader = nullptr, *ruleFind = nullptr;
+    QLineEdit *ruleReplace = nullptr, *ruleHost = nullptr, *rulePort = nullptr;
+    QLineEdit *rulePath = nullptr, *ruleMethod = nullptr, *ruleStatus = nullptr;
+    QLineEdit* ruleMedia = nullptr;
+    QPlainTextEdit *rulePreviewInput = nullptr, *rulePreviewOutput = nullptr;
+    QLabel* ruleState = nullptr;
+    QJsonArray ruleRows;
+    qint64 ruleRevision = 0;
     Comparison* comparison = nullptr;
     QPushButton *startButton = nullptr, *stopButton = nullptr;
 
@@ -115,6 +128,14 @@ class ProxyPage final : public QWidget {
     void showHistoryComparison(int row);
     void applyView(const QJsonObject& value);
     void applyEdit(const QJsonObject& value);
+    void applyRules(const QJsonObject& value);
+    void clearRuleForm();
+    void saveRuleRows(QJsonArray next);
+    void editRule();
+    void removeRule();
+    void moveRule(int delta);
+    void toggleRule();
+    void previewRule();
     [[nodiscard]] QStringList options() const;
     [[nodiscard]] QString siblingCli() const;
 };

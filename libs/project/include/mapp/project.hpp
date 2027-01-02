@@ -106,6 +106,16 @@ struct LiveAdmission {
     std::size_t evicted_total = 0;
 };
 
+// Opaque, bounded proxy-rule snapshots live in the project database. The
+// proxy validates their contents before use; storage enforces the single
+// writer, optimistic revision and atomic undo/redo history.
+struct ProxyRuleState {
+    std::uint64_t revision = 1;
+    std::string encoded;
+    bool can_undo = false;
+    bool can_redo = false;
+};
+
 // One local SQLite file per project. Use a connection from one thread at a time.
 class Project {
   public:
@@ -113,7 +123,7 @@ class Project {
     // callers may explicitly reopen a current-schema project for inspection.
     enum class Open { initialize, existing, read_only };
     // Version 10 is a frozen unsupported-future compatibility specimen.
-    static constexpr int schema_version = 12;
+    static constexpr int schema_version = 13;
     // Refuse an active ID before committing any migration, including copies of an open file.
     // A service may supply a newly generated canonical ID only when creating a
     // fresh project. Existing projects can never be relabeled through this API.
@@ -125,6 +135,10 @@ class Project {
     [[nodiscard]] static std::string read_existing_id(const std::filesystem::path& file);
     [[nodiscard]] const std::string& id() const noexcept;
     [[nodiscard]] bool read_only() const noexcept;
+    [[nodiscard]] ProxyRuleState proxy_rules() const;
+    [[nodiscard]] bool set_proxy_rules(ProxyRuleState& state, std::string encoded);
+    [[nodiscard]] bool undo_proxy_rules(ProxyRuleState& state);
+    [[nodiscard]] bool redo_proxy_rules(ProxyRuleState& state);
     // Local deletion requires the original writer, a matching regular file and no
     // outstanding SQLite recovery files. The final attempt consumes the writer.
     [[nodiscard]] bool can_remove(const std::filesystem::path& file) const;

@@ -300,6 +300,22 @@ bool migrate(sqlite3* db, Project::Open mode) {
             PRAGMA user_version=12;
         )sql");
     }
+    if (version < 13) {
+        execute(db, R"sql(
+            CREATE TABLE proxy_rule_meta(
+                id INTEGER PRIMARY KEY CHECK(id=1),
+                revision INTEGER NOT NULL CHECK(revision>0),
+                cursor INTEGER NOT NULL CHECK(cursor>0)
+            );
+            INSERT INTO proxy_rule_meta VALUES(1,1,1);
+            CREATE TABLE proxy_rule_snapshot(
+                id INTEGER PRIMARY KEY CHECK(id>0),
+                encoded BLOB NOT NULL CHECK(length(encoded)<=32768)
+            );
+            INSERT INTO proxy_rule_snapshot VALUES(1,X'');
+            PRAGMA user_version=13;
+        )sql");
+    }
     return version > 0 && version < Project::schema_version;
 }
 
@@ -604,6 +620,7 @@ Project::Project(const std::filesystem::path& file, Open mode,
                                  "original_availability,transmitted_availability,"
                                  "original_content,transmitted_content,outcome,started_at_ms,"
                                  "duration_ms FROM live_ws_message LIMIT 0");
+        (void)proxy_rules();
         if (auto key = latest(); upgraded && key)
             (void)load(*key);
     }
@@ -637,6 +654,101 @@ const std::string& Project::id() const noexcept {
 
 bool Project::read_only() const noexcept {
     return sqlite3_db_readonly(storage->db, "main") == 1;
+}
+
+ProxyRuleState Project::proxy_rules() const {
+    Statement meta(storage->db, "SELECT revision,cursor FROM proxy_rule_meta WHERE id=1");
+    require(meta.next());
+    const auto revision = meta.integer(0);
+    const auto cursor = meta.integer(1);
+    require(revision > 0 && cursor > 0 && !meta.next());
+    Statement bounds(storage->db,
+                     "SELECT min(id),max(id),count(*) FROM proxy_rule_snapshot");
+    require(bounds.next() && !bounds.is_null(0) && !bounds.is_null(1));
+    const auto first = bounds.integer(0), last = bounds.integer(1), count = bounds.integer(2);
+    require(first > 0 && last >= first && count >= 1 && count <= 64 &&
+            last - first == count - 1 && cursor >= first && cursor <= last && !bounds.next());
+    Statement snapshot(storage->db, "SELECT encoded FROM proxy_rule_snapshot WHERE id=?");
+    snapshot.number(1, cursor);
+    require(snapshot.next());
+    auto encoded = snapshot.bytes(0);
+    require(encoded.size() <= 32768 && !snapshot.next());
+    return {static_cast<std::uint64_t>(revision), std::move(encoded),
+            cursor > first, cursor < last};
+}
+
+bool Project::set_proxy_rules(ProxyRuleState& state, std::string encoded) {
+    require(!read_only() && state.revision > 0 && state.revision < INT64_MAX &&
+            encoded.size() <= 32768);
+    Transaction tx(storage->db);
+    const auto current = proxy_rules();
+    if (current.revision != state.revision)
+        return false;
+    Statement cursor(storage->db, "SELECT cursor FROM proxy_rule_meta WHERE id=1");
+    require(cursor.next());
+    const auto position = cursor.integer(0);
+    require(position < INT64_MAX);
+    Statement erase(storage->db, "DELETE FROM proxy_rule_snapshot WHERE id>?");
+    erase.number(1, position);
+    erase.write();
+    Statement insert(storage->db, "INSERT INTO proxy_rule_snapshot(id,encoded) VALUES(?,?)");
+    insert.number(1, position + 1);
+    insert.blob(2, encoded);
+    insert.write();
+    // Keep at most 64 bounded snapshots (2 MiB). Undo is available only for
+    // retained adjacent revisions; no unbounded project growth from edits.
+    if (position >= 64) {
+        Statement prune(storage->db, "DELETE FROM proxy_rule_snapshot WHERE id<=?");
+        prune.number(1, position - 63);
+        prune.write();
+    }
+    Statement update(storage->db, "UPDATE proxy_rule_meta SET revision=revision+1,cursor=? "
+                                  "WHERE id=1 AND revision=?");
+    update.number(1, position + 1);
+    update.number(2, static_cast<std::int64_t>(state.revision));
+    update.write();
+    require(sqlite3_changes(storage->db) == 1);
+    tx.commit();
+    state = proxy_rules();
+    return true;
+}
+
+bool Project::undo_proxy_rules(ProxyRuleState& state) {
+    require(!read_only() && state.revision > 0 && state.revision < INT64_MAX);
+    Transaction tx(storage->db);
+    const auto current = proxy_rules();
+    if (current.revision != state.revision || !current.can_undo)
+        return false;
+    Statement cursor(storage->db, "SELECT cursor FROM proxy_rule_meta WHERE id=1");
+    require(cursor.next());
+    Statement update(storage->db, "UPDATE proxy_rule_meta SET revision=revision+1,cursor=? "
+                                  "WHERE id=1 AND revision=?");
+    update.number(1, cursor.integer(0) - 1);
+    update.number(2, static_cast<std::int64_t>(state.revision));
+    update.write();
+    require(sqlite3_changes(storage->db) == 1);
+    tx.commit();
+    state = proxy_rules();
+    return true;
+}
+
+bool Project::redo_proxy_rules(ProxyRuleState& state) {
+    require(!read_only() && state.revision > 0 && state.revision < INT64_MAX);
+    Transaction tx(storage->db);
+    const auto current = proxy_rules();
+    if (current.revision != state.revision || !current.can_redo)
+        return false;
+    Statement cursor(storage->db, "SELECT cursor FROM proxy_rule_meta WHERE id=1");
+    require(cursor.next());
+    Statement update(storage->db, "UPDATE proxy_rule_meta SET revision=revision+1,cursor=? "
+                                  "WHERE id=1 AND revision=?");
+    update.number(1, cursor.integer(0) + 1);
+    update.number(2, static_cast<std::int64_t>(state.revision));
+    update.write();
+    require(sqlite3_changes(storage->db) == 1);
+    tx.commit();
+    state = proxy_rules();
+    return true;
 }
 
 bool Project::can_remove(const std::filesystem::path& file) const {
