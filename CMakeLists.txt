@@ -75,7 +75,7 @@ target_sources(mapp_evidence PRIVATE libs/evidence/src/frame.cpp libs/evidence/s
 target_sources(mapp_evidence PRIVATE libs/evidence/src/verify.cpp)
 target_sources(mapp_evidence PRIVATE libs/evidence/src/report.cpp)
 
-add_library(mapp_proxy STATIC libs/proxy/src/resources.cpp libs/proxy/src/listener.cpp libs/proxy/src/h2_wire.cpp libs/proxy/src/access.cpp
+add_library(mapp_proxy STATIC libs/proxy/src/resources.cpp libs/proxy/src/listener.cpp libs/proxy/src/h2_wire.cpp libs/proxy/src/replay.cpp libs/proxy/src/access.cpp
     libs/proxy/src/ca.cpp libs/proxy/src/scope.cpp libs/proxy/src/rewrite.cpp libs/proxy/src/upstream.cpp
     libs/proxy/src/credential_store.cpp)
 target_include_directories(mapp_proxy PUBLIC libs/proxy/include)
@@ -270,6 +270,9 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-product-rewrite.py"
         $<TARGET_FILE:mapp> $<TARGET_FILE:proxy_h2_peer>)
     set_tests_properties(proxy_product_rewrite PROPERTIES TIMEOUT 90)
+    add_test(NAME proxy_product_replay COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-product-replay.py" $<TARGET_FILE:mapp>)
+    set_tests_properties(proxy_product_replay PROPERTIES TIMEOUT 90)
     add_test(NAME proxy_ws_resources COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-ws-resources.py" $<TARGET_FILE:proxy_e2e_host>)
     set_tests_properties(proxy_ws_resources PROPERTIES TIMEOUT 90)

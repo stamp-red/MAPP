@@ -316,6 +316,16 @@ bool migrate(sqlite3* db, Project::Open mode) {
             PRAGMA user_version=13;
         )sql");
     }
+    if (version < 14) {
+        execute(db, R"sql(
+            CREATE TABLE replay_intent(
+                command_id TEXT PRIMARY KEY CHECK(length(command_id)=32),
+                source_id INTEGER NOT NULL CHECK(source_id>0),
+                exchange_id INTEGER CHECK(exchange_id>0)
+            );
+            PRAGMA user_version=14;
+        )sql");
+    }
     return version > 0 && version < Project::schema_version;
 }
 
@@ -621,6 +631,9 @@ Project::Project(const std::filesystem::path& file, Open mode,
                                  "original_content,transmitted_content,outcome,started_at_ms,"
                                  "duration_ms FROM live_ws_message LIMIT 0");
         (void)proxy_rules();
+        Statement replay_columns(db, "SELECT command_id,source_id,exchange_id "
+                                     "FROM replay_intent LIMIT 0");
+        require(scalar(db, "SELECT count(*) FROM replay_intent") <= 10000);
         if (auto key = latest(); upgraded && key)
             (void)load(*key);
     }
@@ -1117,6 +1130,7 @@ void require_no_other_history(sqlite3* db) {
             scalar(db, "SELECT count(*) FROM live_revision") == 0 &&
             scalar(db, "SELECT count(*) FROM live_journal") == 0 &&
             scalar(db, "SELECT count(*) FROM live_ws_message") == 0 &&
+            scalar(db, "SELECT count(*) FROM replay_intent") == 0 &&
             scalar(db, "SELECT evicted FROM live_ws_meta") == 0 &&
             scalar(db, "SELECT generation FROM live_meta") == 0 &&
             scalar(db, "SELECT evicted FROM live_meta") == 0);
@@ -1228,18 +1242,84 @@ std::uint64_t Project::reserve_live_generation() {
     return static_cast<std::uint64_t>(next);
 }
 
+std::optional<Project::ReplayIntentReceipt> Project::replay_intent(
+    std::string_view command_id) const {
+    if (command_id.size() != 32 ||
+        !std::all_of(command_id.begin(), command_id.end(), [](unsigned char c) {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        })) return std::nullopt;
+    Statement prior(storage->db, "SELECT source_id,exchange_id FROM replay_intent "
+                                 "WHERE command_id=?");
+    prior.text(1, std::string(command_id));
+    if (!prior.next()) return std::nullopt;
+    const auto source = prior.integer(0);
+    const auto linked = prior.is_null(1) ? 0 : prior.integer(1);
+    require(source > 0 && linked >= 0 && !prior.next());
+    return ReplayIntentReceipt{static_cast<std::uint64_t>(source),
+                               static_cast<std::uint64_t>(linked)};
+}
+
+Project::ReplayIntentResult Project::reserve_replay_intent(
+    std::string_view command_id, std::uint64_t source_id) {
+    const auto lower_hex = [](std::string_view value, std::size_t size) {
+        return value.size() == size &&
+            std::all_of(value.begin(), value.end(), [](unsigned char c) {
+                return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+            });
+    };
+    if (!lower_hex(command_id, 32) ||
+        source_id == 0 || !std::in_range<std::int64_t>(source_id))
+        return {ReplayIntentState::conflict, 0};
+    auto db = storage->db;
+    Transaction tx(db);
+    Statement prior(db, "SELECT source_id,exchange_id FROM replay_intent "
+                        "WHERE command_id=?");
+    prior.text(1, std::string(command_id));
+    if (prior.next()) {
+        if (prior.integer(0) != static_cast<std::int64_t>(source_id))
+            return {ReplayIntentState::conflict, 0};
+        const auto linked = prior.is_null(1) ? 0 : prior.integer(1);
+        return {linked > 0 ? ReplayIntentState::linked : ReplayIntentState::outcome_unknown,
+                static_cast<std::uint64_t>(linked)};
+    }
+    if (scalar(db, "SELECT count(*) FROM replay_intent") >= 10000)
+        return {ReplayIntentState::conflict, 0};
+    Statement source(db, "SELECT outcome FROM live_journal WHERE id=?");
+    source.number(1, static_cast<std::int64_t>(source_id));
+    if (!source.next() || source.integer(0) == static_cast<int>(LiveOutcome::in_flight))
+        return {ReplayIntentState::source_unavailable, 0};
+    Statement insert(db, "INSERT INTO replay_intent(command_id,source_id) VALUES(?,?)");
+    insert.text(1, std::string(command_id));
+    insert.number(2, static_cast<std::int64_t>(source_id));
+    insert.write();
+    tx.commit();
+    return {ReplayIntentState::reserved, 0};
+}
+
 LiveAdmission Project::begin_live(LiveExchangeStart request, std::size_t capacity) {
     require(request.project_id == id() && request.generation > 0 &&
             capacity > 0 && capacity <= 10'000);
     auto db = storage->db;
     Transaction tx(db);
+    if (request.replay_of) {
+        require(std::in_range<std::int64_t>(request.replay_of));
+        Statement intent(db, "SELECT source_id,exchange_id FROM replay_intent "
+                             "WHERE command_id=?");
+        intent.text(1, request.replay_command_id);
+        require(intent.next() && intent.integer(0) ==
+                    static_cast<std::int64_t>(request.replay_of) && intent.is_null(1));
+        Statement source(db, "SELECT outcome FROM live_journal WHERE id=?");
+        source.number(1, static_cast<std::int64_t>(request.replay_of));
+        require(source.next() && source.integer(0) != static_cast<int>(LiveOutcome::in_flight));
+    }
     LiveAdmission admission;
     while (scalar(db, "SELECT count(*) FROM live_journal") >=
            static_cast<std::int64_t>(capacity)) {
         std::int64_t oldest_id = 0;
         {
             Statement oldest(db, "SELECT id FROM live_journal WHERE outcome<>0 "
-                                 "ORDER BY id LIMIT 1");
+                                 "AND id<>? ORDER BY id LIMIT 1");
+            oldest.number(1, static_cast<std::int64_t>(request.replay_of));
             require(oldest.next()); // All in-flight rows exhaust the durable limit.
             oldest_id = oldest.integer(0);
         }
@@ -1281,6 +1361,15 @@ LiveAdmission Project::begin_live(LiveExchangeStart request, std::size_t capacit
     update.number(2, static_cast<std::int64_t>(row.id));
     update.write();
     require(sqlite3_changes(db) == 1);
+    if (row.start.replay_of) {
+        Statement link(db, "UPDATE replay_intent SET exchange_id=? WHERE command_id=? "
+                           "AND source_id=? AND exchange_id IS NULL");
+        link.number(1, static_cast<std::int64_t>(row.id));
+        link.text(2, row.start.replay_command_id);
+        link.number(3, static_cast<std::int64_t>(row.start.replay_of));
+        link.write();
+        require(sqlite3_changes(db) == 1);
+    }
     const auto evicted = scalar(db, "SELECT evicted FROM live_meta WHERE id=1");
     require(evicted >= 0 && std::in_range<std::size_t>(evicted));
     admission.evicted_total = static_cast<std::size_t>(evicted);

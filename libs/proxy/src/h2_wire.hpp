@@ -55,6 +55,7 @@ class H2Wire final : public std::enable_shared_from_this<H2Wire> {
     // HEADERS to nghttp2. No other request can change it before flush(). The
     // caller commits capture admission, then explicitly calls flush().
     [[nodiscard]] std::int32_t request(const Headers& headers);
+    [[nodiscard]] std::int32_t request_empty(const Headers& headers);
     void flush();
     [[nodiscard]] bool response(std::int32_t stream_id, const Headers& headers);
     [[nodiscard]] bool queue_data(std::int32_t stream_id, std::string data);
@@ -114,6 +115,7 @@ class H2Wire final : public std::enable_shared_from_this<H2Wire> {
     std::map<std::int32_t, Outbound> outbound_;
     Headers pending_request_;
     std::int32_t pending_request_id_ = 0;
+    bool pending_request_empty_ = false;
     std::map<std::int32_t, HeaderBlock> headers_;
     std::vector<Event> events_;
 };

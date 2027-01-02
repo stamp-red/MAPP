@@ -684,10 +684,10 @@ void rewrite_as_legacy(sqlite3* db, const char* query_text, const char* update_t
                        char version) {
     auto bytes = payload(db, query_text);
     check(bytes[0] == 'M' && bytes[1] == 'X' && bytes[2] == 'L' &&
-              bytes[3] == '3' && bytes.size() > 18 && bytes[bytes.size() - 19] == 0 &&
+              bytes[3] == '4' && bytes.size() > 34 && bytes[bytes.size() - 35] == 0 &&
               (version == '1' || version == '2'),
-          "current fixture must contain an unexcluded MXL3 row");
-    bytes.resize(bytes.size() - 18); // MXL1/2 had no per-hop transport fields.
+          "current fixture must contain an unexcluded MXL4 row");
+    bytes.resize(bytes.size() - 34); // MXL1/2 had no hop or replay-link fields.
     bytes[3] = static_cast<unsigned char>(version);
     if (version == '1')
         bytes.pop_back(); // MXL1 also had no response exclusion field.
@@ -753,7 +753,7 @@ void reopen_legacy_history_without_transport(char version, const char* protocol)
     LiveHistory live(reopened, next_generation);
     const auto rewritten = live.freeze();
     check(reopened.load_live(rewritten).rows.front() == journal.rows.front(),
-          "legacy row can be frozen into the current MXL3 format without data loss");
+          "legacy row can be frozen into the current MXL4 format without data loss");
 }
 
 void reject_incomplete_live_schema() {
@@ -770,6 +770,8 @@ void reject_incomplete_live_schema() {
     };
     reject("DROP TABLE live_revision_entry;",
            "an empty current-schema project missing a live table cannot reopen");
+    reject("DROP TABLE replay_intent;",
+           "an empty current-schema project missing one-use receipts cannot reopen");
     reject("DELETE FROM live_meta;",
            "an empty current-schema project missing live metadata cannot reopen");
     reject("UPDATE live_meta SET evicted=-1;",
@@ -800,6 +802,7 @@ void migrate_v5_without_losing_saved_history() {
     check(sqlite3_open(temporary.file.string().c_str(), &db) == SQLITE_OK,
           "open migration fixture");
     const auto rc = sqlite3_exec(db,
+                                 "DROP TABLE replay_intent;"
                                  "DROP TABLE proxy_rule_snapshot;"
                                  "DROP TABLE proxy_rule_meta;"
                                  "DROP TABLE live_ws_message;"
@@ -999,6 +1002,7 @@ void migrate_v11_http_history_to_ws_schema() {
     check(sqlite3_open(temporary.file.string().c_str(), &db) == SQLITE_OK,
           "open v11 migration fixture");
     const auto rc = sqlite3_exec(db,
+        "DROP TABLE replay_intent;"
         "DROP TABLE proxy_rule_snapshot;"
         "DROP TABLE proxy_rule_meta;"
         "DROP TABLE live_ws_message;"
@@ -1027,6 +1031,7 @@ void migrate_v12_history_to_project_rules() {
     check(sqlite3_open(temporary.file.string().c_str(), &db) == SQLITE_OK,
           "open v12 migration fixture");
     const auto rc = sqlite3_exec(db,
+        "DROP TABLE replay_intent;"
         "DROP TABLE proxy_rule_snapshot;"
         "DROP TABLE proxy_rule_meta;"
         "PRAGMA user_version=12;", nullptr, nullptr, nullptr);
@@ -1037,6 +1042,89 @@ void migrate_v12_history_to_project_rules() {
           reopened.live_journal().rows.front().id == parent &&
           reopened.proxy_rules().revision == 1 && reopened.proxy_rules().encoded.empty(),
           "v12 HTTP history and project identity survive v13 rule migration");
+}
+
+void migrate_v13_history_to_replay_intents() {
+    TempProject temporary;
+    std::uint64_t source = 0;
+    {
+        Project project(temporary.file);
+        LiveHistory live(project, project.reserve_live_generation());
+        source = live.start(request(project, 1, 1, "/v13-owned"));
+        live.finish(source, LiveOutcome::cancelled, std::nullopt);
+    }
+    sqlite3* db = nullptr;
+    check(sqlite3_open(temporary.file.string().c_str(), &db) == SQLITE_OK,
+          "open v13 migration fixture");
+    const auto rc = sqlite3_exec(db,
+        "DROP TABLE replay_intent; PRAGMA user_version=13;", nullptr, nullptr, nullptr);
+    check(sqlite3_close(db) == SQLITE_OK && rc == SQLITE_OK,
+          "restore valid v13 history before replay-intent migration");
+    Project reopened(temporary.file, Project::Open::existing);
+    check(reopened.live_journal().rows.size() == 1 &&
+          reopened.live_journal().rows.front().id == source &&
+          reopened.proxy_rules().revision == 1,
+          "v13 paired history and rule configuration survive v14 migration");
+    const auto intent = reopened.reserve_replay_intent(std::string(32, 'a'), source);
+    check(intent.state == Project::ReplayIntentState::reserved,
+          "v14 replay intent is available after historical project migration");
+}
+
+void replay_intent_is_durable_and_keeps_source_on_capacity() {
+    TempProject temporary;
+    std::uint64_t source = 0;
+    std::uint64_t linked = 0;
+    {
+        Project project(temporary.file);
+        LiveHistory live(project, project.reserve_live_generation(), 2);
+        source = live.start(request(project, 1, 1, "/source?private=marker"));
+        live.finish(source, LiveOutcome::cancelled, std::nullopt);
+        const auto pending = live.start(request(project, 1, 2, "/pending"));
+        check(live.reserve_replay_intent(std::string(32, 'a'), source).state ==
+                  Project::ReplayIntentState::reserved,
+              "operator intent is durable before replay admission");
+        const auto pending_receipt = live.replay_intent(std::string(32, 'a'));
+        check(pending_receipt && pending_receipt->source_id == source &&
+              pending_receipt->exchange_id == 0 &&
+              !live.replay_intent(std::string(32, 'b')),
+              "status lookup reads a reserved intent without creating another command");
+        auto replay = request(project, 1, 3, "/chosen?fictional=yes");
+        replay.source_label = "replay";
+        replay.replay_of = source;
+        replay.replay_command_id = std::string(32, 'a');
+        rejected([&] { (void)live.start(replay); },
+                 "full in-flight journal cannot evict replay source before admission");
+        check(live.snapshot().rows.size() == 2 && live.snapshot().rows.front().id == source &&
+              live.reserve_replay_intent(std::string(32, 'a'), source).state ==
+                  Project::ReplayIntentState::outcome_unknown,
+              "failed admission leaves source and uncertain one-use intent intact");
+        live.finish(pending, LiveOutcome::cancelled, std::nullopt);
+        linked = live.start(replay);
+        live.finish(linked, LiveOutcome::cancelled, std::nullopt);
+        const auto rows = live.snapshot().rows;
+        check(rows.size() == 2 && rows.front().id == source && rows.back().id == linked &&
+              rows.back().start.replay_of == source && rows.back().start.source_label == "replay" &&
+              rows.back().start.replay_command_id == std::string(32, 'a'),
+              "bounded admission evicts a different terminal row and links source before send");
+        check(live.reserve_replay_intent(std::string(32, 'a'), source).state ==
+                  Project::ReplayIntentState::linked &&
+              live.reserve_replay_intent(std::string(32, 'a'), linked).state ==
+                  Project::ReplayIntentState::conflict,
+              "same command cannot relink or choose another source");
+        const auto raw = file_bytes(temporary.file);
+        check(raw.find("fictional=yes") == std::string::npos &&
+              raw.find("private=marker") == std::string::npos,
+              "durable intent and history do not retain query values");
+    }
+    Project reopened(temporary.file, Project::Open::existing);
+    const auto rows = reopened.live_journal().rows;
+    check(rows.size() == 2 && rows.front().id == source && rows.back().id == linked &&
+          rows.back().start.replay_of == source &&
+          reopened.reserve_replay_intent(std::string(32, 'a'), source).state ==
+              Project::ReplayIntentState::linked &&
+          reopened.replay_intent(std::string(32, 'a')) &&
+          reopened.replay_intent(std::string(32, 'a'))->exchange_id == linked,
+          "MXL4 provenance and one-use result survive project reopen");
 }
 
 void websocket_expiry_purge_disposes_private_content() {
@@ -1176,9 +1264,11 @@ int main() {
         websocket_parent_retention_clears_live_and_durable_content();
         migrate_v11_http_history_to_ws_schema();
         migrate_v12_history_to_project_rules();
+        migrate_v13_history_to_replay_intents();
+        replay_intent_is_durable_and_keeps_source_on_capacity();
         websocket_expiry_purge_disposes_private_content();
         websocket_journal_bounds_and_inflight_admission();
-        std::cout << "live pairs, MXL3 transport, MXL1/2 reopen, recovery and v5 migration passed\n";
+        std::cout << "live pairs, MXL4 replay links, MXL1/2 reopen and migrations passed\n";
     } catch (const std::exception& error) {
         std::cerr << "live_history: " << error.what() << '\n';
         return 1;

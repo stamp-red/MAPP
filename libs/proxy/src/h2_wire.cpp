@@ -126,7 +126,14 @@ std::int32_t H2Wire::request(const Headers& headers) {
         return -1;
     pending_request_ = headers;
     pending_request_id_ = static_cast<std::int32_t>(id);
+    pending_request_empty_ = false;
     return pending_request_id_;
+}
+
+std::int32_t H2Wire::request_empty(const Headers& headers) {
+    const auto id = request(headers);
+    if (id > 0) pending_request_empty_ = true;
+    return id;
 }
 
 void H2Wire::flush() {
@@ -138,14 +145,18 @@ void H2Wire::flush() {
         provider.source.ptr = this;
         provider.read_callback = read_body;
         const auto assigned = nghttp2_submit_request2(session_, nullptr, values.data(),
-                                                        values.size(), &provider, nullptr);
+                                                        values.size(),
+                                                        pending_request_empty_ ? nullptr : &provider,
+                                                        nullptr);
         if (assigned != pending_request_id_) {
             fail();
             return;
         }
         outbound_.try_emplace(assigned);
+        if (pending_request_empty_) outbound_.at(assigned).ended = true;
         pending_request_.clear();
         pending_request_id_ = 0;
+        pending_request_empty_ = false;
     }
     pump();
 }

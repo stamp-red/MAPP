@@ -88,6 +88,11 @@ struct LiveExchangeStart {
     // client streams have positive odd IDs.
     std::uint32_t client_stream_id = 0;
     std::string source_label = "proxy";
+    // A manual replay is a new exchange linked to one existing project row.
+    // The command ID is an opaque, non-secret idempotency key, never a proxy
+    // credential. Both are zero/empty for ordinary client traffic.
+    std::uint64_t replay_of = 0;
+    std::string replay_command_id;
     std::string protocol = "HTTP/1.1";
     // The inspected origin TLS handshake selects ALPN before inner request
     // admission. A stream ID is allocated locally before any origin bytes.

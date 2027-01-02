@@ -477,6 +477,7 @@ int main() {
         // Synthetic downgrade. Remove later WS and rule tables so migration
         // replays a real v8 shape rather than colliding with newer tables.
         check(sqlite3_exec(db.get(),
+                           "DROP TABLE replay_intent; "
                            "DROP TABLE proxy_rule_snapshot; DROP TABLE proxy_rule_meta; "
                            "DROP TABLE live_ws_message; DROP TABLE live_ws_meta; "
                            "PRAGMA user_version=8", nullptr, nullptr, nullptr) ==

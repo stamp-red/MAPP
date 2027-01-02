@@ -96,6 +96,19 @@ class ProxyPage final : public QWidget {
     QJsonArray ruleRows;
     qint64 ruleRevision = 0;
     Comparison* comparison = nullptr;
+    Comparison* replayComparison = nullptr;
+    QWidget* replayPage = nullptr;
+    QLabel *replayState = nullptr, *replayDestination = nullptr;
+    QLineEdit *replayMethod = nullptr, *replayTarget = nullptr;
+    QPlainTextEdit *replayHeaders = nullptr, *replayBodyHex = nullptr;
+    QPlainTextEdit* replayPreview = nullptr;
+    QComboBox* replayProtocol = nullptr;
+    QCheckBox* replayBodyConfirmed = nullptr;
+    QJsonObject replaySource;
+    QString replayCommandId;
+    qint64 replayLinkedId = 0;
+    bool replayPolling = false;
+    bool replayTerminal = true;
     QPushButton *startButton = nullptr, *stopButton = nullptr;
 
     void start();
@@ -126,6 +139,12 @@ class ProxyPage final : public QWidget {
     void applyWsHistory(const QJsonObject& value);
     void showWsMessage(int row);
     void showHistoryComparison(int row);
+    void openReplaySelected();
+    bool previewReplay();
+    void sendReplay();
+    void cancelReplay();
+    void applyReplay(const QJsonObject& value);
+    void showReplayComparison(const QJsonArray& rows);
     void applyView(const QJsonObject& value);
     void applyEdit(const QJsonObject& value);
     void applyRules(const QJsonObject& value);

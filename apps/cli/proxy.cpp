@@ -8,6 +8,7 @@
 #include "mapp/proxy/ca.hpp"
 #include "mapp/proxy/credential_store.hpp"
 #include "mapp/proxy/listener.hpp"
+#include "mapp/proxy/replay.hpp"
 #include "mapp/proxy/rewrite.hpp"
 #include "mapp/proxy/upstream.hpp"
 
@@ -19,6 +20,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <future>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -31,6 +33,9 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#include <openssl/evp.h>
+#include <openssl/rand.h>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -1000,6 +1005,7 @@ void write_exchange(const LiveExchange& row) {
     quote(std::cout, row.start.destination);
     std::cout << ",\"source\":";
     quote(std::cout, row.start.source_label);
+    std::cout << ",\"replay_of\":" << row.start.replay_of;
     std::cout << ",\"started_ms\":" << row.start.started_at.time_since_epoch().count()
               << ",\"original_request\":";
     write_request(row.start.original_request);
@@ -1126,6 +1132,7 @@ void write_desktop_snapshot(const LiveSnapshot& all) {
         const auto& row = all.rows[index];
         std::cout << separator << "{\"id\":" << row.id
                   << ",\"connection_id\":" << row.start.connection_id
+                  << ",\"replay_of\":" << row.start.replay_of
                   << ",\"scheme\":";
         quote(std::cout, row.start.scheme == LiveScheme::https ? "https" : "http");
         std::cout << ",\"protocol\":";
@@ -1424,6 +1431,166 @@ std::optional<std::string> base64_decode(std::string_view input) {
     return output;
 }
 
+bool replay_hex(std::string_view value, std::size_t length) {
+    return value.size() == length &&
+        std::all_of(value.begin(), value.end(), [](unsigned char c) {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        });
+}
+
+std::string hex_bytes(const unsigned char* bytes, std::size_t count) {
+    constexpr char alphabet[] = "0123456789abcdef";
+    std::string result;
+    result.reserve(count * 2);
+    for (std::size_t index = 0; index < count; ++index) {
+        result.push_back(alphabet[bytes[index] >> 4]);
+        result.push_back(alphabet[bytes[index] & 15]);
+    }
+    return result;
+}
+
+std::optional<std::string> new_replay_token() {
+    std::array<unsigned char, 32> bytes{};
+    if (RAND_bytes(bytes.data(), static_cast<int>(bytes.size())) != 1)
+        return std::nullopt;
+    return hex_bytes(bytes.data(), bytes.size());
+}
+
+std::optional<std::string> replay_sha256(std::string_view bytes) {
+    std::array<unsigned char, EVP_MAX_MD_SIZE> digest{};
+    unsigned int count = 0;
+    if (EVP_Digest(bytes.data(), bytes.size(), digest.data(), &count,
+                   EVP_sha256(), nullptr) != 1 || count != 32)
+        return std::nullopt;
+    return hex_bytes(digest.data(), count);
+}
+
+std::optional<std::vector<LiveHeader>> replay_user_headers(std::string_view lines) {
+    if (lines.size() > 16 * 1024) return std::nullopt;
+    std::vector<LiveHeader> headers;
+    while (!lines.empty()) {
+        const auto end = lines.find('\n');
+        const auto line = lines.substr(0, end);
+        if (line.empty() || line.find('\r') != std::string_view::npos ||
+            line.find("[redacted]") != std::string_view::npos)
+            return std::nullopt;
+        const auto colon = line.find(':');
+        if (colon == std::string_view::npos || colon == 0 || colon > 128)
+            return std::nullopt;
+        std::string name(line.substr(0, colon));
+        std::string value(line.substr(colon + 1));
+        if (!value.empty() && value.front() == ' ') value.erase(0, 1);
+        if (!std::all_of(name.begin(), name.end(), [](unsigned char c) {
+                return std::isalnum(c) || c == '-';
+            }) || value.size() > 8192 ||
+            !std::all_of(value.begin(), value.end(), [](unsigned char c) {
+                return c >= 0x20 && c <= 0x7e;
+            })) return std::nullopt;
+        std::string lower;
+        for (unsigned char c : name)
+            lower.push_back(static_cast<char>(std::tolower(c)));
+        if (lower == "host" || lower == "content-length" ||
+            lower == "transfer-encoding" || lower == "connection" ||
+            lower == "proxy-authorization" || lower == "proxy-connection" ||
+            lower == "proxy-authenticate" || lower == "keep-alive" ||
+            lower == "upgrade" || lower == "expect" || lower == "trailer" ||
+            lower == "te" || lower == "forwarded" || lower == "via" ||
+            lower == "x-real-ip" || lower == "client-ip" ||
+            lower.starts_with("x-client-ip") || lower.starts_with("x-forwarded-") ||
+            lower == "true-client-ip" || lower == "cf-connecting-ip" ||
+            lower.starts_with("sec-websocket-"))
+            return std::nullopt;
+        headers.push_back({std::move(name), std::move(value)});
+        if (headers.size() > 60) return std::nullopt;
+        if (end == std::string_view::npos) break;
+        lines.remove_prefix(end + 1);
+    }
+    return headers;
+}
+
+void write_replay_event(std::string_view state, std::string_view command_id,
+                        std::uint64_t source_id, std::uint64_t linked_id = 0,
+                        std::optional<int> original_status = {},
+                        std::optional<int> replay_status = {}) {
+    std::cout << "{\"event\":\"replay\",\"state\":";
+    quote(std::cout, state);
+    std::cout << ",\"command_id\":";
+    quote(std::cout, command_id);
+    std::cout << ",\"source_id\":" << source_id
+              << ",\"exchange_id\":" << linked_id << ",\"original_status\":";
+    if (original_status) std::cout << *original_status; else std::cout << "null";
+    std::cout << ",\"replay_status\":";
+    if (replay_status) std::cout << *replay_status; else std::cout << "null";
+    std::cout << "}\n" << std::flush;
+}
+
+std::optional<proxy::ReplayPermit> make_replay_permit(
+    const LiveExchange& source, const ServeOptions& options,
+    std::string_view command_id, std::string_view protocol,
+    std::string method, std::string target, std::vector<LiveHeader> user_headers,
+    std::string_view body, std::string project_id, std::uint64_t generation) {
+    if (source.outcome == LiveOutcome::in_flight || source.start.project_id != project_id ||
+        source.start.scheme > LiveScheme::https ||
+        !replay_hex(command_id, 32) || method.empty() || method.size() > 32 ||
+        method == "CONNECT" || method == "TRACE" ||
+        !std::all_of(method.begin(), method.end(), [](unsigned char c) {
+            return c >= 'A' && c <= 'Z';
+        }) || target.empty() || target.size() > 8192 ||
+        !std::all_of(target.begin(), target.end(), [](unsigned char c) {
+            return c >= 0x21 && c <= 0x7e && c != '\\';
+        }) ||
+        target.find("[redacted]") != std::string::npos ||
+        target.find('#') != std::string::npos || body.size() > 64 * 1024)
+        return std::nullopt;
+    proxy::ReplayPermit permit;
+    permit.project_id = std::move(project_id);
+    permit.generation = generation;
+    permit.source_exchange_id = source.id;
+    permit.command_id = command_id;
+    permit.protocol = protocol == "h1" ? "HTTP/1.1" :
+                      protocol == "h2" ? "HTTP/2" : "";
+    permit.method = std::move(method);
+    permit.target = std::move(target);
+    permit.body_size = body.size();
+    const auto body_hash = replay_sha256(body);
+    if (!body_hash || permit.protocol.empty()) return std::nullopt;
+    permit.body_sha256 = *body_hash;
+    if (source.start.scheme == LiveScheme::http) {
+        if (permit.protocol != "HTTP/1.1" || options.http_port == 0 ||
+            source.start.destination != "127.0.0.1:" + std::to_string(options.http_port))
+            return std::nullopt;
+        const auto& original = source.start.original_request.target;
+        if (!original.starts_with("http://") || !permit.target.starts_with("http://"))
+            return std::nullopt;
+        const auto authority_end = original.find_first_of("/?", 7);
+        const auto selected_end = permit.target.find_first_of("/?", 7);
+        const auto authority = original.substr(7, authority_end == std::string::npos
+                                                  ? std::string::npos : authority_end - 7);
+        const auto selected = permit.target.substr(7, selected_end == std::string::npos
+                                                       ? std::string::npos : selected_end - 7);
+        if (authority != selected || authority.empty()) return std::nullopt;
+        permit.scheme = "http";
+        permit.host = authority;
+    } else {
+        if (options.https_port == 0 ||
+            source.start.destination != "127.0.0.1:" + std::to_string(options.https_port) ||
+            permit.target.front() != '/' || permit.target.starts_with("//") ||
+            permit.target.find('\\') != std::string::npos ||
+            (permit.protocol == "HTTP/2" && !body.empty()))
+            return std::nullopt;
+        permit.scheme = "https";
+        permit.host = "localhost:" + std::to_string(options.https_port);
+    }
+    if (permit.protocol == "HTTP/1.1")
+        permit.headers.push_back({"Host", permit.host});
+    for (auto& header : user_headers)
+        permit.headers.push_back(std::move(header));
+    permit.headers.push_back({"Content-Length", std::to_string(body.size())});
+    if (permit.protocol == "HTTP/2")
+        permit.headers.push_back({"Host", permit.host});
+    return permit;
+}
+
 std::string_view ws_availability_name(LiveWsAvailability state) {
     switch (state) {
     case LiveWsAvailability::none: return "none";
@@ -1707,6 +1874,70 @@ int serve(const ServeOptions& options) {
     }
     const auto requested_restart_port = started.status.port;
     write_status(started.status, options, project.id(), "ready", config.inspection_ca.get());
+    struct ActiveReplay {
+        std::string command_id;
+        std::uint64_t source_id = 0;
+        std::shared_ptr<LiveHistory> history;
+        std::stop_source stop;
+        std::future<proxy::ReplayWireResult> future;
+        std::optional<proxy::ReplayWireResult> result;
+        std::optional<std::chrono::steady_clock::time_point> finished_at;
+    };
+    std::optional<ActiveReplay> active_replay;
+    const auto replay_status = [&](std::string_view command_id) {
+        if (!active_replay || active_replay->command_id != command_id) {
+            const auto prior = history->replay_intent(command_id);
+            if (!prior) { write_error("replay-not-found"); return; }
+            const auto rows = history->snapshot().rows;
+            const auto status_for = [&](std::uint64_t id) -> std::optional<int> {
+                const auto found = std::find_if(rows.begin(), rows.end(),
+                    [id](const LiveExchange& row) { return row.id == id; });
+                return found != rows.end() && found->delivered_response
+                    ? std::optional{found->delivered_response->status} : std::optional<int>{};
+            };
+            write_replay_event(prior->exchange_id ? "known" : "outcome_unknown",
+                               command_id, prior->source_id, prior->exchange_id,
+                               status_for(prior->source_id), status_for(prior->exchange_id));
+            return;
+        }
+        auto& active = *active_replay;
+        if (!active.result && active.future.valid() &&
+            active.future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            try {
+                active.result = active.future.get();
+            } catch (...) {
+                active.result = proxy::ReplayWireResult{proxy::ReplayWireResult::Error::transport, 0};
+            }
+            active.finished_at = std::chrono::steady_clock::now();
+        }
+        const auto receipt = active.history->replay_intent(active.command_id);
+        if (!receipt || receipt->source_id != active.source_id) {
+            write_error("replay-not-found");
+            return;
+        }
+        const auto rows = active.history->snapshot().rows;
+        const auto find_row = [&](std::uint64_t id) -> const LiveExchange* {
+            const auto found = std::find_if(rows.begin(), rows.end(),
+                [id](const LiveExchange& row) { return row.id == id; });
+            return found == rows.end() ? nullptr : &*found;
+        };
+        const auto* original = find_row(active.source_id);
+        const auto* replay = find_row(receipt->exchange_id);
+        const auto original_status = original && original->delivered_response
+            ? std::optional{original->delivered_response->status} : std::optional<int>{};
+        const auto replay_response_status = replay && replay->delivered_response
+            ? std::optional{replay->delivered_response->status} : std::optional<int>{};
+        const bool settled = active.finished_at &&
+            std::chrono::steady_clock::now() - *active.finished_at > std::chrono::seconds(2);
+        const auto state = receipt->exchange_id
+            ? active.result && replay && replay->outcome != LiveOutcome::in_flight
+                ? replay->outcome == LiveOutcome::complete ? "complete" : "incomplete"
+                : active.result && (!replay || settled) ? "known" : "sending"
+            : active.stop.stop_requested() && active.result ? "cancelled"
+            : active.result ? "outcome_unknown" : "sending";
+        write_replay_event(state, active.command_id, active.source_id,
+                           receipt->exchange_id, original_status, replay_response_status);
+    };
     std::string filter;
     std::string command;
     while (std::getline(std::cin, command)) {
@@ -1715,7 +1946,104 @@ int serve(const ServeOptions& options) {
                 write_error("intercept-resource-limit");
                 continue;
             }
-            if (command == "STATUS") {
+            if (command.starts_with("REPLAY SEND ")) {
+                std::istringstream input(command);
+                std::string replay_word, send_word, source_text, command_id, protocol,
+                            method64, target64, headers64, body64, extra;
+                input >> replay_word >> send_word >> source_text >> command_id >> protocol
+                      >> method64 >> target64 >> headers64 >> body64;
+                const auto source_id = intercept_id(source_text);
+                const auto method = base64_decode(method64);
+                const auto target = base64_decode(target64);
+                const auto header_text = base64_decode(headers64);
+                const auto body = base64_decode(body64);
+                if (!source_id || !replay_hex(command_id, 32) || !method || !target ||
+                    !header_text || !body || input >> extra) {
+                    write_error("replay-invalid-draft");
+                    continue;
+                }
+                if (active_replay && !active_replay->result &&
+                    active_replay->future.valid() &&
+                    active_replay->future.wait_for(std::chrono::seconds(0)) !=
+                        std::future_status::ready) {
+                    if (active_replay->command_id == command_id)
+                        write_error("replay-command-already-used");
+                    else write_error("replay-active");
+                    continue;
+                }
+                const auto headers = replay_user_headers(*header_text);
+                const auto rows = history->snapshot().rows;
+                const auto found = std::find_if(rows.begin(), rows.end(),
+                    [source_id](const LiveExchange& row) { return row.id == *source_id; });
+                if (!headers) {
+                    write_error("replay-invalid-draft");
+                    continue;
+                }
+                if (found == rows.end()) {
+                    write_error("replay-source-unavailable");
+                    continue;
+                }
+                auto permit = make_replay_permit(*found, options, command_id, protocol,
+                    *method, *target, *headers, *body, project.id(), config.generation);
+                if (!permit) {
+                    write_error("replay-invalid-draft");
+                    continue;
+                }
+                const auto receipt = history->reserve_replay_intent(
+                    command_id, *source_id);
+                if (receipt.state == Project::ReplayIntentState::linked ||
+                    receipt.state == Project::ReplayIntentState::outcome_unknown) {
+                    write_error("replay-command-already-used");
+                    continue;
+                }
+                if (receipt.state != Project::ReplayIntentState::reserved) {
+                    write_error(receipt.state == Project::ReplayIntentState::source_unavailable
+                                    ? "replay-source-unavailable" : "replay-command-conflict");
+                    continue;
+                }
+                const auto token = new_replay_token();
+                if (!token) { write_replay_event("outcome_unknown", command_id, *source_id); continue; }
+                permit->token = *token;
+                if (!listener.reserve_replay(*permit)) {
+                    write_replay_event("outcome_unknown", command_id, *source_id);
+                    continue;
+                }
+                active_replay.reset();
+                active_replay.emplace();
+                active_replay->command_id = command_id;
+                active_replay->source_id = *source_id;
+                active_replay->history = history;
+                const auto cancellation = active_replay->stop.get_token();
+                const auto endpoint = listener.status();
+                try {
+                    active_replay->future = std::async(std::launch::async,
+                        [permit = std::move(*permit), body = *body, endpoint,
+                         ca = options.public_ca, cancellation]() mutable {
+                            return proxy::send_replay_wire(permit, std::move(body),
+                                endpoint.bind_address, endpoint.port, ca,
+                                std::chrono::seconds(10), cancellation);
+                        });
+                } catch (...) {
+                    (void)listener.cancel_replay(command_id);
+                    active_replay->result = proxy::ReplayWireResult{
+                        proxy::ReplayWireResult::Error::transport, 0};
+                    active_replay->finished_at = std::chrono::steady_clock::now();
+                    write_replay_event("outcome_unknown", command_id, *source_id);
+                    continue;
+                }
+                write_replay_event("sending", command_id, *source_id);
+            } else if (command.starts_with("REPLAY STATUS ")) {
+                replay_status(std::string_view(command).substr(14));
+            } else if (command.starts_with("REPLAY CANCEL ")) {
+                const auto id = std::string_view(command).substr(14);
+                if (!active_replay || active_replay->command_id != id) {
+                    write_error("replay-not-found");
+                } else {
+                    active_replay->stop.request_stop();
+                    (void)listener.cancel_replay(id);
+                    replay_status(id);
+                }
+            } else if (command == "STATUS") {
                 write_status(listener.status(), options, project.id(), "status", config.inspection_ca.get());
             } else if (command == "RULE LIST") {
                 write_rule_state(rule_state, config.rewrite->rules,
@@ -1923,6 +2251,10 @@ int serve(const ServeOptions& options) {
                 write_snapshot(all, selected, command == "HISTORY" ? "history"
                                                   : command == "CLEAR" ? "clear" : "filter");
             } else if (command == "STOP") {
+                if (active_replay) {
+                    active_replay->stop.request_stop();
+                    (void)listener.cancel_replay(active_replay->command_id);
+                }
                 (void)listener.stop(std::chrono::milliseconds(1000));
                 write_status(listener.status(), options, project.id(), "stopped", config.inspection_ca.get());
             } else if (command == "START") {
@@ -1963,6 +2295,10 @@ int serve(const ServeOptions& options) {
                 std::cout << "{\"event\":\"frozen\",\"revision\":" << revision.number
                           << "}\n" << std::flush;
             } else if (command == "QUIT") {
+                if (active_replay) {
+                    active_replay->stop.request_stop();
+                    (void)listener.cancel_replay(active_replay->command_id);
+                }
                 (void)listener.stop(std::chrono::milliseconds(1000));
                 std::cout << "{\"event\":\"bye\"}\n" << std::flush;
                 return 0;
@@ -1972,6 +2308,10 @@ int serve(const ServeOptions& options) {
         } catch (const std::exception&) {
             write_error("operation-failed");
         }
+    }
+    if (active_replay) {
+        active_replay->stop.request_stop();
+        (void)listener.cancel_replay(active_replay->command_id);
     }
     (void)listener.stop(std::chrono::milliseconds(1000));
     return 0;

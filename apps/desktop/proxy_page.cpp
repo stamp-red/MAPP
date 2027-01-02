@@ -25,6 +25,7 @@
 #include <QTableWidget>
 #include <QTabWidget>
 #include <QTimer>
+#include <QUuid>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
@@ -87,6 +88,36 @@ bool positivePort(const QString& text) {
     bool valid = false;
     const auto value = text.toUShort(&valid);
     return valid && value != 0;
+}
+
+bool replayHeadersPreviewable(const QString& headers) {
+    if (headers.isEmpty()) return true;
+    const auto lines = headers.split('\n');
+    if (lines.size() > 60) return false;
+    for (const auto& line : lines) {
+        const auto colon = line.indexOf(':');
+        if (colon <= 0 || colon > 128 || line.size() - colon - 1 > 8192)
+            return false;
+        const auto name = line.left(colon).toLower();
+        if (!std::all_of(name.begin(), name.end(), [](QChar c) {
+                const auto u = c.unicode();
+                return (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') || u == '-';
+            }) ||
+            !std::all_of(line.begin() + colon + 1, line.end(), [](QChar c) {
+                return c.unicode() >= 0x20 && c.unicode() <= 0x7e;
+            })) return false;
+        if (name == "host" || name == "content-length" ||
+            name == "transfer-encoding" || name == "connection" ||
+            name == "proxy-authorization" || name == "proxy-connection" ||
+            name == "proxy-authenticate" || name == "keep-alive" ||
+            name == "upgrade" || name == "expect" || name == "trailer" ||
+            name == "te" || name == "forwarded" || name == "via" ||
+            name == "x-real-ip" || name == "client-ip" ||
+            name.startsWith("x-client-ip") || name.startsWith("x-forwarded-") ||
+            name == "true-client-ip" || name == "cf-connecting-ip" ||
+            name.startsWith("sec-websocket-")) return false;
+    }
+    return true;
 }
 
 QString printableBody(const QJsonObject& message) {
@@ -331,10 +362,12 @@ ProxyPage::ProxyPage(Workspace& owner) : QWidget(&owner), workspace(owner) {
     auto* httpActions = new QHBoxLayout;
     httpLayout->addLayout(httpActions);
     auto* refreshHistory = button("proxyRefreshHistory", "Refresh paired history", httpActions);
+    auto* openReplay = button("proxyOpenReplay", "Open selected in replay", httpActions);
     httpActions->addStretch();
     connect(refreshHistory, &QPushButton::clicked, this, [this] {
         send("HISTORY DESKTOP", "history", [this](const QJsonObject& value) { applyHistory(value); });
     });
+    connect(openReplay, &QPushButton::clicked, this, &ProxyPage::openReplaySelected);
     historyLimit = plainLabel("Showing recent paired exchanges from this project.", "proxyHistoryLimit");
     httpLayout->addWidget(historyLimit);
     httpLayout->addWidget(plainLabel(
@@ -524,6 +557,71 @@ ProxyPage::ProxyPage(Workspace& owner) : QWidget(&owner), workspace(owner) {
     });
     rulePage->setWidget(ruleContent);
     views->addTab(rulePage, "Rules");
+    auto* replayScroll = new QScrollArea;
+    replayScroll->setWidgetResizable(true);
+    replayScroll->setFrameShape(QFrame::NoFrame);
+    replayPage = new QWidget;
+    auto* replayLayout = new QVBoxLayout(replayPage);
+    replayLayout->addWidget(plainLabel(
+        "Select a captured HTTP request, then review the final destination and explicitly send once. "
+        "History omits body bytes and redacts query, cookies and credentials; missing values are never "
+        "reconstructed. Enter chosen values or leave their headers out. The original exchange is preserved.",
+        "proxyReplayPrivacy"));
+    replayState = plainLabel("Select a paired HTTP history row to open a manual draft.",
+                             "proxyReplayState");
+    replayDestination = plainLabel("No destination selected", "proxyReplayDestination");
+    replayLayout->addWidget(replayState);
+    replayLayout->addWidget(replayDestination);
+    auto* replayForm = new QFormLayout;
+    replayLayout->addLayout(replayForm);
+    replayMethod = input("proxyReplayMethod", "HTTP method");
+    replayTarget = input("proxyReplayTarget", "Complete target; replace any redacted query");
+    replayProtocol = new QComboBox;
+    replayProtocol->setObjectName("proxyReplayProtocol");
+    replayProtocol->addItem("HTTP/1.1", "h1");
+    replayProtocol->addItem("HTTP/2 over verified HTTPS", "h2");
+    replayHeaders = new QPlainTextEdit;
+    replayHeaders->setObjectName("proxyReplayHeaders");
+    replayHeaders->setPlaceholderText("Selected application headers, one Name: value per line. Enter cookies explicitly.");
+    replayHeaders->setMaximumHeight(115);
+    replayBodyHex = new QPlainTextEdit;
+    replayBodyHex->setObjectName("proxyReplayBodyHex");
+    replayBodyHex->setPlaceholderText("Final request body as hex; empty is allowed only after confirmation.");
+    replayBodyHex->setMaximumHeight(90);
+    replayBodyConfirmed = new QCheckBox("I supplied the final body bytes, or intentionally chose an empty body");
+    replayBodyConfirmed->setObjectName("proxyReplayBodyConfirmed");
+    replayForm->addRow("Method", replayMethod);
+    replayForm->addRow("Target", replayTarget);
+    replayForm->addRow("Protocol", replayProtocol);
+    replayForm->addRow("Selected headers", replayHeaders);
+    replayForm->addRow("Body bytes (hex)", replayBodyHex);
+    replayForm->addRow("Body decision", replayBodyConfirmed);
+    replayPreview = new QPlainTextEdit;
+    replayPreview->setObjectName("proxyReplayFinalPreview");
+    replayPreview->setReadOnly(true);
+    replayPreview->setUndoRedoEnabled(false);
+    replayPreview->setMaximumHeight(150);
+    replayLayout->addWidget(replayPreview);
+    auto* replayActions = new QHBoxLayout;
+    replayLayout->addLayout(replayActions);
+    auto* previewReplayButton = button("proxyReplayPreview", "Preview final request", replayActions);
+    auto* sendReplayButton = button("proxyReplaySend", "Confirm and send once", replayActions);
+    auto* cancelReplayButton = button("proxyReplayCancel", "Cancel", replayActions);
+    replayActions->addStretch();
+    connect(previewReplayButton, &QPushButton::clicked, this, [this] { (void)previewReplay(); });
+    connect(sendReplayButton, &QPushButton::clicked, this, &ProxyPage::sendReplay);
+    connect(cancelReplayButton, &QPushButton::clicked, this, &ProxyPage::cancelReplay);
+    replayComparison = new Comparison;
+    replayComparison->setObjectName("proxyReplayComparison");
+    // Keep the source history comparison's existing object names and focus
+    // targets distinct from this second, linked-response comparison.
+    for (auto* child : replayComparison->findChildren<QObject*>())
+        if (!child->objectName().isEmpty())
+            child->setObjectName("proxyReplay" + child->objectName());
+    replayComparison->clear("Send an explicitly reviewed request to compare paired responses.");
+    replayLayout->addWidget(replayComparison, 1);
+    replayScroll->setWidget(replayPage);
+    views->addTab(replayScroll, "Replay");
     connect(views, &QTabWidget::currentChanged, this, [this](int index) {
         if (index != 0)
             clearRaw();
@@ -986,6 +1084,20 @@ bool ProxyPage::clearLive(QString reason, bool preserveHistory) {
     rulePreviewInput->setPlainText({});
     rulePreviewOutput->setPlainText({});
     ruleState->setText("Start the proxy to load this project's saved rules.");
+    replaySource = {};
+    replayCommandId.clear();
+    replayLinkedId = 0;
+    replayPolling = false;
+    replayTerminal = true;
+    replayMethod->setText({});
+    replayTarget->setText({});
+    replayHeaders->setPlainText({});
+    replayBodyHex->setPlainText({});
+    replayPreview->setPlainText({});
+    replayBodyConfirmed->setChecked(false);
+    replayDestination->setText("No destination selected");
+    replayState->setText("Select a paired HTTP history row to open a manual draft.");
+    replayComparison->clear("Send an explicitly reviewed request to compare paired responses.");
     selectedId = selectedRevision = selectedConnection = selectedExchange = jumpExchange = 0;
     selectedTarget.clear();
     queued->setRowCount(0);
@@ -1095,6 +1207,17 @@ void ProxyPage::processOutput() {
             setMessage("Proxy rejected the action: " + reason + ".");
             if (completed.event == "intercept-view")
                 clearRaw();
+            if (completed.event == "replay") {
+                replayPolling = false;
+                replayTerminal = true;
+                replayMethod->setText({});
+                replayTarget->setText({});
+                replayHeaders->setPlainText({});
+                replayBodyHex->setPlainText({});
+                replayPreview->setPlainText({});
+                replayBodyConfirmed->setChecked(false);
+                replayState->setText("Replay control was rejected. Verify history before another deliberate send.");
+            }
         } else if (event != completed.event) {
             setMessage("Unexpected proxy control response; closing the session.");
             child.kill();
@@ -1143,7 +1266,7 @@ void ProxyPage::pump() {
 void ProxyPage::periodic() {
     if (starting || child.state() != QProcess::Running || awaiting || !commands.isEmpty())
         return;
-    switch (pollPhase++ % 4) {
+    switch (pollPhase++ % 5) {
     case 0:
         send("STATUS", "status", [this](const QJsonObject& value) { applyStatus(value); });
         break;
@@ -1154,9 +1277,15 @@ void ProxyPage::periodic() {
     case 2:
         send("HISTORY DESKTOP", "history", [this](const QJsonObject& value) { applyHistory(value); });
         break;
-    default:
+    case 3:
         send("WS HISTORY DESKTOP", "ws-history",
              [this](const QJsonObject& value) { applyWsHistory(value); });
+        break;
+    default:
+        if (replayPolling && !replayCommandId.isEmpty())
+            send("REPLAY STATUS " + replayCommandId, "replay",
+                 [this](const QJsonObject& value) { applyReplay(value); });
+        else send("STATUS", "status", [this](const QJsonObject& value) { applyStatus(value); });
         break;
     }
 }
@@ -1447,6 +1576,219 @@ void ProxyPage::showHistoryComparison(int row) {
                            messageLines(value.value("delivered_response").toObject(), true);
     comparison->showBundleLines(source.join('\n').toUtf8().toStdString(),
                                 delivered.join('\n').toUtf8().toStdString());
+}
+
+void ProxyPage::openReplaySelected() {
+    if (!replayTerminal) {
+        setMessage("Finish or cancel the pending replay before opening another request.");
+        return;
+    }
+    const auto row = history->currentRow();
+    if (row < 0 || !history->item(row, 0) || child.state() != QProcess::Running) {
+        setMessage("Select a captured HTTP exchange while its project listener is running.");
+        return;
+    }
+    const auto source = history->item(row, 0)->data(Qt::UserRole).toJsonObject();
+    const auto request = source.value("original_request").toObject();
+    if (source.value("id").toInteger() <= 0 || request.isEmpty() ||
+        source.value("outcome").toString() == "in-flight") {
+        setMessage("Only a terminal captured request can seed a manual replay draft.");
+        return;
+    }
+    replaySource = source;
+    replayCommandId.clear();
+    replayLinkedId = 0;
+    replayPolling = false;
+    replayTerminal = true;
+    replayMethod->setText(request.value("method").toString());
+    replayTarget->setText(request.value("target").toString());
+    replayProtocol->setCurrentIndex(0);
+    QStringList selectedHeaders;
+    QStringList missingHeaders;
+    for (const auto& entry : request.value("headers").toArray()) {
+        const auto field = entry.toObject();
+        const auto name = field.value("name").toString();
+        const auto value = field.value("value").toString();
+        const auto lower = name.toLower();
+        if (lower == "host" || lower == "content-length" ||
+            lower == "proxy-authorization" || lower == "connection") continue;
+        if (value == "[redacted]") missingHeaders << name;
+        else selectedHeaders << name + ": " + value;
+    }
+    replayHeaders->setPlainText(selectedHeaders.join('\n'));
+    replayBodyHex->setPlainText({});
+    replayBodyConfirmed->setChecked(false);
+    replayPreview->setPlainText({});
+    const auto body = request.value("body").toObject();
+    replayDestination->setText(QString("Source #%1  ·  %2  ·  %3  ·  body %4 (%5 observed bytes)")
+        .arg(source.value("id").toInteger())
+        .arg(source.value("scheme").toString(), source.value("destination").toString(),
+             body.value("availability").toString("unavailable"))
+        .arg(body.value("observed_bytes").toInteger()));
+    replayState->setText(missingHeaders.isEmpty()
+        ? "Draft opened. Review the target and explicitly decide the final body bytes."
+        : "Draft opened. Values unavailable from history: " + missingHeaders.join(", ") +
+          ". Enter only the headers you choose to send; missing values are not copied.");
+    replayComparison->clear("Send an explicitly reviewed request to compare paired responses.");
+    views->setCurrentIndex(views->count() - 1);
+}
+
+bool ProxyPage::previewReplay() {
+    if (replaySource.value("id").toInteger() <= 0 || !replayBodyConfirmed->isChecked()) {
+        replayState->setText("Select a captured request and explicitly decide the final body bytes.");
+        return false;
+    }
+    const auto method = replayMethod->text().trimmed();
+    const auto target = replayTarget->text().trimmed();
+    const auto headers = replayHeaders->toPlainText();
+    auto hex = replayBodyHex->toPlainText();
+    hex.remove(' '); hex.remove('\n'); hex.remove('\t');
+    if (method.isEmpty() || method.size() > 32 || target.isEmpty() || target.size() > 8192 ||
+        target.contains("[redacted]") || target.contains('\r') || target.contains('\n') ||
+        headers.contains("[redacted]") || headers.contains('\r') ||
+        headers.toUtf8().size() > 16 * 1024 || !replayHeadersPreviewable(headers) ||
+        hex.size() % 2 || hex.size() > 128 * 1024 ||
+        !std::all_of(hex.begin(), hex.end(), [](QChar c) {
+            const auto u = c.unicode();
+            return (u >= '0' && u <= '9') || (u >= 'a' && u <= 'f') ||
+                   (u >= 'A' && u <= 'F');
+        }) ||
+        (replayProtocol->currentData().toString() == "h2" &&
+         (replaySource.value("scheme").toString() != "https" || !hex.isEmpty()))) {
+        replayState->setText("Complete the redacted target and use bounded valid headers/body bytes before sending.");
+        replayPreview->setPlainText({});
+        return false;
+    }
+    const auto bodyBytes = QByteArray::fromHex(hex.toLatin1());
+    replayPreview->setPlainText(QString("Confirm one request to %1 %2\n%3 %4 %5\n"
+                                        "Selected application headers:\n%6\nFinal body: %7 bytes (hex below)\n%8")
+        .arg(replaySource.value("scheme").toString(), replaySource.value("destination").toString(),
+             method, target, replayProtocol->currentText(),
+             headers.isEmpty() ? QString("(none)") : headers)
+        .arg(bodyBytes.size())
+        .arg(hex.isEmpty() ? QString("(intentionally empty)") : hex));
+    replayState->setText("Final request preview ready. Confirm and send once to the displayed destination.");
+    return true;
+}
+
+void ProxyPage::sendReplay() {
+    if (!replayCommandId.isEmpty()) {
+        replayState->setText("This draft already has a send command. Open a new draft for another intentional submission.");
+        return;
+    }
+    if (starting || child.state() != QProcess::Running || commands.size() >= 4 ||
+        !previewReplay()) {
+        setMessage("Replay control is unavailable or busy; retry before confirming a new draft.");
+        return;
+    }
+    replayCommandId = QUuid::createUuid().toString(QUuid::Id128).toLower();
+    replayTerminal = false;
+    auto hex = replayBodyHex->toPlainText();
+    hex.remove(' '); hex.remove('\n'); hex.remove('\t');
+    const auto body = QByteArray::fromHex(hex.toLatin1());
+    const QStringList fields{
+        "REPLAY", "SEND", QString::number(replaySource.value("id").toInteger()),
+        replayCommandId, replayProtocol->currentData().toString(),
+        encoded(replayMethod->text().trimmed().toUtf8()),
+        encoded(replayTarget->text().trimmed().toUtf8()),
+        encoded(replayHeaders->toPlainText().toUtf8()), encoded(body)};
+    if (fields.join(' ').size() > 1398300) {
+        replayCommandId.clear();
+        replayTerminal = true;
+        setMessage("The replay draft exceeds the control limit.");
+        return;
+    }
+    send(fields.join(' '), "replay", [this](const QJsonObject& value) { applyReplay(value); });
+}
+
+void ProxyPage::cancelReplay() {
+    if (replayCommandId.isEmpty()) {
+        replaySource = {};
+        replayMethod->setText({});
+        replayTarget->setText({});
+        replayHeaders->setPlainText({});
+        replayBodyHex->setPlainText({});
+        replayBodyConfirmed->setChecked(false);
+        replayPreview->setPlainText({});
+        replayComparison->clear("Draft cancelled before any submission.");
+        replayState->setText("Draft cancelled before any submission.");
+        return;
+    }
+    send("REPLAY CANCEL " + replayCommandId, "replay",
+         [this](const QJsonObject& value) { applyReplay(value); });
+}
+
+void ProxyPage::applyReplay(const QJsonObject& value) {
+    if (value.value("command_id").toString() != replayCommandId ||
+        value.value("source_id").toInteger() != replaySource.value("id").toInteger()) {
+        setMessage("Replay receipt did not match the selected project draft; closing the session.");
+        child.kill();
+        return;
+    }
+    const auto current = value.value("state").toString();
+    replayLinkedId = value.value("exchange_id").toInteger();
+    replayPolling = current == "sending";
+    replayTerminal = current == "complete" || current == "incomplete" ||
+                     current == "known" || current == "cancelled" ||
+                     current == "outcome_unknown";
+    // The command has its own durable receipt. Clear entered application
+    // secrets and each editor's undo history after the first send response.
+    replayMethod->setText({});
+    replayTarget->setText({});
+    replayHeaders->setPlainText({});
+    replayBodyHex->setPlainText({});
+    replayPreview->setPlainText({});
+    replayBodyConfirmed->setChecked(false);
+    if (current == "complete" || current == "incomplete" || current == "known") {
+        setMessage(current == "complete"
+            ? "Replay completed. The original and linked exchanges remain separate."
+            : current == "incomplete"
+                ? "Replay ended incomplete. Review the linked exchange before another send."
+                : "Showing a prior command receipt; no request was sent again.");
+        replayState->setText(QString("%1. Original #%2 remains separate; linked exchange #%3. "
+                                     "Original response %4, replay response %5.")
+            .arg(current == "known" ? QString("Prior command receipt; this draft was not sent again")
+                                    : QString("Replay %1").arg(current))
+            .arg(replaySource.value("id").toInteger()).arg(replayLinkedId)
+            .arg(value.value("original_status").isDouble()
+                     ? QString::number(value.value("original_status").toInteger())
+                     : QString("unavailable"))
+            .arg(value.value("replay_status").isDouble()
+                     ? QString::number(value.value("replay_status").toInteger())
+                     : QString("unavailable")));
+        send("HISTORY DESKTOP", "history", [this](const QJsonObject& rows) {
+            applyHistory(rows);
+            showReplayComparison(rows.value("rows").toArray());
+        });
+    } else if (current == "outcome_unknown") {
+        replayState->setText("Replay outcome is uncertain. This command will not resend; review history before a new confirmation.");
+    } else if (current == "cancelled") {
+        replayState->setText("Replay cancelled. Any already sent bytes remain recorded as incomplete.");
+    } else if (current == "sending") {
+        replayState->setText("Replay sending once; the origin response and linked pair are pending.");
+    } else {
+        setMessage("Proxy returned an invalid replay receipt; closing the session.");
+        child.kill();
+    }
+}
+
+void ProxyPage::showReplayComparison(const QJsonArray& rows) {
+    QJsonObject replay;
+    for (const auto& entry : rows)
+        if (entry.toObject().value("id").toInteger() == replayLinkedId)
+            replay = entry.toObject();
+    if (replay.isEmpty()) {
+        replayComparison->clear("The linked exchange is outside the bounded desktop history view.");
+        return;
+    }
+    const auto originalLines = QStringList{QString("Original #%1")
+        .arg(replaySource.value("id").toInteger())} +
+        messageLines(replaySource.value("delivered_response").toObject(), true);
+    const auto replayLines = QStringList{QString("Replay #%1")
+        .arg(replayLinkedId)} +
+        messageLines(replay.value("delivered_response").toObject(), true);
+    replayComparison->showBundleLines(originalLines.join('\n').toUtf8().toStdString(),
+                                      replayLines.join('\n').toUtf8().toStdString());
 }
 
 void ProxyPage::toggleInterception(bool enabled) {
