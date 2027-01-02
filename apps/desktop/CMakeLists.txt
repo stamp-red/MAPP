@@ -34,12 +34,16 @@ add_executable(mapp_desktop main.cpp)
 target_link_libraries(mapp_desktop PRIVATE desktop_ui)
 install(TARGETS mapp_desktop RUNTIME DESTINATION bin COMPONENT Desktop)
 install(TARGETS mapp RUNTIME DESTINATION bin COMPONENT Desktop)
-# The local Proxy page resolves this sibling by its installed directory, never
-# by PATH. Keep the same layout for uninstalled Qt product tests.
-add_dependencies(mapp_desktop mapp)
-add_custom_command(TARGET mapp_desktop POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        $<TARGET_FILE:mapp> $<TARGET_FILE_DIR:mapp_desktop>)
+# The desktop opens its sibling CLI, not the one on PATH. Use the generated
+# target locations: relative runtime directories resolve per CMake subdirectory.
+# This order-only edge also repairs a missing sibling without relinking the GUI.
+add_custom_target(mapp_desktop_cli
+    COMMAND "${CMAKE_COMMAND}" "-Dcli=$<TARGET_FILE:mapp>"
+        "-Dsibling_dir=$<TARGET_FILE_DIR:mapp_desktop>"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/stage-cli.cmake"
+    VERBATIM)
+add_dependencies(mapp_desktop_cli mapp)
+add_dependencies(mapp_desktop mapp_desktop_cli)
 option(MAPP_DESKTOP_SMOKE "Enable the installed workspace's synthetic --smoke check" OFF)
 if(MAPP_DESKTOP_SMOKE)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
@@ -51,6 +55,9 @@ if(MAPP_DESKTOP_SMOKE)
 endif()
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
+    add_test(NAME desktop_cli_sync COMMAND "${CMAKE_COMMAND}" -E compare_files
+        "$<TARGET_FILE:mapp>" "$<TARGET_FILE_DIR:mapp_desktop>/$<TARGET_FILE_NAME:mapp>")
+    set_tests_properties(desktop_cli_sync PROPERTIES LABELS desktop)
     set(CMAKE_AUTOMOC ON)
     add_executable(test_desktop test.cpp)
     target_link_libraries(test_desktop PRIVATE desktop_ui Qt6::Test)
