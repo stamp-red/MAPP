@@ -29,6 +29,9 @@ class LiveHistory final : public LiveCapture {
     void mark_response_capture_excluded(std::uint64_t id) override;
     void finish(std::uint64_t id, LiveOutcome outcome,
                 std::optional<double> duration_ms) override;
+    std::uint64_t ws_begin(LiveWsMessage message) override;
+    void ws_finish(std::uint64_t id, LiveWsMessage message) override;
+    [[nodiscard]] LiveWsSnapshot ws_snapshot() const;
 
     // Filtering never mutates the retained source. A no-argument call clears
     // the filter and restores all rows currently retained in this project.
@@ -46,6 +49,8 @@ class LiveHistory final : public LiveCapture {
     std::size_t capacity_;
     mutable std::mutex mutex_;
     LiveSnapshot retained_;
+    LiveWsSnapshot retained_ws_;
+    static constexpr std::size_t ws_capacity_ = 512;
 
     LiveExchange& find_open(std::uint64_t id);
 };

@@ -331,7 +331,7 @@ a local group with an explicit member entry.
 ```sh
 cmake --preset core-debug
 cmake --build --preset core-debug
-ctest --test-dir build/core-debug -V -R 'service_|proxy_listener'
+ctest --test-dir build/core-debug -V -R 'service_|proxy_listener|proxy_ws_resources'
 ```
 
 The Ubuntu 24.04 arm64 native fixture used two projects sharing one budget,
@@ -361,3 +361,9 @@ headers, 16-byte retention, a 24-byte spool, 2 s idle, 1 s queue wait and
   fictional origin. No port was published. These are operator-controlled
   connections to the native service components. Direct remote mTLS ingress
   and installed package acceptance remain MAP-209, MAP-210 and MAP-213.
+
+The owned `proxy_ws_resources` check uses the same small service budget with
+an authorized echo client. It verifies full 20-byte WebSocket forwarding with
+16-byte original and transmitted prefixes, fail-closed selected-message and
+queue limits, timeout and transfer counters, and rejection of an oversized
+origin 101 header before the client upgrade.

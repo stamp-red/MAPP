@@ -7,6 +7,8 @@
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 #include <boost/beast/http/chunk_encode.hpp>
+#include <boost/beast/websocket.hpp>
+#include <boost/beast/websocket/ssl.hpp>
 
 #include <algorithm>
 #include <array>
@@ -15,6 +17,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <exception>
+#include <functional>
 #include <fstream>
 #include <future>
 #include <map>
@@ -29,6 +32,7 @@
 #include <vector>
 
 #include <openssl/pem.h>
+#include <openssl/evp.h>
 #include <openssl/x509_vfy.h>
 #include <openssl/x509v3.h>
 #include <nghttp2/nghttp2.h>
@@ -42,6 +46,7 @@ namespace {
 namespace asio = boost::asio;
 namespace beast = boost::beast;
 namespace http = beast::http;
+namespace websocket = beast::websocket;
 namespace ssl = asio::ssl;
 using tcp = asio::ip::tcp;
 using TlsStream = ssl::stream<tcp::socket&>;
@@ -53,6 +58,8 @@ constexpr std::size_t max_header_bytes = 64 * 1024;
 // one fixed body buffer and the next read waits for the preceding write.
 constexpr std::size_t transfer_chunk_bytes = 16 * 1024;
 constexpr std::size_t max_intercept_body_bytes = 1024 * 1024;
+constexpr std::size_t max_ws_message_bytes = 1024 * 1024;
+constexpr std::size_t max_ws_retained_bytes = 64 * 1024;
 constexpr std::uint64_t max_transfer_body_bytes = 128 * 1024 * 1024;
 constexpr std::size_t max_buffered_forwarding_connections = 16;
 std::atomic<std::uint64_t> next_intercept_id{1};
@@ -108,6 +115,152 @@ bool serialize_queued_header(http::message<is_request, http::dynamic_body>& mess
 }
 
 std::string lower_ascii(std::string_view value);
+std::vector<std::string> connection_tokens(const http::fields& fields);
+
+bool has_header_token(std::string_view value, std::string_view required) {
+    while (!value.empty()) {
+        const auto end = value.find(',');
+        auto token = value.substr(0, end);
+        while (!token.empty() && (token.front() == ' ' || token.front() == '\t'))
+            token.remove_prefix(1);
+        while (!token.empty() && (token.back() == ' ' || token.back() == '\t'))
+            token.remove_suffix(1);
+        if (lower_ascii(token) == required)
+            return true;
+        if (end == std::string_view::npos)
+            return false;
+        value.remove_prefix(end + 1);
+    }
+    return false;
+}
+
+bool has_exact_header_token(std::string_view value, std::string_view required) {
+    while (!value.empty()) {
+        const auto end = value.find(',');
+        auto token = value.substr(0, end);
+        while (!token.empty() && (token.front() == ' ' || token.front() == '\t'))
+            token.remove_prefix(1);
+        while (!token.empty() && (token.back() == ' ' || token.back() == '\t'))
+            token.remove_suffix(1);
+        if (token == required)
+            return true;
+        if (end == std::string_view::npos)
+            return false;
+        value.remove_prefix(end + 1);
+    }
+    return false;
+}
+
+bool valid_ws_protocol_token(std::string_view token) {
+    if (token.empty())
+        return false;
+    for (const unsigned char byte : token)
+        if (!((byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') ||
+              (byte >= '0' && byte <= '9') ||
+              std::string_view("!#$%&'*+-.^_`|~").find(byte) != std::string_view::npos))
+            return false;
+    return true;
+}
+
+template <class Fields>
+std::optional<std::string> ws_protocol_offers(const Fields& fields) {
+    std::string joined;
+    for (const auto& field : fields) {
+        const auto name = std::string_view(field.name_string().data(),
+                                           field.name_string().size());
+        if (lower_ascii(name) != "sec-websocket-protocol")
+            continue;
+        auto remaining = std::string_view(field.value().data(), field.value().size());
+        while (true) {
+            const auto end = remaining.find(',');
+            auto token = remaining.substr(0, end);
+            while (!token.empty() && (token.front() == ' ' || token.front() == '\t'))
+                token.remove_prefix(1);
+            while (!token.empty() && (token.back() == ' ' || token.back() == '\t'))
+                token.remove_suffix(1);
+            if (!valid_ws_protocol_token(token))
+                return std::nullopt;
+            if (!joined.empty())
+                joined.append(", ");
+            joined.append(token);
+            if (end == std::string_view::npos)
+                break;
+            remaining.remove_prefix(end + 1);
+        }
+    }
+    return joined;
+}
+
+template <class Body, class Fields>
+bool valid_websocket_upgrade(const http::message<true, Body, Fields>& request) {
+    if (request.version() != 11 || request.method() != http::verb::get ||
+        request.base().count(http::field::host) != 1 ||
+        request.base().count(http::field::upgrade) != 1 ||
+        request.base().count(http::field::connection) != 1 ||
+        request.base().count("Sec-WebSocket-Key") != 1 ||
+        request.base().count("Sec-WebSocket-Version") != 1 ||
+        request.base().count(http::field::content_length) != 0 ||
+        request.base().count(http::field::transfer_encoding) != 0 ||
+        request.base().count(http::field::trailer) != 0 ||
+        request.base().count(http::field::expect) != 0 ||
+        request.base().count("Sec-WebSocket-Accept") != 0)
+        return false;
+    const auto upgrade = request.base()[http::field::upgrade];
+    const auto connection = request.base()[http::field::connection];
+    const auto version = request.base()["Sec-WebSocket-Version"];
+    const auto key = request.base()["Sec-WebSocket-Key"];
+    for (const auto& nominated : connection_tokens(request.base())) {
+        // These fields participate in a new WebSocket handshake on each hop.
+        // A client cannot simultaneously mark one hop-local for removal and
+        // ask the relay to rebuild it, even if the offer is otherwise valid.
+        if (nominated == "sec-websocket-protocol" ||
+            nominated == "sec-websocket-extensions" ||
+            nominated == "sec-websocket-key" ||
+            nominated == "sec-websocket-version")
+            return false;
+    }
+    if (!ws_protocol_offers(request.base()) ||
+        lower_ascii({upgrade.data(), upgrade.size()}) != "websocket" ||
+        !has_header_token({connection.data(), connection.size()}, "upgrade") ||
+        std::string_view(version.data(), version.size()) != "13" ||
+        key.size() != 24 || key[22] != '=' || key[23] != '=')
+        return false;
+    for (std::size_t index = 0; index < 22; ++index) {
+        const auto c = key[index];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+              (c >= '0' && c <= '9') || c == '+' || c == '/'))
+            return false;
+    }
+    unsigned char decoded[18]{};
+    return EVP_DecodeBlock(decoded,
+        reinterpret_cast<const unsigned char*>(key.data()), 24) == 18;
+}
+
+bool valid_ws_text(std::string_view bytes) {
+    for (std::size_t index = 0; index < bytes.size();) {
+        const auto first = static_cast<unsigned char>(bytes[index]);
+        if (first < 0x80) { ++index; continue; }
+        const std::size_t remaining = first >= 0xc2 && first <= 0xdf ? 1 :
+            first >= 0xe0 && first <= 0xef ? 2 :
+            first >= 0xf0 && first <= 0xf4 ? 3 : 0;
+        if (remaining == 0 || remaining >= bytes.size() - index)
+            return false;
+        const auto second = static_cast<unsigned char>(bytes[index + 1]);
+        if (second < 0x80 || second > 0xbf ||
+            (first == 0xe0 && second < 0xa0) ||
+            (first == 0xed && second > 0x9f) ||
+            (first == 0xf0 && second < 0x90) ||
+            (first == 0xf4 && second > 0x8f))
+            return false;
+        for (std::size_t offset = 2; offset <= remaining; ++offset) {
+            const auto continuation = static_cast<unsigned char>(bytes[index + offset]);
+            if (continuation < 0x80 || continuation > 0xbf)
+                return false;
+        }
+        index += remaining + 1;
+    }
+    return true;
+}
 
 std::string bounded_queue_target(std::string_view target) {
     // The wire target is a byte sequence. A 512-byte slice can split UTF-8,
@@ -505,6 +658,7 @@ void strip_hop_by_hop(http::fields& fields) {
 struct Run;
 struct H2ClientConnection;
 struct H2Stream;
+struct WsBridge;
 
 struct Session : std::enable_shared_from_this<Session> {
     std::weak_ptr<Run> owner;
@@ -525,6 +679,7 @@ struct Session : std::enable_shared_from_this<Session> {
     void limit_headers(detail::H2Wire& wire) const;
     void check_header_error(const ErrorCode& error) const;
     std::optional<std::uint64_t> intercept_id;
+    std::shared_ptr<WsBridge> ws_bridge;
     std::chrono::steady_clock::time_point paused_at{};
     std::optional<mapp::LiveOutcome> pause_failure_outcome;
     ScopePhase intercept_phase = ScopePhase::request;
@@ -625,6 +780,8 @@ struct Session : std::enable_shared_from_this<Session> {
     void refresh_idle_timer();
     void read_request();
     void handle_request_header();
+    void begin_websocket(const Authorization& authorized);
+    void handshake_websocket_origin();
     void read_request_body();
     void finish_request();
     bool maybe_pause(ScopePhase phase, const ScopeInput& input);
@@ -701,6 +858,318 @@ struct Session : std::enable_shared_from_this<Session> {
     }
 };
 
+// Both peers use Beast's independent WebSocket state machines. Frame masking,
+// fragmentation, compression and control handling never pass through an HTTP
+// body parser. A peer owns one bounded logical-message read at a time.
+struct WsPeer {
+    using Handshake = std::function<void(const ErrorCode&, const websocket::response_type&)>;
+    using Accept = std::function<void(const ErrorCode&, const websocket::response_type&)>;
+    using Read = std::function<void(const ErrorCode&, bool, std::string)>;
+    using Write = std::function<void(const ErrorCode&)>;
+    virtual ~WsPeer() = default;
+    virtual void handshake(std::string host, std::string target,
+                           std::vector<mapp::LiveHeader> headers,
+                           std::size_t header_limit, Handshake done) = 0;
+    virtual void accept(websocket::request_type request, std::string prefetched,
+                        std::string subprotocol, Accept done) = 0;
+    virtual void read(Read done) = 0;
+    virtual void write(std::shared_ptr<std::string> bytes, bool text, Write done) = 0;
+    virtual void observe_close(std::function<void(websocket::close_reason)> observer) = 0;
+    [[nodiscard]] virtual websocket::close_reason close_reason() const = 0;
+    virtual void close(websocket::close_reason reason, Write done) = 0;
+};
+
+// Beast normalizes HTTP fields during its client handshake. Count decrypted
+// origin header octets before its parser can trim whitespace or discard wire
+// spelling. The first frame may share a socket read with CRLFCRLF; those frame
+// bytes do not count toward the header budget and are passed through intact.
+template <class Next> class BoundedWsStream {
+    Next& next_;
+    std::size_t header_limit_ = max_header_bytes;
+    std::size_t header_bytes_ = 0;
+    unsigned delimiter_ = 0;
+    bool counting_ = false;
+    bool rejected_ = false;
+
+    bool account(asio::mutable_buffer bytes, std::size_t size) {
+        const auto* data = static_cast<const char*>(bytes.data());
+        for (std::size_t index = 0; index < size && counting_; ++index) {
+            if (++header_bytes_ > header_limit_) {
+                rejected_ = true;
+                return false;
+            }
+            const char byte = data[index];
+            if (delimiter_ == 0)
+                delimiter_ = byte == '\r' ? 1 : 0;
+            else if (delimiter_ == 1)
+                delimiter_ = byte == '\n' ? 2 : byte == '\r' ? 1 : 0;
+            else if (delimiter_ == 2)
+                delimiter_ = byte == '\r' ? 3 : 0;
+            else if (byte == '\n')
+                counting_ = false;
+            else
+                delimiter_ = byte == '\r' ? 1 : 0;
+        }
+        return true;
+    }
+
+    template <class Buffers> asio::mutable_buffer first(const Buffers& buffers) const {
+        for (auto entry = asio::buffer_sequence_begin(buffers);
+             entry != asio::buffer_sequence_end(buffers); ++entry) {
+            asio::mutable_buffer buffer(*entry);
+            if (buffer.size()) return buffer;
+        }
+        return {};
+    }
+
+  public:
+    using executor_type = typename Next::executor_type;
+    explicit BoundedWsStream(Next& next) : next_(next) {}
+    executor_type get_executor() noexcept { return next_.get_executor(); }
+    Next& next_layer() noexcept { return next_; }
+    const Next& next_layer() const noexcept { return next_; }
+
+    void begin_header(std::size_t limit) {
+        header_limit_ = limit;
+        header_bytes_ = 0;
+        delimiter_ = 0;
+        counting_ = true;
+        rejected_ = false;
+    }
+
+    template <class Buffers, class Handler>
+    void async_read_some(const Buffers& buffers, Handler&& handler) {
+        if (!counting_ || asio::buffer_size(buffers) == 0) {
+            next_.async_read_some(buffers, std::forward<Handler>(handler));
+            return;
+        }
+        if (rejected_) {
+            auto executor = asio::get_associated_executor(handler, next_.get_executor());
+            asio::post(executor,
+                [handler = std::forward<Handler>(handler)]() mutable {
+                    handler(http::error::header_limit, 0);
+                });
+            return;
+        }
+        const auto buffer = first(buffers);
+        const auto bounded = asio::buffer(buffer,
+            (std::min)(buffer.size(), header_limit_ - header_bytes_ + 1));
+        auto slot = asio::get_associated_cancellation_slot(handler);
+        auto executor = asio::get_associated_executor(handler, next_.get_executor());
+        next_.async_read_some(bounded, asio::bind_executor(executor,
+            asio::bind_cancellation_slot(slot,
+                [this, buffer, handler = std::forward<Handler>(handler)](
+                    ErrorCode error, std::size_t size) mutable {
+                    if (!error && !account(buffer, size)) {
+                        error = http::error::header_limit;
+                        size = 0;
+                    }
+                    handler(error, size);
+                })));
+    }
+
+    template <class Buffers, class Handler>
+    void async_write_some(const Buffers& buffers, Handler&& handler) {
+        next_.async_write_some(buffers, std::forward<Handler>(handler));
+    }
+
+    template <class Buffers> std::size_t read_some(const Buffers& buffers, ErrorCode& error) {
+        if (!counting_ || asio::buffer_size(buffers) == 0)
+            return next_.read_some(buffers, error);
+        if (rejected_) {
+            error = http::error::header_limit;
+            return 0;
+        }
+        const auto buffer = first(buffers);
+        const auto size = next_.read_some(asio::buffer(buffer,
+            (std::min)(buffer.size(), header_limit_ - header_bytes_ + 1)), error);
+        if (!error && !account(buffer, size)) {
+            error = http::error::header_limit;
+            return 0;
+        }
+        return size;
+    }
+
+    template <class Buffers> std::size_t read_some(const Buffers& buffers) {
+        ErrorCode error;
+        const auto size = read_some(buffers, error);
+        if (error) throw boost::system::system_error(error);
+        return size;
+    }
+    template <class Buffers> std::size_t write_some(const Buffers& buffers, ErrorCode& error) {
+        return next_.write_some(buffers, error);
+    }
+    template <class Buffers> std::size_t write_some(const Buffers& buffers) {
+        return next_.write_some(buffers);
+    }
+};
+
+template <class Next>
+void teardown(beast::role_type role, BoundedWsStream<Next>& stream, ErrorCode& error) {
+    using websocket::teardown;
+    teardown(role, stream.next_layer(), error);
+}
+template <class Next, class Handler>
+void async_teardown(beast::role_type role, BoundedWsStream<Next>& stream,
+                    Handler&& handler) {
+    using websocket::async_teardown;
+    async_teardown(role, stream.next_layer(), std::forward<Handler>(handler));
+}
+
+template <class Next>
+struct WsPeerImpl final : WsPeer, std::enable_shared_from_this<WsPeerImpl<Next>> {
+    BoundedWsStream<Next> bounded;
+    websocket::stream<BoundedWsStream<Next>&> stream;
+    beast::flat_buffer buffer{max_ws_message_bytes};
+    websocket::request_type server_request;
+    websocket::response_type client_response;
+    websocket::response_type server_response;
+
+    WsPeerImpl(Next& next, std::chrono::milliseconds idle) : bounded(next), stream(bounded) {
+        websocket::permessage_deflate deflate;
+        deflate.client_enable = true;
+        deflate.server_enable = true;
+        stream.set_option(deflate);
+        websocket::stream_base::timeout timeout;
+        timeout.handshake_timeout = std::chrono::seconds(10);
+        timeout.idle_timeout = idle;
+        timeout.keep_alive_pings = true;
+        stream.set_option(timeout);
+        stream.read_message_max(max_ws_message_bytes);
+        stream.auto_fragment(true);
+    }
+
+    void handshake(std::string host, std::string target,
+                   std::vector<mapp::LiveHeader> headers,
+                   std::size_t header_limit, Handshake done) override {
+        bounded.begin_header(header_limit);
+        stream.set_option(websocket::stream_base::decorator(
+            [headers = std::move(headers)](websocket::request_type& request) {
+                for (const auto& header : headers)
+                    request.set(header.name, header.value);
+            }));
+        auto self = this->shared_from_this();
+        stream.async_handshake(client_response, host, target,
+            [self, done = std::move(done)](const ErrorCode& error) {
+                done(error, self->client_response);
+            });
+    }
+
+    void accept(websocket::request_type request, std::string prefetched,
+                std::string subprotocol, Accept done) override {
+        server_request = std::move(request);
+        stream.set_option(websocket::stream_base::decorator(
+            [this, subprotocol = std::move(subprotocol)](websocket::response_type& response) {
+                if (!subprotocol.empty())
+                    response.set("Sec-WebSocket-Protocol", subprotocol);
+                server_response = response;
+            }));
+        auto self = this->shared_from_this();
+        auto completed = [self, done = std::move(done)](const ErrorCode& error) {
+            done(error, self->server_response);
+        };
+        if (prefetched.empty())
+            stream.async_accept(server_request, std::move(completed));
+        else
+            stream.async_accept(asio::buffer(prefetched), std::move(completed));
+    }
+
+    void read(Read done) override {
+        auto self = this->shared_from_this();
+        stream.async_read(buffer,
+            [self, done = std::move(done)](const ErrorCode& error, std::size_t) {
+                if (error) {
+                    done(error, false, {});
+                    return;
+                }
+                const bool text = self->stream.got_text();
+                auto bytes = beast::buffers_to_string(self->buffer.data());
+                self->buffer.consume(self->buffer.size());
+                done(error, text, std::move(bytes));
+            });
+    }
+
+    void write(std::shared_ptr<std::string> bytes, bool text, Write done) override {
+        stream.text(text);
+        auto self = this->shared_from_this();
+        const auto output = asio::buffer(*bytes);
+        stream.async_write(output,
+            [self, bytes = std::move(bytes), done = std::move(done)](
+                const ErrorCode& error, std::size_t) { done(error); });
+    }
+
+    void observe_close(std::function<void(websocket::close_reason)> observer) override {
+        stream.control_callback([this, observer = std::move(observer)](
+            websocket::frame_type kind, beast::string_view) {
+            if (kind == websocket::frame_type::close)
+                observer(stream.reason());
+        });
+    }
+
+    websocket::close_reason close_reason() const override {
+        return stream.reason();
+    }
+
+    void close(websocket::close_reason reason, Write done) override {
+        auto self = this->shared_from_this();
+        stream.async_close(std::move(reason),
+            [self, done = std::move(done)](const ErrorCode& error) { done(error); });
+    }
+};
+
+struct WsBridge : std::enable_shared_from_this<WsBridge> {
+    std::weak_ptr<Session> session;
+    // Session owns this bridge until close; callbacks own the bridge. This
+    // anchor keeps the borrowed TCP/TLS transports alive through cancelled
+    // Beast completions after Run removes the Session from its active map.
+    std::shared_ptr<Session> transport_anchor;
+    std::shared_ptr<WsPeer> client;
+    std::shared_ptr<WsPeer> origin;
+    std::size_t retained_limit = max_ws_retained_bytes;
+    std::size_t edit_limit = max_ws_message_bytes;
+    std::array<std::optional<mapp::LiveWsMessage>, 2> pending;
+    std::string offered_subprotocols;
+    std::array<std::optional<std::uint64_t>, 2> pause_ids;
+    std::array<std::shared_ptr<std::string>, 2> source_payload;
+    std::array<std::shared_ptr<std::string>, 2> staged_payload;
+    std::array<bool, 2> pause_text{};
+    std::array<std::unique_ptr<asio::steady_timer>, 2> pause_timers;
+    std::array<std::chrono::steady_clock::time_point, 2> paused_at{};
+    std::uint64_t next_ordinal = 1;
+    bool closed = false;
+    bool close_started = false;
+    bool client_closed = false;
+    bool origin_closed = false;
+    bool idle_counted = false;
+
+    WsBridge(const std::shared_ptr<Session>& owner, std::shared_ptr<WsPeer> client_peer,
+             std::shared_ptr<WsPeer> origin_peer)
+        : session(owner), transport_anchor(owner), client(std::move(client_peer)),
+          origin(std::move(origin_peer)) {}
+    void start();
+    void on_origin(const ErrorCode& error, const websocket::response_type& response);
+    void on_client(const ErrorCode& error, const websocket::response_type& response);
+    void read(std::size_t direction);
+    void on_read(std::size_t direction, const ErrorCode& error, bool text, std::string bytes);
+    void on_control_close(std::size_t direction, websocket::close_reason reason);
+    void on_write(std::size_t direction, const ErrorCode& error, std::size_t size,
+                  std::string transmitted);
+    void note_idle_timeout(const ErrorCode& error);
+    void write(std::size_t direction, std::shared_ptr<std::string> payload, bool text);
+    bool maybe_pause(std::size_t direction, std::shared_ptr<std::string> payload, bool text);
+    void begin_pause(std::size_t direction, std::uint64_t id,
+                     std::shared_ptr<std::string> payload, bool text,
+                     std::chrono::milliseconds timeout);
+    void resolve_pause(std::uint64_t id, InterceptDecision decision,
+                       mapp::LiveOutcome outcome);
+    [[nodiscard]] std::optional<std::size_t> paused_direction(std::uint64_t id) const;
+    [[nodiscard]] InterceptView view_pause(std::uint64_t id,
+                                           std::chrono::milliseconds timeout) const;
+    [[nodiscard]] InterceptEditResult edit_pause(std::uint64_t id,
+                                                 const InterceptEdit& edit);
+    void finish(mapp::LiveOutcome outcome);
+};
+
 struct Run : ServiceBudget::Source, std::enable_shared_from_this<Run> {
     asio::io_context context{1};
     tcp::acceptor acceptor{context};
@@ -713,8 +1182,11 @@ struct Run : ServiceBudget::Source, std::enable_shared_from_this<Run> {
         InterceptItem item;
         std::weak_ptr<Session> session;
         std::weak_ptr<H2Stream> h2_stream;
+        std::weak_ptr<WsBridge> ws_bridge;
+        std::size_t ws_bytes = 0;
     };
     std::map<std::uint64_t, PendingIntercept> pending_intercepts;
+    std::size_t ws_pending_bytes = 0;
     const std::size_t intercept_queue_limit;
     const std::chrono::milliseconds intercept_timeout;
     std::atomic<bool> interception_enabled{false};
@@ -728,6 +1200,7 @@ struct Run : ServiceBudget::Source, std::enable_shared_from_this<Run> {
     AllowedOrigin listener_endpoint;
     std::shared_ptr<mapp::LiveCapture> capture;
     std::string capture_source_label;
+    bool ws_retain_payload = false;
     std::shared_ptr<LocalCa> inspection_ca;
     std::optional<LocalCa::ListenerLease> inspection_lease;
     std::unique_ptr<ssl::context> origin_tls_context;
@@ -798,6 +1271,7 @@ struct Run : ServiceBudget::Source, std::enable_shared_from_this<Run> {
           scope(std::move(policy)), upstream_config(config.upstream),
           credential_provider(config.credential_provider),
           capture(config.capture), capture_source_label(config.capture_source_label),
+          ws_retain_payload(config.websocket_retain_payload),
           connection_limit(config.connection_limit), idle_timeout(config.idle_timeout) {
         if (config.forwarding_access && !config.forwarding_access->tls_inspection.empty()) {
             inspection_ca = config.inspection_ca;
@@ -862,6 +1336,9 @@ struct Run : ServiceBudget::Source, std::enable_shared_from_this<Run> {
 
     bool enqueue_intercept(const std::shared_ptr<Session>& session, InterceptItem item);
     bool enqueue_intercept(const std::shared_ptr<H2Stream>& stream, InterceptItem item);
+    bool enqueue_ws_intercept(const std::shared_ptr<WsBridge>& bridge,
+                              std::size_t direction, std::shared_ptr<std::string> payload,
+                              InterceptItem item);
     bool resolve_intercept(std::uint64_t id, InterceptDecision decision,
                            mapp::LiveOutcome outcome);
     void forget_intercept(std::uint64_t id);
@@ -2972,7 +3449,7 @@ bool Run::enqueue_intercept(const std::shared_ptr<Session>& session, InterceptIt
     item.generation = generation;
     item.connection_id = session->id;
     try {
-        pending_intercepts.emplace(id, PendingIntercept{std::move(item), session, {}});
+        pending_intercepts.emplace(id, PendingIntercept{std::move(item), session, {}, {}, 0});
         pending_intercept_count.store(pending_intercepts.size(), std::memory_order_release);
         session->begin_pause(id, pending_intercepts.at(id).item.phase, intercept_timeout);
         return true;
@@ -2999,7 +3476,7 @@ bool Run::enqueue_intercept(const std::shared_ptr<H2Stream>& stream, InterceptIt
     item.generation = generation;
     item.connection_id = session->id;
     try {
-        pending_intercepts.emplace(id, PendingIntercept{std::move(item), {}, stream});
+        pending_intercepts.emplace(id, PendingIntercept{std::move(item), {}, stream, {}, 0});
         pending_intercept_count.store(pending_intercepts.size(), std::memory_order_release);
         stream->begin_pause(id, pending_intercepts.at(id).item.phase, intercept_timeout);
         return true;
@@ -3009,8 +3486,45 @@ bool Run::enqueue_intercept(const std::shared_ptr<H2Stream>& stream, InterceptIt
     }
 }
 
+bool Run::enqueue_ws_intercept(const std::shared_ptr<WsBridge>& bridge,
+                               std::size_t direction,
+                               std::shared_ptr<std::string> payload,
+                               InterceptItem item) {
+    if (!accepting || !interception_enabled.load(std::memory_order_relaxed) || !payload)
+        return false;
+    if (payload->size() > limits.retained_bytes) {
+        ++body_refusals;
+        return false;
+    }
+    if (pending_intercepts.size() >= intercept_queue_limit ||
+        ws_pending_bytes > intercept_queue_limit * limits.retained_bytes - payload->size()) {
+        ++queue_refusals;
+        return false;
+    }
+    const auto id = next_intercept_id.fetch_add(1, std::memory_order_relaxed);
+    if (id == 0)
+        return false;
+    item.id = id;
+    item.generation = generation;
+    try {
+        pending_intercepts.emplace(id, PendingIntercept{
+            std::move(item), {}, {}, bridge, payload->size()});
+        ws_pending_bytes += payload->size();
+        pending_intercept_count.store(pending_intercepts.size(), std::memory_order_release);
+        bridge->begin_pause(direction, id, std::move(payload),
+                            pending_intercepts.at(id).item.ws_text, intercept_timeout);
+        return true;
+    } catch (...) {
+        forget_intercept(id);
+        return false;
+    }
+}
+
 void Run::forget_intercept(std::uint64_t id) {
-    pending_intercepts.erase(id);
+    if (const auto found = pending_intercepts.find(id); found != pending_intercepts.end()) {
+        ws_pending_bytes -= found->second.ws_bytes;
+        pending_intercepts.erase(found);
+    }
     pending_intercept_count.store(pending_intercepts.size(), std::memory_order_release);
 }
 
@@ -3021,11 +3535,21 @@ bool Run::resolve_intercept(std::uint64_t id, InterceptDecision decision,
         return false;
     auto session = found->second.session.lock();
     auto h2_stream = found->second.h2_stream.lock();
+    auto ws_bridge = found->second.ws_bridge.lock();
     if (decision == InterceptDecision::forward &&
         ((session && session->body_preparing) ||
          (h2_stream && h2_stream->body_preparing)))
         return false;
     forget_intercept(id);
+    if (ws_bridge && !ws_bridge->closed) {
+        if (decision == InterceptDecision::forward && !accepting) {
+            decision = InterceptDecision::drop;
+            outcome = mapp::LiveOutcome::cancelled;
+        }
+        try { ws_bridge->resolve_pause(id, decision, outcome); }
+        catch (...) { ws_bridge->finish(mapp::LiveOutcome::incomplete); }
+        return true;
+    }
     if (h2_stream && !h2_stream->closed) {
         if (decision == InterceptDecision::forward && !accepting) {
             decision = InterceptDecision::drop;
@@ -3080,6 +3604,528 @@ Session::Session(std::shared_ptr<Run> run, std::size_t session_id, tcp::socket a
       capture_source_label(run->capture_source_label),
       client_buffer(max_header_bytes + transfer_chunk_bytes),
       upstream_buffer(max_header_bytes + transfer_chunk_bytes) {}
+
+void WsBridge::start() {
+    const auto owner = session.lock();
+    if (!owner || owner->closed || !owner->request || !owner->authorized_request) {
+        finish(mapp::LiveOutcome::incomplete);
+        return;
+    }
+    std::weak_ptr<WsBridge> weak = shared_from_this();
+    for (std::size_t direction = 0; direction < 2; ++direction) {
+        (direction == 0 ? client : origin)->observe_close(
+            [weak, direction](websocket::close_reason reason) {
+                if (const auto bridge = weak.lock())
+                    if (const auto owner = bridge->session.lock())
+                        asio::post(owner->socket.get_executor(),
+                            [bridge, direction, reason = std::move(reason)]() mutable {
+                                bridge->on_control_close(direction, std::move(reason));
+                            });
+            });
+    }
+    std::vector<mapp::LiveHeader> headers;
+    const auto offered = ws_protocol_offers(owner->request->base());
+    if (!offered) {
+        owner->send_error(http::status::bad_request);
+        return;
+    }
+    offered_subprotocols = *offered;
+    const auto nominated = connection_tokens(owner->request->base());
+    for (const auto& field : owner->request->base()) {
+        const auto name = lower_ascii({field.name_string().data(),
+                                       field.name_string().size()});
+        if (std::find(nominated.begin(), nominated.end(), name) != nominated.end() ||
+            name == "host" || name == "connection" || name == "upgrade" ||
+            name == "proxy-authorization" || name == "proxy-connection" ||
+            name == "sec-websocket-protocol" ||
+            name == "sec-websocket-key" || name == "sec-websocket-version" ||
+            name == "sec-websocket-extensions" || name == "content-length" ||
+            name == "transfer-encoding" || name == "trailer" || name == "te" ||
+            name == "keep-alive")
+            continue;
+        headers.push_back({std::string(field.name_string().data(),
+                                       field.name_string().size()),
+                           std::string(field.value().data(), field.value().size())});
+    }
+    if (!offered_subprotocols.empty())
+        headers.push_back({"Sec-WebSocket-Protocol", offered_subprotocols});
+    const auto host = owner->request->base()[http::field::host];
+    const auto target = owner->authorized_request->origin_target;
+    auto self = shared_from_this();
+    origin->handshake(std::string(host.data(), host.size()), target, std::move(headers),
+        owner->header_limit,
+        [self](const ErrorCode& error, const websocket::response_type& response) {
+            self->on_origin(error, response);
+        });
+}
+
+void WsBridge::on_origin(const ErrorCode& error,
+                         const websocket::response_type& origin_response) {
+    const auto owner = session.lock();
+    if (closed || !owner || owner->closed)
+        return;
+    if (error == http::error::header_limit)
+        if (const auto run = owner->owner.lock()) ++run->header_refusals;
+    if (error || origin_response.result() != http::status::switching_protocols) {
+        owner->send_error(http::status::bad_gateway);
+        return;
+    }
+    Response bounded_response;
+    bounded_response.base() = origin_response.base();
+    bounded_response.result(origin_response.result());
+    bounded_response.version(origin_response.version());
+    std::string response_header;
+    if (!serialize_queued_header(bounded_response, response_header) ||
+        response_header.size() > owner->header_limit) {
+        if (const auto run = owner->owner.lock()) ++run->header_refusals;
+        owner->send_error(http::status::bad_gateway);
+        return;
+    }
+    const auto selected = origin_response.base()["Sec-WebSocket-Protocol"];
+    // Unlike HTTP Connection tokens, WebSocket subprotocols are case-sensitive.
+    // Multiple offer fields are combined before forwarding, then validated
+    // against the same ordered list after the origin chooses exactly one.
+    if (origin_response.base().count("Sec-WebSocket-Protocol") > 1 ||
+        (!selected.empty() &&
+         (!valid_ws_protocol_token({selected.data(), selected.size()}) ||
+          !has_exact_header_token(offered_subprotocols,
+                                  {selected.data(), selected.size()})))) {
+        owner->send_error(http::status::bad_gateway);
+        return;
+    }
+    owner->capture_transmitted_request(true);
+    owner->response = std::make_unique<Response>();
+    owner->response->base() = origin_response.base();
+    owner->response->result(http::status::switching_protocols);
+    owner->response->version(11);
+    if (owner->scope && owner->capture_allowed) {
+        const auto decision = owner->scope->evaluate(
+            ScopeKind::capture, ScopePhase::response, owner->project_id, owner->generation,
+            owner->response_scope_input(*owner->response));
+        if (!decision.include) {
+            owner->response_capture_excluded = true;
+            if (auto run = owner->owner.lock())
+                run->response_capture_excluded.fetch_add(1, std::memory_order_relaxed);
+            if (owner->capture && owner->exchange_id && !owner->capture_gap) {
+                try { owner->capture->mark_response_capture_excluded(*owner->exchange_id); }
+                catch (...) { owner->capture_gap = true; owner->note_capture_failure(false); }
+            }
+        }
+    }
+    owner->capture_received_response(*owner->response, true);
+
+    websocket::request_type request;
+    request.base() = owner->request_parser->get().base();
+    request.method(http::verb::get);
+    request.target(owner->request_parser->get().target());
+    request.version(11);
+    std::string prefetched;
+    if (owner->client_buffer.size() != 0) {
+        if (!serialize_queued_header(*owner->request, prefetched) ||
+            owner->client_buffer.size() > transfer_chunk_bytes) {
+            owner->send_error(http::status::bad_request);
+            return;
+        }
+        const auto old = prefetched.size();
+        prefetched.resize(old + owner->client_buffer.size());
+        asio::buffer_copy(asio::buffer(prefetched.data() + old,
+                                      owner->client_buffer.size()),
+                          owner->client_buffer.data());
+        owner->client_buffer.consume(owner->client_buffer.size());
+    }
+    auto self = shared_from_this();
+    client->accept(std::move(request), std::move(prefetched),
+                   std::string(selected.data(), selected.size()),
+        [self](const ErrorCode& accepted, const websocket::response_type& delivered) {
+            self->on_client(accepted, delivered);
+        });
+}
+
+void WsBridge::on_client(const ErrorCode& error,
+                         const websocket::response_type& delivered) {
+    const auto owner = session.lock();
+    if (closed || !owner || owner->closed)
+        return;
+    if (error) {
+        finish(mapp::LiveOutcome::incomplete);
+        return;
+    }
+    owner->response->base() = delivered.base();
+    owner->response->result(http::status::switching_protocols);
+    owner->capture_delivered_response(true);
+    owner->request_parser.reset();
+    owner->timer.cancel();
+    read(0);
+    read(1);
+}
+
+void WsBridge::read(std::size_t direction) {
+    if (closed || close_started)
+        return;
+    auto self = shared_from_this();
+    (direction == 0 ? client : origin)->read(
+        [self, direction](const ErrorCode& error, bool text, std::string bytes) {
+            self->on_read(direction, error, text, std::move(bytes));
+        });
+}
+
+bool WsBridge::maybe_pause(std::size_t direction,
+                           std::shared_ptr<std::string> payload, bool text) {
+    const auto owner = session.lock();
+    const auto run = owner ? owner->owner.lock() : nullptr;
+    if (!owner || !run || !owner->scope ||
+        !run->interception_enabled.load(std::memory_order_relaxed))
+        return false;
+    const auto phase = direction == 0 ? ScopePhase::request : ScopePhase::response;
+    try {
+        ScopeInput input{owner->scoped_host, owner->scoped_port, owner->scoped_path,
+                         owner->scoped_method,
+                         direction == 0 ? std::nullopt
+                                        : std::optional<std::uint16_t>{101}, {}};
+        if (!owner->scope->evaluate(ScopeKind::intercept, phase, owner->project_id,
+                                    owner->generation, input).include)
+            return false;
+        InterceptItem item;
+        item.phase = phase;
+        item.connection_id = owner->id;
+        item.exchange_id = owner->exchange_id.value_or(0);
+        item.destination = capture_destination(owner->authorized_request->origin);
+        item.target = bounded_queue_target(owner->scoped_path);
+        item.method = "WS";
+        item.websocket = true;
+        item.ws_message_id = pending[direction] ? pending[direction]->id : 0;
+        item.ws_ordinal = pending[direction] ? pending[direction]->ordinal : next_ordinal - 1;
+        item.ws_text = text;
+        if (run->enqueue_ws_intercept(shared_from_this(), direction,
+                                      std::move(payload), std::move(item)))
+            return true;
+    } catch (...) {
+        // A selected message must not bypass interception on scope failure.
+    }
+    finish(run->accepting ? mapp::LiveOutcome::dropped
+                          : mapp::LiveOutcome::cancelled);
+    return true;
+}
+
+void WsBridge::begin_pause(std::size_t direction, std::uint64_t id,
+                           std::shared_ptr<std::string> payload, bool text,
+                           std::chrono::milliseconds timeout) {
+    const auto owner = session.lock();
+    if (!owner || closed || direction > 1 || pause_ids[direction] || !payload)
+        throw std::runtime_error("Invalid WS pause");
+    auto staged = std::make_shared<std::string>(*payload);
+    auto timer = std::make_unique<asio::steady_timer>(owner->socket.get_executor());
+    pause_ids[direction] = id;
+    paused_at[direction] = std::chrono::steady_clock::now();
+    source_payload[direction] = std::move(payload);
+    staged_payload[direction] = std::move(staged);
+    pause_text[direction] = text;
+    pause_timers[direction] = std::move(timer);
+    pause_timers[direction]->expires_after(timeout);
+    auto self = shared_from_this();
+    pause_timers[direction]->async_wait([self, direction, id](const ErrorCode& error) {
+        if (error || self->closed || self->pause_ids[direction] != id)
+            return;
+        if (const auto owner = self->session.lock()) {
+            if (const auto run = owner->owner.lock()) {
+                ++run->intercept_expiries;
+                if (run->resolve_intercept(id, InterceptDecision::drop,
+                                           mapp::LiveOutcome::cancelled))
+                    return;
+            }
+        }
+        self->finish(mapp::LiveOutcome::cancelled);
+    });
+}
+
+std::optional<std::size_t> WsBridge::paused_direction(std::uint64_t id) const {
+    if (closed)
+        return std::nullopt;
+    for (std::size_t direction = 0; direction < 2; ++direction)
+        if (pause_ids[direction] == id)
+            return direction;
+    return std::nullopt;
+}
+
+InterceptView WsBridge::view_pause(std::uint64_t id,
+                                   std::chrono::milliseconds timeout) const {
+    const auto direction = paused_direction(id);
+    if (!direction || !source_payload[*direction] || !staged_payload[*direction])
+        return {InterceptEditError::not_found};
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - paused_at[*direction]);
+    if (elapsed >= timeout)
+        return {InterceptEditError::not_found};
+    InterceptView result;
+    result.display_ttl = timeout - elapsed;
+    result.body_ready = true;
+    result.websocket = true;
+    result.source_body = *source_payload[*direction];
+    result.staged_body = *staged_payload[*direction];
+    return result;
+}
+
+InterceptEditResult WsBridge::edit_pause(std::uint64_t id,
+                                         const InterceptEdit& edit) {
+    const auto direction = paused_direction(id);
+    if (!direction || !source_payload[*direction] || !staged_payload[*direction])
+        return {.error = InterceptEditError::not_found};
+    if (!pause_timers[*direction] ||
+        pause_timers[*direction]->expiry() <= std::chrono::steady_clock::now())
+        return {.error = InterceptEditError::not_found};
+    if (edit.kind != InterceptEditKind::replace_body &&
+        edit.kind != InterceptEditKind::revert)
+        return {.error = InterceptEditError::invalid_edit};
+    const auto& next = edit.kind == InterceptEditKind::revert
+        ? *source_payload[*direction] : edit.value;
+    if (next.size() > max_ws_message_bytes || next.size() > edit_limit)
+        return {.error = InterceptEditError::resource_limit};
+    if (pause_text[*direction] && !valid_ws_text(next))
+        return {.error = InterceptEditError::invalid_edit};
+    staged_payload[*direction] = std::make_shared<std::string>(next);
+    return {.body_ready = true};
+}
+
+void WsBridge::resolve_pause(std::uint64_t id, InterceptDecision decision,
+                             mapp::LiveOutcome outcome) {
+    const auto direction = paused_direction(id);
+    if (!direction)
+        return;
+    const auto index = *direction;
+    pause_ids[index].reset();
+    if (pause_timers[index]) {
+        pause_timers[index]->cancel();
+        pause_timers[index].reset();
+    }
+    auto staged = std::move(staged_payload[index]);
+    source_payload[index].reset();
+    if (decision == InterceptDecision::forward) {
+        write(index, std::move(staged), pause_text[index]);
+        return;
+    }
+    if (pending[index]) {
+        auto message = *pending[index];
+        message.outcome = outcome == mapp::LiveOutcome::cancelled
+            ? mapp::LiveWsOutcome::cancelled : mapp::LiveWsOutcome::dropped;
+        message.duration_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::system_clock::now() - message.started_at).count();
+        if (const auto owner = session.lock()) {
+            try { owner->capture->ws_finish(message.id, std::move(message)); }
+            catch (...) {
+                owner->note_capture_failure(false);
+                finish(mapp::LiveOutcome::incomplete);
+                return;
+            }
+        }
+        pending[index].reset();
+    }
+    read(index);
+}
+
+void WsBridge::write(std::size_t direction, std::shared_ptr<std::string> payload,
+                     bool text) {
+    if (closed || !payload)
+        return;
+    auto self = shared_from_this();
+    (direction == 0 ? origin : client)->write(payload, text,
+        [self, direction, payload](const ErrorCode& written) {
+            self->on_write(direction, written, payload->size(), *payload);
+        });
+}
+
+void WsBridge::note_idle_timeout(const ErrorCode& error) {
+    if (error != beast::error::timeout || idle_counted)
+        return;
+    idle_counted = true;
+    if (const auto owner = session.lock())
+        if (const auto run = owner->owner.lock()) ++run->idle_expiries;
+}
+
+void WsBridge::on_read(std::size_t direction, const ErrorCode& error,
+                       bool text, std::string bytes) {
+    const auto owner = session.lock();
+    if (closed || !owner || owner->closed)
+        return;
+    note_idle_timeout(error);
+    if (error == websocket::error::closed) {
+        if (close_started)
+            return;
+        on_control_close(direction, (direction == 0 ? client : origin)->close_reason());
+        return;
+    }
+    if (error == websocket::error::message_too_big || bytes.size() > max_ws_message_bytes)
+        if (const auto run = owner->owner.lock()) ++run->body_refusals;
+    if (error || bytes.size() > max_ws_message_bytes) {
+        finish(mapp::LiveOutcome::incomplete);
+        return;
+    }
+    const auto run = owner->owner.lock();
+    mapp::LiveWsMessage message;
+    message.project_id = owner->project_id;
+    message.generation = owner->generation;
+    message.connection_id = owner->id;
+    message.exchange_id = owner->exchange_id.value_or(0);
+    message.ordinal = next_ordinal++;
+    message.direction = direction == 0 ? mapp::LiveWsDirection::client_to_origin
+                                       : mapp::LiveWsDirection::origin_to_client;
+    message.text = text;
+    message.original_size = bytes.size();
+    message.started_at =
+        std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now());
+    if (run && run->ws_retain_payload && !owner->response_capture_excluded) {
+        message.original_content = bytes.substr(0, retained_limit);
+        message.original_availability = bytes.size() > retained_limit
+            ? mapp::LiveWsAvailability::truncated_by_limit
+            : mapp::LiveWsAvailability::retained;
+    }
+    if (owner->capture && owner->exchange_id && !owner->capture_gap) {
+        try {
+            message.id = owner->capture->ws_begin(message);
+            if (message.id == 0)
+                throw std::runtime_error("WS capture admission unavailable");
+            pending[direction] = message;
+        } catch (...) {
+            owner->note_capture_failure(true);
+            finish(mapp::LiveOutcome::incomplete);
+            return;
+        }
+    }
+    auto payload = std::make_shared<std::string>(std::move(bytes));
+    if (maybe_pause(direction, payload, text))
+        return;
+    write(direction, std::move(payload), text);
+}
+
+void WsBridge::on_control_close(std::size_t direction,
+                                websocket::close_reason reason) {
+    if (closed || close_started)
+        return;
+    close_started = true;
+    auto self = shared_from_this();
+    (direction == 0 ? origin : client)->close(std::move(reason),
+        [self](const ErrorCode& close_error) {
+            self->finish(close_error ? mapp::LiveOutcome::incomplete
+                                     : mapp::LiveOutcome::complete);
+        });
+}
+
+void WsBridge::on_write(std::size_t direction, const ErrorCode& error,
+                        std::size_t size, std::string transmitted) {
+    const auto owner = session.lock();
+    if (closed || !owner || owner->closed)
+        return;
+    note_idle_timeout(error);
+    if (error) {
+        finish(mapp::LiveOutcome::incomplete);
+        return;
+    }
+    if (pending[direction]) {
+        auto message = *pending[direction];
+        message.transmitted_size = size;
+        if (message.original_availability == mapp::LiveWsAvailability::retained ||
+            message.original_availability == mapp::LiveWsAvailability::truncated_by_limit) {
+            message.transmitted_content = transmitted.substr(0, retained_limit);
+            message.transmitted_availability = size > retained_limit
+                ? mapp::LiveWsAvailability::truncated_by_limit
+                : mapp::LiveWsAvailability::retained;
+        } else {
+            message.transmitted_availability = mapp::LiveWsAvailability::omitted_by_policy;
+        }
+        message.outcome = mapp::LiveWsOutcome::forwarded;
+        message.duration_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::system_clock::now() - message.started_at).count();
+        try { owner->capture->ws_finish(message.id, std::move(message)); }
+        catch (...) {
+            owner->note_capture_failure(false);
+            finish(mapp::LiveOutcome::incomplete);
+            return;
+        }
+        pending[direction].reset();
+    }
+    read(direction);
+}
+
+void WsBridge::finish(mapp::LiveOutcome outcome) {
+    if (closed)
+        return;
+    auto self = shared_from_this();
+    closed = true;
+    if (const auto owner = session.lock()) {
+        if (const auto run = owner->owner.lock()) {
+            for (auto& id : pause_ids) {
+                if (id) run->forget_intercept(*id);
+                id.reset();
+            }
+        }
+        for (auto& timer : pause_timers)
+            if (timer) { timer->cancel(); timer.reset(); }
+        for (auto& source : source_payload) source.reset();
+        for (auto& staged : staged_payload) staged.reset();
+        for (auto& row : pending) {
+            if (!row)
+                continue;
+            auto terminal = *row;
+            terminal.outcome = outcome == mapp::LiveOutcome::cancelled
+                ? mapp::LiveWsOutcome::cancelled
+                : outcome == mapp::LiveOutcome::dropped
+                    ? mapp::LiveWsOutcome::dropped
+                    : mapp::LiveWsOutcome::incomplete;
+            try { owner->capture->ws_finish(terminal.id, std::move(terminal)); }
+            catch (...) { owner->note_capture_failure(false); }
+            row.reset();
+        }
+        owner->finish_capture(outcome);
+        owner->close();
+    }
+}
+
+void Session::begin_websocket(const Authorization& authorized) {
+    authorized_request = authorized;
+    request = std::make_unique<Request>();
+    request->base() = request_parser->get().base();
+    request->method(http::verb::get);
+    request->target(request_parser->get().target());
+    request->version(11);
+    if (!admit_capture())
+        return;
+    transferring = true;
+    request->target(authorized.origin_target);
+    request->base().erase(http::field::proxy_authorization);
+    request->base().erase(http::field::proxy_connection);
+    if (inspection_active) {
+        if (!origin_tls_ready || origin_h2 || !inspection_ca_unchanged()) {
+            send_error(http::status::bad_gateway);
+            return;
+        }
+        handshake_websocket_origin();
+    } else {
+        connect_authorized_origin(&Session::handshake_websocket_origin);
+    }
+}
+
+void Session::handshake_websocket_origin() {
+    if (closed || !upstream || (inspection_active && !upstream_tls)) {
+        send_error(http::status::bad_gateway);
+        return;
+    }
+    std::shared_ptr<WsPeer> client_peer;
+    std::shared_ptr<WsPeer> origin_peer;
+    if (inspection_active) {
+        client_peer = std::make_shared<WsPeerImpl<TlsStream>>(*client_tls, idle_timeout);
+        origin_peer = std::make_shared<WsPeerImpl<TlsStream>>(*upstream_tls, idle_timeout);
+    } else {
+        client_peer = std::make_shared<WsPeerImpl<tcp::socket>>(socket, idle_timeout);
+        origin_peer = std::make_shared<WsPeerImpl<tcp::socket>>(*upstream, idle_timeout);
+    }
+    ws_bridge = std::make_shared<WsBridge>(shared_from_this(), std::move(client_peer),
+                                           std::move(origin_peer));
+    if (const auto run = owner.lock()) {
+        ws_bridge->retained_limit = (std::min)(max_ws_retained_bytes, run->limits.retained_bytes);
+        ws_bridge->edit_limit = run->limits.retained_bytes;
+    }
+    try { ws_bridge->start(); }
+    catch (...) { send_error(http::status::bad_gateway); }
+}
 
 void Session::release_origin_stream() {
     if (origin_stream_counted) {
@@ -3476,8 +4522,9 @@ void Session::handle_request_header() {
         send_error(http::status::payload_too_large);
         return;
     }
-    if (header.base().count(http::field::upgrade) != 0) {
-        send_error(http::status::not_implemented);
+    const bool websocket_upgrade = header.base().count(http::field::upgrade) != 0;
+    if (websocket_upgrade && !valid_websocket_upgrade(header)) {
+        send_error(http::status::bad_request);
         return;
     }
     std::vector<std::string_view> credentials;
@@ -3515,9 +4562,17 @@ void Session::handle_request_header() {
         return;
     }
     const auto target = std::string_view(header.target().data(), header.target().size());
+    std::string normalized_target;
+    if (websocket_upgrade && target.size() >= 5 &&
+        lower_ascii(target.substr(0, 5)) == "ws://") {
+        normalized_target = "http://";
+        normalized_target.append(target.substr(5));
+    }
     const auto authorized =
         is_connect ? access->authorize_connect(project_id, generation, credentials, target, host)
-                   : access->authorize_http(project_id, generation, credentials, target, host);
+                   : access->authorize_http(project_id, generation, credentials,
+                         normalized_target.empty() ? target : std::string_view(normalized_target),
+                         host);
     if (!authorized) {
         switch (authorized.error) {
         case AccessError::missing_or_duplicate_credential:
@@ -3562,6 +4617,13 @@ void Session::handle_request_header() {
         } else {
             connect_tunnel();
         }
+        return;
+    }
+
+    if (websocket_upgrade) {
+        if (!apply_request_scope(authorized, "GET", authorized.origin_target, false))
+            return;
+        begin_websocket(authorized);
         return;
     }
 
@@ -4149,8 +5211,9 @@ void Session::handle_inspected_header() {
         send_error(http::status::payload_too_large);
         return;
     }
-    if (header.base().count(http::field::upgrade) != 0) {
-        send_error(http::status::not_implemented);
+    const bool websocket_upgrade = header.base().count(http::field::upgrade) != 0;
+    if (websocket_upgrade && !valid_websocket_upgrade(header)) {
+        send_error(http::status::bad_request);
         return;
     }
     std::vector<std::string_view> credentials;
@@ -4193,6 +5256,16 @@ void Session::handle_inspected_header() {
                                               header.method_string().size()),
                              inner.origin_target, true))
         return;
+    if (websocket_upgrade) {
+        if (origin_h2) {
+            // Extended CONNECT is not implemented. Never send an HTTP/1.1
+            // Upgrade onto the verified h2 origin connection.
+            send_error(http::status::not_implemented);
+            return;
+        }
+        begin_websocket(inner);
+        return;
+    }
     const auto trailers = declared_trailers(header);
     if (!trailers) {
         send_error(http::status::bad_request);
@@ -5385,6 +6458,10 @@ void Session::send_error(http::status status) {
 void Session::close() {
     if (closed)
         return;
+    if (ws_bridge && !ws_bridge->closed) {
+        ws_bridge->finish(mapp::LiveOutcome::cancelled);
+        return;
+    }
     closed = true;
     if (h2_connection) {
         h2_connection->shutdown();
@@ -5442,6 +6519,9 @@ void Session::close() {
         upstream->shutdown(tcp::socket::shutdown_both, ignored);
         upstream->close(ignored);
     }
+    // The bridge remains alive in every pending Beast callback and retains
+    // this Session until those callbacks return. Break the owner cycle now.
+    ws_bridge.reset();
     if (auto run = owner.lock())
         run->remove_session(id);
 }
@@ -5848,6 +6928,13 @@ QueuedRawResult Listener::read_queued_raw(const std::string& project_id,
                 result->error = QueuedRawError::not_found;
                 return;
             }
+            if (const auto bridge = found->second.ws_bridge.lock()) {
+                result->error = found->second.item.revision != expected_revision
+                    ? QueuedRawError::stale_revision :
+                      bridge->paused_direction(item_id) ? QueuedRawError::unavailable
+                                                        : QueuedRawError::not_found;
+                return;
+            }
             if (const auto stream = found->second.h2_stream.lock()) {
                 const auto connection = stream->client.lock();
                 const auto session = connection ? connection->session.lock() : nullptr;
@@ -5962,6 +7049,21 @@ InterceptView Listener::view_interception(const std::string& project_id,
             const auto found = owned.pending_intercepts.find(item_id);
             if (found == owned.pending_intercepts.end()) {
                 result->error = InterceptEditError::not_found;
+                return;
+            }
+            if (const auto bridge = found->second.ws_bridge.lock()) {
+                const auto session = bridge->session.lock();
+                if (!session || session->closed || session->project_id != project_id ||
+                    session->generation != generation) {
+                    result->error = InterceptEditError::not_found;
+                    return;
+                }
+                if (found->second.item.revision != expected_revision) {
+                    result->error = InterceptEditError::stale_revision;
+                    return;
+                }
+                *result = bridge->view_pause(item_id, owned.intercept_timeout);
+                result->revision = found->second.item.revision;
                 return;
             }
             if (const auto stream = found->second.h2_stream.lock()) {
@@ -6080,6 +7182,19 @@ InterceptEditResult Listener::prepare_intercept_body(const std::string& project_
                 result->error = InterceptEditError::not_found;
                 return;
             }
+            if (const auto bridge = found->second.ws_bridge.lock()) {
+                if (!bridge->paused_direction(item_id)) {
+                    result->error = InterceptEditError::not_found;
+                    return;
+                }
+                if (found->second.item.revision != expected_revision) {
+                    result->error = InterceptEditError::stale_revision;
+                    return;
+                }
+                result->revision = found->second.item.revision;
+                result->body_ready = true;
+                return;
+            }
             if (const auto stream = found->second.h2_stream.lock()) {
                 const auto connection = stream->client.lock();
                 const auto session = connection ? connection->session.lock() : nullptr;
@@ -6181,6 +7296,19 @@ InterceptEditResult Listener::edit_interception(const std::string& project_id,
             const auto found = owned.pending_intercepts.find(item_id);
             if (found == owned.pending_intercepts.end()) {
                 result->error = InterceptEditError::not_found;
+                return;
+            }
+            if (const auto bridge = found->second.ws_bridge.lock()) {
+                if (found->second.item.revision != expected_revision) {
+                    result->error = InterceptEditError::stale_revision;
+                    return;
+                }
+                try { *result = bridge->edit_pause(item_id, edit); }
+                catch (...) { result->error = InterceptEditError::resource_limit; }
+                if (*result) {
+                    result->revision = ++found->second.item.revision;
+                    result->body_ready = true;
+                }
                 return;
             }
             if (const auto stream = found->second.h2_stream.lock()) {

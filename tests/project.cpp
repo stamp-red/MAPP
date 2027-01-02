@@ -473,7 +473,11 @@ int main() {
         check(sqlite3_exec(db.get(), "DROP TABLE comparison_note", nullptr, nullptr, nullptr) ==
               SQLITE_OK);
         rejected([&] { Project invalid(metadata, Project::Open::existing); });
-        check(sqlite3_exec(db.get(), "PRAGMA user_version=8", nullptr, nullptr, nullptr) ==
+        // This copied current file is reduced to a true v8 shape before the
+        // synthetic downgrade. Otherwise v12's WS tables collide on upgrade.
+        check(sqlite3_exec(db.get(),
+                           "DROP TABLE live_ws_message; DROP TABLE live_ws_meta; "
+                           "PRAGMA user_version=8", nullptr, nullptr, nullptr) ==
               SQLITE_OK);
         rejected([&] { Project outdated(metadata, Project::Open::read_only); });
         Project upgraded(metadata, Project::Open::existing);

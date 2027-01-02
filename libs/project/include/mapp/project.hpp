@@ -112,9 +112,8 @@ class Project {
     // Both writer modes hold the local file's lease until close. On ProjectWriterBusy,
     // callers may explicitly reopen a current-schema project for inspection.
     enum class Open { initialize, existing, read_only };
-    // Version 10 is a frozen unsupported-future compatibility specimen; the
-    // next published migration therefore uses 11 without reinterpreting it.
-    static constexpr int schema_version = 11;
+    // Version 10 is a frozen unsupported-future compatibility specimen.
+    static constexpr int schema_version = 12;
     // Refuse an active ID before committing any migration, including copies of an open file.
     // A service may supply a newly generated canonical ID only when creating a
     // fresh project. Existing projects can never be relabeled through this API.
@@ -178,6 +177,14 @@ class Project {
     [[nodiscard]] LiveRevision save_live(const LiveSnapshot& snapshot);
     [[nodiscard]] std::optional<LiveRevision> latest_live() const;
     [[nodiscard]] LiveSnapshot load_live(const LiveRevision& revision) const;
+    // WebSocket messages belong to an admitted HTTP/1.1 upgrade exchange.
+    // Admission is durable before a message is sent to its destination.
+    // Only one project writer may call these methods; an evicted or purged
+    // parent exchange cascades to its message rows.
+    [[nodiscard]] LiveWsMessage begin_live_ws(LiveWsMessage message,
+                                               std::size_t capacity);
+    [[nodiscard]] LiveWsMessage update_live_ws(const LiveWsMessage& message);
+    [[nodiscard]] LiveWsSnapshot live_ws_journal() const;
     struct LiveExpiryPlan {
         std::int64_t cutoff_ms = 0;
         std::vector<std::uint64_t> journal_ids;

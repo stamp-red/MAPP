@@ -35,8 +35,8 @@ Each accepted edit advances the revision, so subsequent commands use the
 returned value. `~` represents an empty Base64 value. The raw editor is a
 header editor; binary body bytes use the separate `BODY BODY_B64` action.
 `INTERCEPT VIEW` exposes source and staged bodies and their first differing
-byte only after explicit preparation. These transient bytes are never stored
-in project history, diagnostics, or evidence exports. Saved paired history
+byte only after explicit preparation. HTTP editor body bytes are never stored
+in project history, diagnostics, or evidence exports. Saved HTTP paired history
 records separate original/transmitted and received/delivered metadata with
 body lengths and omission ranges, not exact body bytes.
 
@@ -88,6 +88,7 @@ timeout rather than immediately; the item cannot survive that bound.
 
 The local HTTP/1.1 product path includes verified HTTPS inspection for a
 configured test client. The native Proxy tab exposes these controls for that
-local project. HTTP/2, WebSocket interception, and the installed authenticated self-hosted Linux service remain
-separate roadmap tasks. The cross-platform test results are recorded in the
-corresponding PR and review package.
+local project. The [WebSocket relay](proxy-websocket.md) uses bounded logical
+message editing under the same explicit scope and interception switch.
+The installed authenticated self-hosted Linux service remains a separate
+roadmap task. Cross-platform results are recorded in each PR and review package.

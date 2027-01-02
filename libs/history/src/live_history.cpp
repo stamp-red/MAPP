@@ -10,16 +10,26 @@ namespace mapp {
 
 LiveHistory::LiveHistory(Project& project, std::uint64_t generation, std::size_t capacity)
     : project_(project), generation_(generation), capacity_(capacity),
-      retained_(project.live_journal()) {
+      retained_(project.live_journal()), retained_ws_(project.live_ws_journal()) {
     if (generation_ == 0 || capacity_ == 0 || capacity_ > 10'000 ||
-        retained_.rows.size() > capacity_)
+        retained_.rows.size() > capacity_ || retained_ws_.messages.size() > ws_capacity_)
         throw ProjectError{};
     static_assert(std::is_nothrow_move_constructible_v<LiveExchange> &&
                   std::is_nothrow_move_assignable_v<LiveExchange>);
+    static_assert(std::is_nothrow_move_constructible_v<LiveWsMessage> &&
+                  std::is_nothrow_move_assignable_v<LiveWsMessage>);
     // Admission commits to SQLite before this in-memory view is updated. Make
     // that update allocation-free so a successful admission cannot be orphaned
     // by a later full-journal reload or vector growth failure.
     retained_.rows.reserve(capacity_);
+    retained_ws_.messages.reserve(ws_capacity_);
+    for (auto& message : retained_ws_.messages) {
+        if (message.outcome == LiveWsOutcome::in_flight) {
+            auto proposed = message;
+            proposed.outcome = LiveWsOutcome::incomplete;
+            message = project_.update_live_ws(proposed);
+        }
+    }
     // A new capture owner has no live callbacks from an earlier generation.
     // Recover a crashed or stopped writer's unfinished rows explicitly.
     for (auto& row : retained_.rows) {
@@ -28,6 +38,43 @@ LiveHistory::LiveHistory(Project& project, std::uint64_t generation, std::size_t
             row = project_.update_live(row);
         }
     }
+}
+
+std::uint64_t LiveHistory::ws_begin(LiveWsMessage message) {
+    std::lock_guard guard{mutex_};
+    if (message.project_id != project_.id() || message.generation != generation_)
+        throw ProjectError{};
+    auto committed = project_.begin_live_ws(std::move(message), ws_capacity_);
+    if (retained_ws_.messages.size() == ws_capacity_) {
+        const auto first_terminal = std::find_if(retained_ws_.messages.begin(),
+            retained_ws_.messages.end(), [](const LiveWsMessage& row) {
+                return row.outcome != LiveWsOutcome::in_flight;
+            });
+        if (first_terminal == retained_ws_.messages.end())
+            throw ProjectError{};
+        retained_ws_.messages.erase(first_terminal);
+        ++retained_ws_.evicted;
+    }
+    const auto id = committed.id;
+    retained_ws_.messages.push_back(std::move(committed));
+    return id;
+}
+
+void LiveHistory::ws_finish(std::uint64_t id, LiveWsMessage message) {
+    std::lock_guard guard{mutex_};
+    const auto found = std::find_if(retained_ws_.messages.begin(),
+        retained_ws_.messages.end(), [id](const LiveWsMessage& row) {
+            return row.id == id;
+        });
+    if (found == retained_ws_.messages.end() ||
+        found->outcome != LiveWsOutcome::in_flight || message.id != id)
+        throw ProjectError{};
+    *found = project_.update_live_ws(message);
+}
+
+LiveWsSnapshot LiveHistory::ws_snapshot() const {
+    std::lock_guard guard{mutex_};
+    return retained_ws_;
 }
 
 LiveExchange& LiveHistory::find_open(std::uint64_t id) {
@@ -50,6 +97,13 @@ std::uint64_t LiveHistory::start(LiveExchangeStart request) {
                                         });
         if (prior != retained_.rows.end())
             retained_.rows.erase(prior);
+        const auto first_ws = std::remove_if(retained_ws_.messages.begin(),
+            retained_ws_.messages.end(), [evicted_id](const LiveWsMessage& row) {
+                return row.exchange_id == evicted_id;
+            });
+        retained_ws_.evicted += static_cast<std::size_t>(
+            retained_ws_.messages.end() - first_ws);
+        retained_ws_.messages.erase(first_ws, retained_ws_.messages.end());
     }
     retained_.evicted = admitted.evicted_total;
     const auto id = admitted.row.id;
@@ -141,6 +195,13 @@ LiveSnapshot LiveHistory::snapshot(const Filter& filter) const {
 
 void LiveHistory::recover_inflight() {
     std::lock_guard guard{mutex_};
+    for (auto& message : retained_ws_.messages) {
+        if (message.outcome == LiveWsOutcome::in_flight) {
+            auto proposed = message;
+            proposed.outcome = LiveWsOutcome::incomplete;
+            message = project_.update_live_ws(proposed);
+        }
+    }
     for (auto& row : retained_.rows) {
         if (row.outcome == LiveOutcome::in_flight) {
             auto proposed = row;
