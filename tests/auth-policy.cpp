@@ -1,5 +1,7 @@
 #include "mapp/proxy/access.hpp"
 
+#include <openssl/evp.h>
+
 #include <array>
 #include <iostream>
 #include <stdexcept>
@@ -51,6 +53,36 @@ int main() {
         config.tls_passthrough.push_back({"service.test", 443, {"127.0.0.1", 443}});
         config.tls_inspection.push_back({"Inspect.Test", 443, {"127.0.0.1", 443}});
         const mapp::proxy::AccessGate gate(config);
+        auto basicHeader = [](const std::string& value) {
+            std::string encoded(4 * ((value.size() + 2) / 3) + 1, '\0');
+            const int size = EVP_EncodeBlock(reinterpret_cast<unsigned char*>(encoded.data()),
+                reinterpret_cast<const unsigned char*>(value.data()), static_cast<int>(value.size()));
+            encoded.resize(static_cast<std::size_t>(size));
+            return "Basic " + encoded;
+        };
+        const auto basic = basicHeader("mapp:" + token);
+        const std::array<std::string_view, 1> browser{basic};
+        expect(mapp::proxy::AccessError::none, gate, project, 7, browser,
+               "http://127.0.0.1:31337/browser", "127.0.0.1:31337", "browser Basic must authorize");
+        expect_connect(mapp::proxy::AccessError::none, gate, project, 7, browser,
+                       "inspect.test:443", "inspect.test:443", "browser Basic CONNECT must authorize");
+        expect(mapp::proxy::AccessError::wrong_session, gate, project, 8, browser,
+               "http://127.0.0.1:31337/", "127.0.0.1:31337", "Basic cannot cross session");
+        expect(mapp::proxy::AccessError::destination_denied, gate, project, 7, browser,
+               "http://127.0.0.1:31338/", "127.0.0.1:31338", "Basic cannot widen route");
+        const std::array<std::string_view, 2> mixed{basic, header};
+        expect(mapp::proxy::AccessError::missing_or_duplicate_credential, gate, project, 7, mixed,
+               "http://127.0.0.1:31337/", "127.0.0.1:31337", "mixed credentials must deny");
+        for (const auto& bad : {basicHeader("user:" + token), basicHeader("mapp:" + std::string(64, 'b')),
+                               basicHeader("mapp:short"), basic + "=", basic + " ",
+                               std::string("Basic ") + std::string(92, '!')}) {
+            const std::array<std::string_view, 1> credential{bad};
+            expect(mapp::proxy::AccessError::invalid_credential, gate, project, 7, credential,
+                   "http://127.0.0.1:31337/", "127.0.0.1:31337", "bad browser credential must deny");
+            expect_connect(mapp::proxy::AccessError::invalid_credential, gate, project, 7, credential,
+                           "inspect.test:443", "inspect.test:443", "bad browser CONNECT must deny");
+        }
+
         require(gate.configured(), "valid access gate should be configured");
         const mapp::proxy::AccessGate copy = gate;
         const auto allowed = copy.authorize_http(

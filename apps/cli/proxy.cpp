@@ -1162,7 +1162,7 @@ void write_desktop_snapshot(const LiveSnapshot& all) {
 }
 
 void write_status(const proxy::ListenerStatus& status, const ServeOptions& options,
-                  std::string_view project_id, std::string_view event) {
+                  std::string_view project_id, std::string_view event, const proxy::LocalCa* ca) {
     std::cout << "{\"event\":";
     quote(std::cout, event);
     std::cout << ",\"state\":";
@@ -1180,6 +1180,11 @@ void write_status(const proxy::ListenerStatus& status, const ServeOptions& optio
     std::cout << ",\"https_inspection_origin\":";
     if (options.https_port)
         quote(std::cout, "127.0.0.1:" + std::to_string(options.https_port));
+    else
+        std::cout << "null";
+    std::cout << ",\"inspection_ca_sha256\":";
+    if (ca)
+        quote(std::cout, ca->public_fingerprint_sha256());
     else
         std::cout << "null";
     std::cout << ",\"tls_inspection_enabled\":"
@@ -1629,7 +1634,7 @@ int serve(const ServeOptions& options) {
         return 3;
     }
     const auto requested_restart_port = started.status.port;
-    write_status(started.status, options, project.id(), "ready");
+    write_status(started.status, options, project.id(), "ready", config.inspection_ca.get());
     std::string filter;
     std::string command;
     while (std::getline(std::cin, command)) {
@@ -1639,7 +1644,7 @@ int serve(const ServeOptions& options) {
                 continue;
             }
             if (command == "STATUS") {
-                write_status(listener.status(), options, project.id(), "status");
+                write_status(listener.status(), options, project.id(), "status", config.inspection_ca.get());
             } else if (command == "INTERCEPT LIST") {
                 write_intercept_snapshot(listener.interceptions());
             } else if (command.starts_with("INTERCEPT VIEW ") ||
@@ -1758,7 +1763,7 @@ int serve(const ServeOptions& options) {
                                                   : command == "CLEAR" ? "clear" : "filter");
             } else if (command == "STOP") {
                 (void)listener.stop(std::chrono::milliseconds(1000));
-                write_status(listener.status(), options, project.id(), "stopped");
+                write_status(listener.status(), options, project.id(), "stopped", config.inspection_ca.get());
             } else if (command == "START") {
                 if (listener.status().state != ListenerState::stopped) {
                     write_error("already-running");
@@ -1784,7 +1789,7 @@ int serve(const ServeOptions& options) {
                     continue;
                 }
                 history = std::move(next_history);
-                write_status(started.status, options, project.id(), "ready");
+                write_status(started.status, options, project.id(), "ready", config.inspection_ca.get());
             } else if (command == "FREEZE") {
                 if (listener.status().state != ListenerState::stopped) {
                     write_error("stop-before-freeze");

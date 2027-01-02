@@ -381,6 +381,8 @@ ProxyPage::ProxyPage(Workspace& owner) : QWidget(&owner), workspace(owner) {
                                      "proxySettingsLimit"));
     settings->setWidget(settingsContent);
     views->addTab(settings, "Settings");
+    clients = new ProxyClients(this);
+    views->addTab(clients, "Connect clients");
     connect(views, &QTabWidget::currentChanged, this, [this](int index) {
         if (index != 0)
             clearRaw();
@@ -513,6 +515,8 @@ void ProxyPage::start() {
     commands.clear();
     awaiting.reset();
     output.clear();
+    clientSession = {0, httpPort->text().toUShort(), httpsPort->text().toUShort(),
+                     bearerFile->text(), publicCa->text(), {}};
     starting = true;
     intentionalExit = false;
     state->setText("Starting");
@@ -542,6 +546,10 @@ void ProxyPage::stop() {
 bool ProxyPage::shutdownForProjectChange(bool preserveHistory) {
     if (busyClosing)
         return child.state() == QProcess::NotRunning;
+    if (!clients->clearSession()) {
+        setMessage("Close the dedicated browser and remove its profile before changing project.");
+        return false;
+    }
     busyClosing = true;
     ++epoch;
     poll->stop();
@@ -633,6 +641,8 @@ void ProxyPage::clearRaw() {
 }
 
 void ProxyPage::clearLive(QString reason, bool preserveHistory) {
+    (void)clients->clearSession();
+    clientSession = {};
     poll->stop();
     watchdog->stop();
     commands.clear();
@@ -703,6 +713,7 @@ void ProxyPage::processOutput() {
                 value.value("project_id").toString() != heldProjectId ||
                 value.value("bind").toString() != "127.0.0.1" ||
                 value.value("port").toInteger() <= 0 ||
+                value.value("port").toInteger() > 65535 ||
                 value.value("capture_enabled") != true) {
                 setMessage("Proxy startup did not confirm the expected project and loopback listener.");
                 child.kill();
@@ -724,6 +735,9 @@ void ProxyPage::processOutput() {
             }
             starting = false;
             watchdog->stop();
+            clientSession.port = quint16(value.value("port").toInteger());
+            clientSession.caFingerprint = value.value("inspection_ca_sha256").toString();
+            clients->setSession(clientSession);
             applyStatus(value);
             poll->start();
             setMessage("Authorized local proxy running. Configure the client for the displayed loopback port.");
