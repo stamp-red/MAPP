@@ -81,14 +81,14 @@ The CLI delivers steps 2 and 3 first using two plain text files. The full exerci
 | [M0 · Foundation](https://github.com/stamp-red/MAPP/issues/101) · 14 tasks | A public contract and a buildable repository | Maintainer decisions | Review the specification, task graph and coverage register. |
 | [M1 · 0.1](https://github.com/stamp-red/MAPP/issues/102) · 11 tasks | Compare two local files and explain ambiguity | M0 | Reproduce the example with native core tests on three platforms. |
 | [M2 · 0.2](https://github.com/stamp-red/MAPP/issues/103) · 30 tasks | Capture live HTTP/HTTPS traffic and import saved archives | M1 | Relay fixture traffic, record complete history and reopen the saved capture. |
-| [M3 · 0.3](https://github.com/stamp-red/MAPP/issues/104) · 65 tasks | Intercept, edit, replay and vary requests in the desktop workspace | M2 | Forward or drop queued messages, inspect HTTP/2 and WebSockets, run Intruder fixtures and compare responses. |
+| [M3 · 0.3](https://github.com/stamp-red/MAPP/issues/104) · 66 tasks | Intercept, edit, replay and vary requests in the desktop workspace | M2 | Forward or drop queued messages, inspect HTTP/2 and WebSockets, run Intruder fixtures and compare responses. |
 | [M4 · 0.4](https://github.com/stamp-red/MAPP/issues/105) · 25 tasks | Exchange a reviewed, reproducible evidence bundle | M3 | Verify a reviewed bundle offline on a clean installation. |
 | [M5 · 0.5](https://github.com/stamp-red/MAPP/issues/106) · 10 tasks | Compare reports when row identities are incomplete | M1, M4 for integration | Trace each report total to its rows and assumptions. |
 | [M6 · 0.6](https://github.com/stamp-red/MAPP/issues/107) · 21 tasks | Verify live proxy, Intruder and comparison workflows across platforms | M3–M5 | Run browser and protocol tests, measure proxy performance and build native packages. |
 | [M7 · 0.9](https://github.com/stamp-red/MAPP/issues/108) · 10 tasks | Run a public beta with measured usability and recovery tests | M3–M6 | Test all six cross-platform handoffs and rollback. |
 | [M8 · 1.0](https://github.com/stamp-red/MAPP/issues/109) · 11 tasks | Ship a stable file format, upgrade path and supported application | M7 | Publish the verified coverage register, including gaps. |
 
-The milestone summaries, [proxy tasks](#live-intercepting-proxy), [Intruder tasks](#intruder) and [desktop workflow tasks](#desktop-workflow-coverage) form one release plan. [MAP-090] depends on all 196 other tasks through 1.0, directly or through their prerequisites. Ten [later proposals](#after-10) and ten [installed Linux service tasks](#self-hosted-linux-service) stay outside that release. The service has its own acceptance and deployment decision gate. Re-estimate delivery after measuring the first CLI release and desktop prototype.
+The milestone summaries, [proxy tasks](#live-intercepting-proxy), [Intruder tasks](#intruder) and [desktop workflow tasks](#desktop-workflow-coverage) form one release plan. [MAP-090] depends on all 197 other tasks through 1.0, directly or through their prerequisites. Ten [later proposals](#after-10) and ten [installed Linux service tasks](#self-hosted-linux-service) stay outside that release. The service has its own acceptance and deployment decision gate. Re-estimate delivery after measuring the first CLI release and desktop prototype.
 
 ### M0 · Foundation
 
@@ -425,6 +425,7 @@ Record the reference version, test data, platforms, expected result and observed
 
 - [x] [MAP-154] **M1** · Add named cross-platform CI jobs for the C++ core. Record runner architecture and compiler versions and preserve the headless build without Qt. [Cross-platform core CI](docs/toolchain.md#cross-platform-core-ci)
 - [x] [MAP-155] **M3** · Run a repeatable native GUI smoke test across the supported OS matrix. Keep separate evidence for keyboard and assistive-technology checks. [Installed smoke matrix and missing Windows coverage](docs/verification/map155-installed-workspace.md)
+- [ ] [MAP-218] **M3** · Keep the CLI beside the desktop executable in sync when only the CLI changes. Test incremental and unchanged builds and preserve the installed layout.
 - [ ] [MAP-156] **M6** · Package the native Windows build and document the installation, update and removal paths for standard users.
 - [ ] [MAP-157] **M6** · Prepare a macOS application bundle and DMG with required Qt assets, installation instructions and an explicit distribution status.
 - [ ] [MAP-158] **M6** · Package the application for Linux, declare a supported distribution baseline and test desktop integration for each shipped format.
@@ -981,7 +982,7 @@ Review the roadmap after each milestone. Link completed items to the pull reques
 
 [All roadmap issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Aroadmap) · [Ready for an agent](https://github.com/stamp-red/MAPP/issues?q=is%3Aopen+label%3Astate%3Aready+no%3Aassignee) · [Waiting for a maintainer](https://github.com/stamp-red/MAPP/issues?q=is%3Aopen+label%3Astate%3Amaintainer) · [Milestones](https://github.com/stamp-red/MAPP/milestones) · [Task workflow](https://github.com/stamp-red/MAPP/actions/workflows/roadmap.yml)
 
-The [11 tracking issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Akind%3Atracking) group published tasks by milestone. The catalog lists 197 tasks through 1.0, 10 installed Linux service tasks and 10 future proposals. Keep parents unassigned. Claim individual sub-issues and use the parent's progress indicator to review the milestone.
+The [11 tracking issues](https://github.com/stamp-red/MAPP/issues?q=is%3Aissue+label%3Akind%3Atracking) group published tasks by milestone. The catalog lists 198 tasks through 1.0, 10 installed Linux service tasks and 10 future proposals. Keep parents unassigned. Claim individual sub-issues and use the parent's progress indicator to review the milestone.
 
 Each **MAP** link identifies one unit of work. Several checkboxes can belong to the same issue. The MAP key is stable even if the GitHub issue number differs. GitHub tracks current ownership and progress. Check a roadmap box in the pull request that delivers its evidence. Keep the key in place.
 
