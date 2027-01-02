@@ -1,16 +1,23 @@
 #include "admin.hpp"
+#include "client_auth.hpp"
 #include "project_acl.hpp"
+#include "remote_ingress.hpp"
+#include "mapp/live_history.hpp"
+#include "mapp/project.hpp"
 #include "mapp/proxy/listener.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fcntl.h>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <pthread.h>
 #include <grp.h>
 #include <pwd.h>
@@ -35,11 +42,24 @@
 
 namespace {
 
-// ACL v2 moves project databases into private per-project directories. An old
-// binary must reject schema 3 rather than open the migrated state unsafely.
-constexpr int supported_schema_max = 3;
+// Schema 4 requires durable remote-client revocation state. An older binary
+// with a lower read ceiling must refuse rather than reopen that state.
+constexpr int supported_schema_max = 4;
 constexpr char schema_name[] = "schema.version";
 constexpr char schema_next[] = ".schema.version.next";
+
+bool canonical_id(std::string_view text) {
+    return text.size() == 32 && std::all_of(text.begin(), text.end(), [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    });
+}
+
+bool same_directory(int held, const char* installed) {
+    struct stat opened{}, named{};
+    return ::fstat(held, &opened) == 0 && ::stat(installed, &named) == 0 &&
+           S_ISDIR(named.st_mode) && opened.st_dev == named.st_dev &&
+           opened.st_ino == named.st_ino;
+}
 
 struct Failure {
     const char* code;
@@ -69,6 +89,26 @@ class File {
   private:
     int descriptor_;
 };
+
+std::string private_probe_token(std::string_view path) {
+    if (path.empty() || path.front() != '/' || path.find('\0') != std::string_view::npos)
+        throw Failure{"E_PROBE_TOKEN", 0};
+    File file(::open(std::string(path).c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+    struct stat details{};
+    if (file.get() < 0 || ::fstat(file.get(), &details) != 0 ||
+        !S_ISREG(details.st_mode) || details.st_uid != ::geteuid() ||
+        (details.st_mode & 07777) != 0600 || details.st_nlink != 1)
+        throw Failure{"E_PROBE_TOKEN", 0};
+    char bytes[66]{};
+    const auto count = ::read(file.get(), bytes, sizeof(bytes));
+    if (count != 64 && !(count == 65 && bytes[64] == '\n'))
+        throw Failure{"E_PROBE_TOKEN", 0};
+    const std::string_view value(bytes, 64);
+    if (!std::all_of(value.begin(), value.end(), [](char c) {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        })) throw Failure{"E_PROBE_TOKEN", 0};
+    return std::string(value);
+}
 
 class RuntimeGroupReset {
   public:
@@ -168,7 +208,22 @@ int main(int argc, char** argv) {
     // installed systemd unit passes no flag and always starts local admin.
     const bool lifecycle_probe = argc == 2 && std::string_view(argv[1]) == "--lifecycle-probe";
     const bool lifecycle_only = argc == 2 && std::string_view(argv[1]) == "--lifecycle-only";
-    if (argc != 1 && !lifecycle_probe && !lifecycle_only) {
+    const bool owned_probe = argc == 5 &&
+        std::string_view(argv[1]) == "--owned-mtls-probe";
+    std::uint16_t owned_origin_port = 0;
+    if (owned_probe) {
+        const std::string_view text(argv[3]);
+        unsigned parsed_port = 0;
+        const auto parsed = std::from_chars(text.data(), text.data() + text.size(), parsed_port);
+        if (!canonical_id(argv[2]) || parsed.ec != std::errc{} ||
+            parsed.ptr != text.data() + text.size() || parsed_port == 0 ||
+            parsed_port > 65535 || (text.size() > 1 && text.front() == '0')) {
+            std::cerr << "MAPP_SERVICE_ERROR E_ARGUMENT\n";
+            return 2;
+        }
+        owned_origin_port = static_cast<std::uint16_t>(parsed_port);
+    }
+    if (argc != 1 && !lifecycle_probe && !lifecycle_only && !owned_probe) {
         std::cerr << "MAPP_SERVICE_ERROR E_ARGUMENT\n";
         return 2;
     }
@@ -192,7 +247,7 @@ int main(int argc, char** argv) {
         if (::pthread_sigmask(SIG_BLOCK, &signals, nullptr) != 0)
             throw Failure{"E_SIGNAL", 0};
 
-        const bool installed_mode = !lifecycle_probe && !lifecycle_only;
+        const bool installed_mode = !lifecycle_probe && !lifecycle_only && !owned_probe;
         gid_t admin_group_id = 0;
         if (installed_mode) {
             const auto* runtime_name = ::getenv("RUNTIME_DIRECTORY");
@@ -211,6 +266,10 @@ int main(int argc, char** argv) {
                                                 "E_STATE_DIR");
         auto runtime = directory_from_environment("RUNTIME_DIRECTORY", 0750, ::getegid(),
                                                   "E_RUNTIME_DIR");
+        if (owned_probe &&
+            (same_directory(state.get(), "/var/lib/mapp") ||
+             same_directory(runtime.get(), "/run/mapp")))
+            throw Failure{"E_PROBE_ENV", 0};
         RuntimeGroupReset runtime_group(runtime.get(), ::getegid());
         if (installed_mode) {
             // systemd owns StateDirectory under the stable primary mapp group.
@@ -245,20 +304,40 @@ int main(int argc, char** argv) {
             throw Failure{"E_LISTENER_STATE", 0};
         std::unique_ptr<mapp::service::AdminServer> admin;
         std::unique_ptr<mapp::service::ProjectAcl> probe_acl;
+        std::shared_ptr<mapp::service::ClientAuthRegistry> probe_clients;
+        std::unique_ptr<mapp::service::RemoteIngress> remote_ingress;
+        std::optional<File> probe_lease;
+        std::unique_ptr<mapp::Project> probe_writer;
+        std::shared_ptr<mapp::LiveHistory> probe_history;
         if (installed_mode) {
             // The installed service uses only its reviewed systemd runtime
             // directory and account. Its primary group remains mapp so
             // systemd leaves private StateDirectory ownership unchanged.
             admin = std::make_unique<mapp::service::AdminServer>(
                 runtime.get(), runtime_path, admin_group_id, "mapp-admin", state.get(),
-                ::getenv("STATE_DIRECTORY"), &listener);
+                ::getenv("STATE_DIRECTORY"), &listener, old_schema,
+                [&remote_ingress](std::string_view client_id) {
+                    return !remote_ingress || remote_ingress->close_client(client_id);
+                },
+                [&remote_ingress] {
+                    return remote_ingress ? remote_ingress->status()
+                                          : mapp::service::RemoteIngressStatus{};
+                });
             if (!admin->state_ready())
                 throw Failure{"E_STATE_DIR", 0};
+            // Normal installed Start remains denied until MAP-210 supplies a
+            // reviewed destination policy. The ingress object is still owned
+            // by this executable for live revocation/stop ordering.
+            remote_ingress = std::make_unique<mapp::service::RemoteIngress>(
+                admin->client_auth_registry(), listener);
         } else {
             probe_acl = std::make_unique<mapp::service::ProjectAcl>(
                 state.get(), ::getenv("STATE_DIRECTORY"), runtime.get(), budget);
             if (!probe_acl->ready())
                 throw Failure{"E_STATE_DIR", 0};
+            probe_clients = std::make_shared<mapp::service::ClientAuthRegistry>(
+                state.get(), old_schema);
+            if (!probe_clients->ready()) throw Failure{"E_STATE_DIR", 0};
         }
         // The ACL migration has durably published its new layout before the
         // schema is advanced. No admin socket can accept a command yet.
@@ -270,7 +349,49 @@ int main(int argc, char** argv) {
             if (error != mapp::service::AdminStartError::none)
                 throw Failure{mapp::service::admin_error_code(error), 0};
         }
-        if (lifecycle_probe) {
+        if (owned_probe) {
+            const std::string project_id(argv[2]);
+            const auto project_path = probe_acl->path(project_id);
+            if (project_path.empty()) throw Failure{"E_PROBE_PROJECT", 0};
+            const int lease = probe_acl->acquire_writer(project_id);
+            if (lease < 0) throw Failure{"E_PROBE_WRITER", 0};
+            probe_lease.emplace(lease);
+            probe_writer = std::make_unique<mapp::Project>(
+                project_path, mapp::Project::Open::existing);
+            if (probe_writer->id() != project_id)
+                throw Failure{"E_PROBE_PROJECT", 0};
+            const auto bearer = private_probe_token(argv[4]);
+            mapp::proxy::ListenerConfig config;
+            config.project_id = project_id;
+            config.generation = probe_writer->reserve_live_generation();
+            config.bind_address = "127.0.0.1";
+            config.service_internal_only = true;
+            config.port = 0;
+            config.connection_limit = (std::min)(std::size_t{8}, limits.connections);
+            config.idle_timeout = limits.idle;
+            config.intercept_timeout = limits.intercept;
+            config.intercept_queue_limit = limits.queued;
+            mapp::proxy::AccessConfig access;
+            access.project_id = project_id;
+            access.generation = config.generation;
+            access.bearer_token = bearer;
+            access.origins.push_back({"127.0.0.1", owned_origin_port});
+            config.forwarding_access = std::move(access);
+            mapp::proxy::ScopeConfig scope;
+            scope.project_id = project_id;
+            scope.generation = config.generation;
+            config.scope = scope;
+            probe_history = std::make_shared<mapp::LiveHistory>(*probe_writer, config.generation);
+            config.capture = probe_history;
+            if (!listener.start(config)) throw Failure{"E_PROBE_START", 0};
+            remote_ingress = std::make_unique<mapp::service::RemoteIngress>(
+                probe_clients, listener);
+            if (!remote_ingress->start(project_id, config.generation))
+                throw Failure{"E_PROBE_TLS", 0};
+            std::cout << "MAPP_SERVICE_READY schema=" << schema
+                      << " listener=owned-loopback port=" << remote_ingress->port()
+                      << " admin=disabled\n" << std::flush;
+        } else if (lifecycle_probe) {
             mapp::proxy::ListenerConfig config;
             config.project_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
             config.generation = 1;
@@ -298,6 +419,7 @@ int main(int argc, char** argv) {
             throw Failure{"E_SIGNAL", 0};
         if (admin)
             admin->stop_ingress();
+        if (remote_ingress) remote_ingress->stop();
         const auto outcome = listener.stop(lifecycle_probe ? std::chrono::milliseconds(1500)
                                                             : limits.drain);
         const bool admin_clean = !admin || admin->stop();

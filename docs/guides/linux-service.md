@@ -1,4 +1,4 @@
-# Installed Linux service and project control (MAP-205–208 and MAP-211)
+# Installed Linux service and project control (MAP-205–209 and MAP-211)
 
 The `mapp-proxy-service` Debian package installs `/usr/sbin/mapp_proxyd`
 and `/usr/lib/systemd/system/mapp-proxyd.service`. It creates a dedicated
@@ -27,7 +27,7 @@ status. A numeric GID alias, nested group or remote NSS group grants no access. 
 is not an implicit admin. A proxy token or client certificate cannot authorize
 this separate socket. Remote administration is disabled.
 
-The journal reports `MAPP_SERVICE_READY schema=3 listener=stopped admin=ready`
+The journal reports `MAPP_SERVICE_READY schema=4 listener=stopped admin=ready`
 after validating the directories, exclusive service lock, schema and socket.
 `systemctl stop mapp-proxyd` sends SIGTERM; the process stops admin access and
 calls the proxy listener's bounded stop. It reports `MAPP_SERVICE_STOP` on a
@@ -75,8 +75,8 @@ typed results. The bounded in-memory event ring can discard old projections
 without hiding a gap.
 
 Project `Start` and `Stop` first check the current operator grant. They continue
-to return `E_POLICY_UNAVAILABLE` after authorization because MAP-209 and
-MAP-210 have not supplied remote client identity and destination policy. An
+to return `E_POLICY_UNAVAILABLE` after authorization because MAP-210 has not
+supplied an installed remote destination policy. An
 unknown project or revoked operator returns `E_ACCESS_DENIED` before any old
 receipt is considered. Neither outcome opens a data listener.
 The bounded in-memory command receipt key is the peer UID, project ID, session
@@ -247,6 +247,68 @@ process/schema, ACL and protocol behavior without systemd; they do not replace t
 clean installed Debian VM test. Windows and macOS continue building the
 existing Qt-free core, with no service package for those platforms yet.
 
+## Project-bound client certificates (MAP-209 controlled gate)
+
+Version `0.5.0` advances service state to schema 4. Under the existing service
+lock it creates the private `trust/client-auth/clients.v1` registry before
+publishing that schema. A schema-4 reader requires a valid registry; an older
+schema-3 binary refuses the upgraded state. The registry stores public
+certificate identifiers, their unique project binding, enrollment receipts
+and durable revocation tombstones. It stores no client private key, bearer
+token, caller path or captured message. The inbound CA at
+`trust/client-auth/inbound-ca.pem`, the server leaf and key at
+`trust/listener-server/`, and the inspection CA remain separate private roles.
+
+An authenticated local operator with the current project `operate` grant may
+send these `MAPP/2` commands on the existing restricted Unix socket, with
+generation zero and a canonical project ID:
+
+| Command | Argument | Result |
+| --- | --- | --- |
+| `BeginClientEnroll` | `1:<32-hex transaction>:<public PEM byte count>:<SHA-256>` | Starts a bounded volatile public-cert transaction. |
+| `ChunkClientEnroll` | `<transaction>:<contiguous offset>:<canonical base64 bytes>` | Adds a public-cert chunk; an exact duplicate is idempotent. |
+| `CommitClientEnroll` | `<transaction>` | Durably binds one verified client certificate to this project and returns its 64-hex identity. |
+| `RevokeClient` | `<64-hex identity>` | Durably tombstones that identity, then waits for matching ingress and listener sessions to close before success. |
+| `ClientIngressStatus` | `-` | Returns only bounded, redacted connection and denial counts to a current project reader. |
+
+Each packet remains at most 4096 ASCII bytes. A public chain is at most
+32768 bytes, a decoded chunk at most 2048 bytes, and pending transactions
+are bounded by count, total bytes, project/UID and an idle deadline. Private
+key blocks, malformed tails, noncanonical encodings, conflicting replays and
+cross-project use fail closed. `CommitClientEnroll` has a durable operation
+receipt for a lost acknowledgement across restart; `RevokeClient` retries
+the same durable command ID and repeats both close barriers. A revoked or
+ungranted operator cannot retrieve a prior receipt. A close-barrier failure
+returns `E_CLOSE_PENDING` while the durable deny remains in force.
+
+The Linux ingress requires a valid server certificate for `localhost` and
+`127.0.0.1`, TLS 1.2 or newer, explicit client certificate verification and
+the current project enrollment. The client leaf requires CA:false,
+digitalSignature and clientAuth; the inbound CA must be CA:true with
+keyCertSign. Issuer, serial and public-key identity must be unique; renewal
+uses a new key. Current trust, certificate validity and tombstone state are
+rechecked at request/stream admission and before origin writes. Active
+revocation, expiry or inbound trust removal closes matching connections.
+The internal proxy listener admits only an in-process, one-use, server-derived
+principal and still applies its bearer, scope and origin rules. Pending
+handshakes and admitted bridges share one per-project connection cap; the
+listener separately counts admitted backend sessions under that cap. Only
+HTTP/1.1 is advertised on the outer TLS ingress. HTTP/1.1 forwarding,
+CONNECT, WebSocket and inspected HTTP/2 inside CONNECT have controlled
+owned-target coverage; direct outer HTTP/2 is unsupported.
+
+Normal systemd startup still opens no TCP data listener, and normal project
+`Start` remains denied until MAP-210 supplies the installed destination
+policy. `--owned-mtls-probe` is an explicit loopback-only, private-state
+executable test mode: it pins one operator-selected owned origin at
+`127.0.0.1`, reads a private token file, and never accepts the real installed
+state/runtime directories. It is not a remotely accessible service mode.
+The native service host exercises live local admin revocation against active
+HTTP, CONNECT, WebSocket and nested HTTP/2 traffic. The package executable
+probe establishes the binary's mTLS forwarding and persisted history on
+owned fictional traffic. Installed upgrade/rollback and remote service
+acceptance require their separate replay and later roadmap gates.
+
 ## Resource limits and measurements
 
 MAP-211 reserves equal, non-borrowable partitions. The first active listener
@@ -359,8 +421,9 @@ headers, 16-byte retention, a 24-byte spool, 2 s idle, 1 s queue wait and
   an excess connection refused, B completed a request. After two idle
   expiries A served a fresh request. Only those two requests reached the
   fictional origin. No port was published. These are operator-controlled
-  connections to the native service components. Direct remote mTLS ingress
-  and installed package acceptance remain MAP-209, MAP-210 and MAP-213.
+  connections to the native service components. The separate controlled
+  MAP-209 mTLS ingress is described above; installed remote destination
+  policy and final package acceptance remain MAP-210 and MAP-213.
 
 The owned `proxy_ws_resources` check uses the same small service budget with
 an authorized echo client. It verifies full 20-byte WebSocket forwarding with
