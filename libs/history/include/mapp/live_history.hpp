@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mapp/live_exchange.hpp"
+#include "mapp/project.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -49,6 +50,10 @@ class LiveHistory final : public LiveCapture {
     // Freeze all retained rows, independent of any prior filtered view.
     // In-flight exchanges make freezing fail rather than imply completion.
     [[nodiscard]] LiveRevision freeze();
+    [[nodiscard]] Project::ReplayIntentResult reserve_replay_intent(
+        std::string_view command_id, std::uint64_t source_id);
+    [[nodiscard]] std::optional<Project::ReplayIntentReceipt> replay_intent(
+        std::string_view command_id) const;
 
   private:
     Project& project_;

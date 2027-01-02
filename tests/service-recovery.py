@@ -74,7 +74,7 @@ def main(binary, probe, specimen):
         journal = Path(str(file) + "-journal")
         assert interrupted.returncode == 86 and journal.is_file(), interrupted
         assert stat.S_IMODE(journal.stat().st_mode) == 0o600
-        assert int.from_bytes(file.read_bytes()[60:64], "big") == 13
+        assert int.from_bytes(file.read_bytes()[60:64], "big") == 14
         assert file.stat().st_ino == identity.st_ino
         before = (sha256(file.read_bytes()).digest(), sha256(journal.read_bytes()).digest())
         duplicate = state / "project-duplicate.mapp"
@@ -89,7 +89,7 @@ def main(binary, probe, specimen):
             assert not journal.exists(), "SQLite rolled back the hot journal"
             assert file.stat().st_ino == identity.st_ino
             with sqlite3.connect(f"file:{file}?mode=ro", uri=True) as db:
-                assert db.execute("PRAGMA user_version").fetchone() == (13,)
+                assert db.execute("PRAGMA user_version").fetchone() == (14,)
                 assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
                 assert db.execute("SELECT id FROM project").fetchone() == (project,)
             with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
@@ -113,7 +113,7 @@ def main(binary, probe, specimen):
         wal.chmod(0o600)
         denied(binary, runtime, state, group)
         wal.unlink()
-    print("Registered v9 hot-journal rollback, v13 upgrade, restart and unsafe-sidecar denial passed.")
+    print("Registered v9 hot-journal rollback, v14 upgrade, restart and unsafe-sidecar denial passed.")
 
 
 if __name__ == "__main__":

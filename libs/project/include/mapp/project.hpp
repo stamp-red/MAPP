@@ -123,7 +123,7 @@ class Project {
     // callers may explicitly reopen a current-schema project for inspection.
     enum class Open { initialize, existing, read_only };
     // Version 10 is a frozen unsupported-future compatibility specimen.
-    static constexpr int schema_version = 13;
+    static constexpr int schema_version = 14;
     // Refuse an active ID before committing any migration, including copies of an open file.
     // A service may supply a newly generated canonical ID only when creating a
     // fresh project. Existing projects can never be relabeled through this API.
@@ -183,6 +183,21 @@ class Project {
     // is bounded on disk, and assigns monotonic project-scoped IDs.
     [[nodiscard]] LiveAdmission begin_live(LiveExchangeStart request,
                                             std::size_t capacity);
+    enum class ReplayIntentState { reserved, linked, outcome_unknown, conflict, source_unavailable };
+    struct ReplayIntentResult {
+        ReplayIntentState state = ReplayIntentState::conflict;
+        std::uint64_t exchange_id = 0;
+    };
+    struct ReplayIntentReceipt {
+        std::uint64_t source_id = 0;
+        std::uint64_t exchange_id = 0;
+    };
+    [[nodiscard]] std::optional<ReplayIntentReceipt> replay_intent(
+        std::string_view command_id) const;
+    // Reserve a command before any origin application byte. An unlinked retry
+    // is deliberately uncertain: callers must not infer that sending is safe.
+    [[nodiscard]] ReplayIntentResult reserve_replay_intent(
+        std::string_view command_id, std::uint64_t source_id);
     // Allocate a project-wide generation even when the prior listener had no
     // requests or all earlier journal rows were evicted.
     [[nodiscard]] std::uint64_t reserve_live_generation();

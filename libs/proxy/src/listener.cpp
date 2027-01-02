@@ -294,6 +294,45 @@ bool valid_capture_source_label(std::string_view label) {
                        [](unsigned char c) { return c >= 0x21 && c <= 0x7e; });
 }
 
+bool lower_hex(std::string_view value, std::size_t size) {
+    return value.size() == size &&
+        std::all_of(value.begin(), value.end(), [](unsigned char c) {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        });
+}
+
+std::string sha256_hex(std::string_view bytes) {
+    unsigned char digest[EVP_MAX_MD_SIZE]{};
+    unsigned int length = 0;
+    if (EVP_Digest(bytes.data(), bytes.size(), digest, &length, EVP_sha256(), nullptr) != 1 ||
+        length != 32)
+        throw std::runtime_error("Could not hash replay body");
+    constexpr char hex[] = "0123456789abcdef";
+    std::string output;
+    output.reserve(64);
+    for (unsigned index = 0; index < length; ++index) {
+        output.push_back(hex[digest[index] >> 4]);
+        output.push_back(hex[digest[index] & 15]);
+    }
+    return output;
+}
+
+bool replay_headers_match(const http::fields& fields, const ReplayPermit& permit) {
+    std::size_t index = 0;
+    for (const auto& field : fields) {
+        if (field.name() == http::field::proxy_authorization)
+            continue;
+        if (index >= permit.headers.size()) return false;
+        const auto& expected = permit.headers[index++];
+        if (lower_ascii(std::string_view(field.name_string().data(),
+                                         field.name_string().size())) !=
+                lower_ascii(expected.name) ||
+            std::string_view(field.value().data(), field.value().size()) != expected.value)
+            return false;
+    }
+    return index == permit.headers.size();
+}
+
 std::vector<mapp::LiveHeader> capture_headers(const http::fields& fields) {
     std::vector<mapp::LiveHeader> headers;
     for (const auto& field : fields) {
@@ -719,6 +758,8 @@ struct Session : std::enable_shared_from_this<Session> {
     std::optional<mapp::LiveOutcome> pause_failure_outcome;
     ScopePhase intercept_phase = ScopePhase::request;
     std::shared_ptr<const AccessGate> access;
+    std::optional<ReplayPermit> replay_permit;
+    bool replay_used = false;
     std::shared_ptr<const ScopePolicy> scope;
     std::shared_ptr<const RewritePolicy> rewrite;
     std::shared_ptr<mapp::LiveCapture> capture;
@@ -746,6 +787,7 @@ struct Session : std::enable_shared_from_this<Session> {
     bool auto_rewrite_body = false;
     bool auto_body_required = false;
     bool auto_body_staged = false;
+    bool replay_body_preparing = false;
     std::string source_body;
     std::string staged_body;
     std::vector<mapp::LiveHeader> origin_response_headers;
@@ -834,6 +876,8 @@ struct Session : std::enable_shared_from_this<Session> {
     void read_prepared_body();
     bool start_auto_body(ScopePhase phase);
     void finish_auto_body();
+    void start_replay_body();
+    void finish_replay_body();
     void write_prepared_request_body();
     void write_prepared_response_body();
     void connect_origin();
@@ -1242,6 +1286,13 @@ struct Run : ServiceBudget::Source, std::enable_shared_from_this<Run> {
     const std::uint64_t generation;
     const bool service_internal_only;
     std::shared_ptr<const AccessGate> access;
+    std::optional<AccessConfig> replay_access_template;
+    struct PendingReplay {
+        ReplayPermit permit;
+        std::shared_ptr<const AccessGate> gate;
+        std::chrono::steady_clock::time_point expires;
+    };
+    std::optional<PendingReplay> pending_replay; // worker only; at most one.
     std::shared_ptr<const ScopePolicy> scope;
     std::shared_ptr<const RewritePolicy> rewrite;
     std::optional<UpstreamConfig> upstream_config;
@@ -1325,6 +1376,8 @@ struct Run : ServiceBudget::Source, std::enable_shared_from_this<Run> {
           capture(config.capture), capture_source_label(config.capture_source_label),
           ws_retain_payload(config.websocket_retain_payload),
           connection_limit(config.connection_limit), idle_timeout(config.idle_timeout) {
+        if (config.forwarding_access)
+            replay_access_template = *config.forwarding_access;
         if (config.forwarding_access && !config.forwarding_access->tls_inspection.empty()) {
             inspection_ca = config.inspection_ca;
             inspection_lease.emplace(inspection_ca->acquire_listener_lease());
@@ -1343,6 +1396,23 @@ struct Run : ServiceBudget::Source, std::enable_shared_from_this<Run> {
         context.stop();
         if (worker.joinable())
             worker.join();
+    }
+
+    std::optional<PendingReplay> take_replay(std::string_view credential) {
+        if (!pending_replay) return std::nullopt;
+        if (std::chrono::steady_clock::now() >= pending_replay->expires) {
+            pending_replay.reset();
+            return std::nullopt;
+        }
+        constexpr std::string_view prefix = "Bearer ";
+        const auto& token = pending_replay->permit.token;
+        if (credential.size() != prefix.size() + token.size() ||
+            credential.substr(0, prefix.size()) != prefix ||
+            CRYPTO_memcmp(credential.data() + prefix.size(), token.data(), token.size()) != 0)
+            return std::nullopt;
+        auto admitted = std::move(pending_replay);
+        pending_replay.reset();
+        return admitted;
     }
 
     bool admit_session(tcp::socket socket,
@@ -2132,7 +2202,8 @@ void H2Stream::on_request_headers(detail::H2Wire::Event event) {
         close();
         return;
     }
-    if (auto run = session->owner.lock()) rewrite = run->rewrite;
+    if (!session->replay_permit)
+        if (auto run = session->owner.lock()) rewrite = run->rewrite;
     std::string method, scheme, authority, path, host;
     bool regular_seen = false;
     std::size_t method_count = 0, scheme_count = 0, authority_count = 0, path_count = 0;
@@ -2227,6 +2298,17 @@ void H2Stream::on_request_headers(detail::H2Wire::Event event) {
         // received H2 regular-header evidence above remains unchanged.
         request->set(http::field::host, authority);
         request_ended = event.end_stream;
+        if (session->replay_permit &&
+            (session->replay_used || session->replay_permit->protocol != "HTTP/2" ||
+             method != session->replay_permit->method ||
+             path != session->replay_permit->target ||
+             authority != session->replay_permit->host ||
+             !request_ended || session->replay_permit->body_size != 0 ||
+             session->replay_permit->body_sha256 != sha256_hex("") ||
+             !replay_headers_match(request->base(), *session->replay_permit))) {
+            reject(403);
+            return;
+        }
         if (request_ended && declared_content_length(*original_request).value_or(0) != 0) {
             reject(400);
             return;
@@ -2554,6 +2636,11 @@ bool H2Stream::admit_capture() {
     auto session = connection ? connection->session.lock() : nullptr;
     if (!session || closed)
         return false;
+    if (session->replay_permit &&
+        (!session->capture || !capture_allowed || session->replay_used)) {
+        reject(403);
+        return false;
+    }
     if (!session->capture || !capture_allowed)
         return true;
     try {
@@ -2563,6 +2650,11 @@ bool H2Stream::admit_capture() {
         start.connection_id = static_cast<std::uint64_t>(session->id);
         start.client_stream_id = static_cast<std::uint32_t>(client_id);
         start.source_label = session->capture_source_label;
+        if (session->replay_permit) {
+            start.source_label = "replay";
+            start.replay_of = session->replay_permit->source_exchange_id;
+            start.replay_command_id = session->replay_permit->command_id;
+        }
         start.protocol = "HTTP/2";
         start.origin_protocol = mapp::LiveHopProtocol::unknown;
         start.origin_stream_id = 0;
@@ -2578,6 +2670,7 @@ bool H2Stream::admit_capture() {
         if (admitted == 0)
             throw std::runtime_error("Capture admission returned no ID");
         exchange_id = admitted;
+        if (session->replay_permit) session->replay_used = true;
         return true;
     } catch (...) {
         note_capture_failure(true);
@@ -4810,8 +4903,53 @@ void Session::finish_auto_body() {
     }
 }
 
+void Session::start_replay_body() {
+    if (!replay_permit || !replay_used || !request_parser || !request ||
+        replay_permit->body_size > (std::min)(body_limit, std::size_t{64 * 1024}) ||
+        request->chunked() || !trailer_names.empty()) {
+        send_error(http::status::unprocessable_entity);
+        return;
+    }
+    intercept_phase = ScopePhase::request;
+    body_preparing = true;
+    body_ready = false;
+    replay_body_preparing = true;
+    source_body.clear();
+    staged_body.clear();
+    try {
+        source_body.reserve(replay_permit->body_size);
+        read_prepared_body();
+    } catch (...) {
+        replay_body_preparing = false;
+        send_error(http::status::service_unavailable);
+    }
+}
+
+void Session::finish_replay_body() {
+    if (!replay_body_preparing || !replay_permit || !body_ready) return;
+    replay_body_preparing = false;
+    try {
+        if (source_body.size() != replay_permit->body_size ||
+            sha256_hex(source_body) != replay_permit->body_sha256) {
+            send_error(http::status::forbidden);
+            return;
+        }
+    } catch (...) {
+        send_error(http::status::service_unavailable);
+        return;
+    }
+    request->content_length(staged_body.size());
+    if (inspection_active) {
+        if (origin_tls_ready) write_origin_request();
+        else connect_inspected_origin();
+    } else {
+        connect_origin();
+    }
+}
+
 void Session::read_prepared_body() {
-    if (closed || (!intercept_id && !auto_rewrite_body) || !body_preparing)
+    if (closed || (!intercept_id && !auto_rewrite_body && !replay_body_preparing) ||
+        !body_preparing)
         return;
     const bool is_request = intercept_phase == ScopePhase::request;
     if (!is_request && origin_h2) {
@@ -4864,6 +5002,7 @@ void Session::read_prepared_body() {
         else
             capture_received_response(*response, true);
         if (auto_rewrite_body) finish_auto_body();
+        if (replay_body_preparing) finish_replay_body();
         return;
     }
     auto self = shared_from_this();
@@ -4874,7 +5013,8 @@ void Session::read_prepared_body() {
         with_client_stream([&](auto& stream) {
             http::async_read_some(stream, client_buffer, *request_parser,
                 [self](const ErrorCode& error, std::size_t) {
-                    if (self->closed || (!self->intercept_id && !self->auto_rewrite_body) ||
+                    if (self->closed || (!self->intercept_id && !self->auto_rewrite_body &&
+                                         !self->replay_body_preparing) ||
                         !self->body_preparing)
                         return;
                     const auto size = self->request_bytes.size() -
@@ -4964,7 +5104,8 @@ void Session::read_request() {
     if (closed)
         return;
     if (!remote_current()) { close(); return; }
-    if (auto run = owner.lock()) rewrite = run->rewrite;
+    if (!replay_permit)
+        if (auto run = owner.lock()) rewrite = run->rewrite;
     authorized_request.reset();
     trailer_names.clear();
     outbound_trailers.clear();
@@ -5003,6 +5144,7 @@ void Session::read_request() {
 
 void Session::handle_request_header() {
     if (!remote_current()) { close(); return; }
+    if (replay_permit) { send_error(http::status::forbidden); return; }
     const auto& header = request_parser->get();
     if (header.version() != 11 || !unambiguous_framing(header) ||
         unsafe_connection_nominations(header.base())) {
@@ -5053,6 +5195,27 @@ void Session::handle_request_header() {
         return;
     }
     const auto target = std::string_view(header.target().data(), header.target().size());
+    if (credentials.size() == 1) {
+        if (auto run = owner.lock()) {
+            if (auto replay = run->take_replay(credentials.front())) {
+                replay_permit = std::move(replay->permit);
+                access = std::move(replay->gate);
+                rewrite.reset(); // The editor confirms the final bytes, not auto rules.
+                const bool outer_ok = is_connect
+                    ? replay_permit->scheme == "https" && target == replay_permit->host &&
+                      host == replay_permit->host && !websocket_upgrade
+                    : replay_permit->scheme == "http" &&
+                      replay_permit->protocol == "HTTP/1.1" && !websocket_upgrade &&
+                      std::string_view(header.method_string().data(),
+                                       header.method_string().size()) == replay_permit->method &&
+                      target == replay_permit->target && host == replay_permit->host &&
+                      !header.chunked() &&
+                      declared_content_length(header).value_or(0) == replay_permit->body_size &&
+                      replay_headers_match(header.base(), *replay_permit);
+                if (!outer_ok) { send_error(http::status::forbidden); return; }
+            }
+        }
+    }
     std::string normalized_target;
     if (websocket_upgrade && target.size() >= 5 &&
         lower_ascii(target.substr(0, 5)) == "ws://") {
@@ -5078,6 +5241,10 @@ void Session::handle_request_header() {
             send_error(http::status::forbidden);
             break;
         }
+        return;
+    }
+    if (replay_permit && is_connect && authorized.connect_mode != ConnectMode::inspect) {
+        send_error(http::status::forbidden);
         return;
     }
 
@@ -5172,6 +5339,10 @@ bool Session::admit_capture() {
     try {
         request_original_metadata = std::make_unique<Request>();
         request_original_metadata->base() = request->base();
+        if (replay_permit && (!capture || !capture_allowed || replay_used)) {
+            send_error(http::status::forbidden);
+            return false;
+        }
         if (!capture || !capture_allowed)
             return true;
         mapp::LiveExchangeStart start;
@@ -5179,6 +5350,11 @@ bool Session::admit_capture() {
         start.generation = generation;
         start.connection_id = static_cast<std::uint64_t>(id);
         start.source_label = capture_source_label;
+        if (replay_permit) {
+            start.source_label = "replay";
+            start.replay_of = replay_permit->source_exchange_id;
+            start.replay_command_id = replay_permit->command_id;
+        }
         start.protocol = "HTTP/1.1";
         start.origin_protocol = origin_h2 ? mapp::LiveHopProtocol::http_2
                                           : mapp::LiveHopProtocol::http_1_1;
@@ -5196,6 +5372,7 @@ bool Session::admit_capture() {
         if (admitted == 0)
             throw std::runtime_error("Capture did not return an exchange ID");
         exchange_id = admitted;
+        if (replay_permit) replay_used = true;
         capture_gap = false;
         return true;
     } catch (...) {
@@ -5343,6 +5520,7 @@ void Session::finish_request() {
         request->base().erase(http::field::expect);
     strip_hop_by_hop(request->base());
     request->keep_alive(false); // One authorized origin connection per request.
+    if (replay_permit) { start_replay_body(); return; }
     std::optional<Request::header_type> before_rule_headers;
     if (!apply_rewrite_headers(*request, rewrite.get(), RewriteTarget::request_header,
                                project_id, generation,
@@ -5670,7 +5848,8 @@ void Session::read_inspected_request() {
         close();
         return;
     }
-    if (auto run = owner.lock()) rewrite = run->rewrite;
+    if (!replay_permit)
+        if (auto run = owner.lock()) rewrite = run->rewrite;
     trailer_names.clear();
     outbound_trailers.clear();
     generated_continue = false;
@@ -5708,6 +5887,7 @@ void Session::read_inspected_request() {
 
 void Session::handle_inspected_header() {
     if (!remote_current()) { close(); return; }
+    if (replay_permit && replay_used) { send_error(http::status::forbidden); return; }
     const auto& header = request_parser->get();
     if (header.version() != 11 || header.method() == http::verb::connect ||
         !unambiguous_framing(header) || unsafe_connection_nominations(header.base())) {
@@ -5751,6 +5931,17 @@ void Session::handle_inspected_header() {
         return;
     }
     const auto target = std::string_view(header.target().data(), header.target().size());
+    if (replay_permit &&
+        (replay_permit->protocol != "HTTP/1.1" || websocket_upgrade ||
+         std::string_view(header.method_string().data(),
+                          header.method_string().size()) != replay_permit->method ||
+         target != replay_permit->target || host != replay_permit->host ||
+         !credentials.empty() || header.chunked() ||
+         declared_content_length(header).value_or(0) != replay_permit->body_size ||
+         !replay_headers_match(header.base(), *replay_permit))) {
+        send_error(http::status::forbidden);
+        return;
+    }
     const auto inner =
         access->authorize_inspected_http(*authorized_request, credentials, target, host);
     if (!inner) {
@@ -5836,6 +6027,7 @@ void Session::finish_inspected_request() {
         request->base().erase(http::field::expect);
     strip_hop_by_hop(request->base());
     request->keep_alive(false);
+    if (replay_permit) { start_replay_body(); return; }
     std::optional<Request::header_type> before_rule_headers;
     if (!apply_rewrite_headers(*request, rewrite.get(), RewriteTarget::request_header,
                                project_id, generation,
@@ -7122,6 +7314,73 @@ Listener::~Listener() noexcept {
             // Owned sockets still close when Run is destroyed.
         }
     }
+}
+
+bool Listener::reserve_replay(ReplayPermit permit) {
+    if (!valid_project_id(permit.project_id) || permit.generation == 0 ||
+        permit.source_exchange_id == 0 || !lower_hex(permit.command_id, 32) ||
+        !lower_hex(permit.token, 64) || !lower_hex(permit.body_sha256, 64) ||
+        permit.body_size > 64 * 1024 ||
+        (permit.scheme != "http" && permit.scheme != "https") ||
+        (permit.protocol != "HTTP/1.1" && permit.protocol != "HTTP/2") ||
+        (permit.protocol == "HTTP/2" && (permit.scheme != "https" || permit.body_size != 0)) ||
+        permit.method.empty() || permit.method == "CONNECT" ||
+        permit.method.size() > 32 || permit.target.empty() ||
+        permit.target.size() > 8192 || permit.target.find("[redacted]") != std::string::npos ||
+        permit.host.empty() || permit.host.size() > 512 || permit.headers.size() > 64)
+        return false;
+    for (const auto& header : permit.headers) {
+        if (header.name.empty() || header.name.size() > 128 || header.value.size() > 8192 ||
+            header.value == "[redacted]" ||
+            lower_ascii(header.name) == "proxy-authorization" ||
+            header.name.find_first_of("\r\n:") != std::string::npos ||
+            header.value.find_first_of("\r\n") != std::string::npos)
+            return false;
+    }
+    std::shared_ptr<Run> run;
+    { std::lock_guard lock(impl_->state_mutex); run = impl_->run; }
+    if (!run || run->project_id != permit.project_id ||
+        run->generation != permit.generation || run->service_internal_only || !run->capture)
+        return false;
+    auto accepted = std::make_shared<bool>(false);
+    return run->intercept_on_worker([accepted, permit = std::move(permit)](Run& owned) mutable {
+        if (owned.pending_replay &&
+            std::chrono::steady_clock::now() >= owned.pending_replay->expires)
+            owned.pending_replay.reset();
+        if (!owned.accepting || !owned.replay_access_template || owned.pending_replay)
+            return;
+        auto config = *owned.replay_access_template;
+        config.bearer_token = permit.token;
+        auto gate = std::make_shared<AccessGate>(config);
+        if (!gate->configured()) return;
+        owned.pending_replay.emplace(Run::PendingReplay{
+            std::move(permit), std::move(gate),
+            std::chrono::steady_clock::now() + std::chrono::seconds(15)});
+        *accepted = true;
+    }) && *accepted;
+}
+
+bool Listener::cancel_replay(std::string_view command_id) {
+    if (!lower_hex(command_id, 32)) return false;
+    std::shared_ptr<Run> run;
+    { std::lock_guard lock(impl_->state_mutex); run = impl_->run; }
+    if (!run) return false;
+    auto cancelled = std::make_shared<bool>(false);
+    const std::string id(command_id);
+    return run->intercept_on_worker([cancelled, id](Run& owned) {
+        if (owned.pending_replay && owned.pending_replay->permit.command_id == id) {
+            owned.pending_replay.reset();
+            *cancelled = true;
+        }
+        std::vector<std::shared_ptr<Session>> matching;
+        for (const auto& [_, session] : owned.sessions)
+            if (session->replay_permit && session->replay_permit->command_id == id)
+                matching.push_back(session);
+        for (const auto& session : matching) {
+            session->close();
+            *cancelled = true;
+        }
+    }) && *cancelled;
 }
 
 StartResult Listener::start(const ListenerConfig& requested) {

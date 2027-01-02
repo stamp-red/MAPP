@@ -269,7 +269,7 @@ The self-hosted Linux service has a [separate S1 acceptance and deployment gate]
 - [x] [MAP-190] **M3** · Add ws and wss relay, live conversation history and message interception. Retain direction, connection, message order, original and transmitted content, and transport limitations.
 - [x] [MAP-191] **M3** · Add per-project upstream routing, DNS overrides, timeouts, upstream authentication and client certificate selection using established libraries and platform credential storage. [Upstream contract](docs/proxy-upstream.md)
 - [x] [MAP-192] **M3** · Provide project-local match-and-replace rules for requests, responses and WebSocket messages with explicit scope, validation, preview and undoable configuration. [Local rules and acceptance](docs/proxy-match-replace.md)
-- [ ] [MAP-193] **M3** · Connect Proxy history to a manual request editor with send, cancel, protocol selection and response comparison. Preserve the selected cookies and headers and make repeat submissions deliberate.
+- [x] [MAP-193] **M3** · Connect Proxy history to a manual request editor with send, cancel, protocol selection and response comparison. Preserve the selected cookies and headers and make repeat submissions deliberate. [Local replay acceptance](docs/proxy-replay.md)
 - [ ] [MAP-194] **M3** · Integrate proxy controls with the settings registry. Show stopped, forwarding and intercepting states, define startup defaults and preserve an actionable recovery path for invalid settings.
 
 #### Verification and distribution readiness

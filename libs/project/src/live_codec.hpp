@@ -133,6 +133,17 @@ inline void sanitize(LiveExchange& row) {
     // only newly recorded HTTP/2 stream IDs require the exact HTTP/2 label.
     check(safe_text(row.start.source_label, 64) &&
           safe_text(row.start.protocol, 32) && safe_text(row.start.destination, 512));
+    const auto lower_hex = [](std::string_view value) {
+        return std::all_of(value.begin(), value.end(), [](unsigned char c) {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        });
+    };
+    check(row.start.replay_of == 0
+              ? row.start.replay_command_id.empty() && row.start.source_label != "replay"
+              : row.start.source_label == "replay" &&
+                    row.start.replay_command_id.size() == 32 &&
+                    lower_hex(row.start.replay_command_id) &&
+                    row.start.replay_of < row.id);
     const bool client_h2 = row.start.protocol == "HTTP/2";
     check(row.start.origin_protocol <= LiveHopProtocol::http_2 &&
           row.start.normalization <= LiveNormalization::h2_to_h1);
@@ -301,7 +312,7 @@ inline std::vector<unsigned char> encode(const LiveExchange& source) {
     auto row = source;
     sanitize(row);
     Encoder output;
-    for (unsigned char byte : std::string_view{"MXL3"})
+    for (unsigned char byte : std::string_view{"MXL4"})
         output.u8(byte);
     output.u64(row.id);
     output.text(row.start.project_id);
@@ -332,6 +343,8 @@ inline std::vector<unsigned char> encode(const LiveExchange& source) {
     output.u64(row.start.origin_stream_id);
     output.u8(static_cast<std::uint8_t>(row.start.origin_protocol));
     output.u8(static_cast<std::uint8_t>(row.start.normalization));
+    output.u64(row.start.replay_of);
+    output.text(row.start.replay_command_id);
     check(output.bytes.size() <= 256 * 1024);
     return output.bytes;
 }
@@ -340,7 +353,7 @@ inline LiveExchange decode(std::span<const unsigned char> bytes) {
     Decoder input(bytes);
     check(input.u8() == 'M' && input.u8() == 'X' && input.u8() == 'L');
     const auto version = input.u8();
-    check(version == '1' || version == '2' || version == '3');
+    check(version == '1' || version == '2' || version == '3' || version == '4');
     LiveExchange row;
     row.id = input.u64();
     row.start.project_id = input.text();
@@ -348,9 +361,11 @@ inline LiveExchange decode(std::span<const unsigned char> bytes) {
     row.start.connection_id = input.u64();
     row.start.source_label = input.text();
     row.start.protocol = input.text();
-    if (version != '3' && row.start.protocol != "HTTP/1.1") {
+    if (version == '1' || version == '2') {
+        if (row.start.protocol != "HTTP/1.1") {
         row.start.origin_protocol = LiveHopProtocol::unknown;
         row.start.normalization = LiveNormalization::unknown;
+        }
     }
     row.start.scheme = static_cast<LiveScheme>(input.u8());
     row.start.destination = input.text();
@@ -367,12 +382,12 @@ inline LiveExchange decode(std::span<const unsigned char> bytes) {
     row.outcome = static_cast<LiveOutcome>(input.u8());
     if (input.u8())
         row.duration_ms = std::bit_cast<double>(input.u64());
-    if (version == '2' || version == '3') {
+    if (version == '2' || version == '3' || version == '4') {
         const auto excluded = input.u8();
         check(excluded <= 1);
         row.response_capture_excluded = excluded == 1;
     }
-    if (version == '3') {
+    if (version == '3' || version == '4') {
         const auto client_stream = input.u64();
         const auto origin_stream = input.u64();
         check(client_stream <= std::numeric_limits<std::uint32_t>::max() &&
@@ -381,6 +396,10 @@ inline LiveExchange decode(std::span<const unsigned char> bytes) {
         row.start.origin_stream_id = static_cast<std::uint32_t>(origin_stream);
         row.start.origin_protocol = static_cast<LiveHopProtocol>(input.u8());
         row.start.normalization = static_cast<LiveNormalization>(input.u8());
+    }
+    if (version == '4') {
+        row.start.replay_of = input.u64();
+        row.start.replay_command_id = input.text();
     }
     check(input.offset == bytes.size());
     const auto original = row;

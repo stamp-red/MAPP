@@ -241,4 +241,16 @@ LiveRevision LiveHistory::freeze() {
     return project_.save_live(retained_);
 }
 
+Project::ReplayIntentResult LiveHistory::reserve_replay_intent(
+    std::string_view command_id, std::uint64_t source_id) {
+    std::lock_guard guard{mutex_};
+    return project_.reserve_replay_intent(command_id, source_id);
+}
+
+std::optional<Project::ReplayIntentReceipt> LiveHistory::replay_intent(
+    std::string_view command_id) const {
+    std::lock_guard guard{mutex_};
+    return project_.replay_intent(command_id);
+}
+
 } // namespace mapp

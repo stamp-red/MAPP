@@ -135,6 +135,7 @@ class DesktopProxyProductTest final : public QObject {
     void historyProjectionRolloverClearsEvictedSelection();
     void ownedWebSocketHistoryAndPrivacy();
     void ownedRulesUiAndWire();
+    void ownedReplayUiAndWire();
 };
 
 void DesktopProxyProductTest::connectClientsAndProfileCleanup() {
@@ -770,6 +771,118 @@ void DesktopProxyProductTest::ownedRulesUiAndWire() {
     QVERIFY(page->rulePreviewInput->toPlainText().isEmpty());
 }
 
+void DesktopProxyProductTest::ownedReplayUiAndWire() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    QVERIFY(privatePath(root.path(), true));
+    QFile secret(root.filePath("token"));
+    QVERIFY(secret.open(QIODevice::WriteOnly));
+    QCOMPARE(secret.write(token), qint64(64));
+    secret.close();
+    QVERIFY(privatePath(secret.fileName(), false));
+    OwnedOrigin origin;
+    QVERIFY(origin.listen());
+    Preferences prefs(root.filePath("settings.json"));
+    Workspace workspace(prefs);
+    QVERIFY(workspace.createProject(root.filePath("replay-a.db")));
+    workspace.findChild<QTabWidget*>("mainWorkspaceTabs")->setCurrentIndex(1);
+    auto* page = workspace.findChild<ProxyPage*>("proxyWorkspace");
+    QVERIFY(page);
+    page->bearerFile->setText(secret.fileName());
+    page->httpPort->setText(QString::number(origin.port()));
+    workspace.resize(1280, 900);
+    workspace.show();
+    page->start();
+    QTRY_VERIFY_WITH_TIMEOUT(page->state->text().startsWith("running"), 15000);
+    QCOMPARE(page->views->tabText(6), QString("Replay"));
+    QTcpSocket client;
+    client.connectToHost(QHostAddress::LocalHost, page->clientSession.port);
+    QTRY_COMPARE_WITH_TIMEOUT(client.state(), QAbstractSocket::ConnectedState, 5000);
+    const auto initial = request(origin.port(), "/owned-source?private=fictional",
+                                 "Cookie: original=fictional\r\nX-Repeat: selected\r\n");
+    QCOMPARE(client.write(initial), qint64(initial.size()));
+    client.flush();
+    QByteArray answer;
+    QTRY_VERIFY_WITH_TIMEOUT((answer += client.readAll()).contains("OWNED-OK"), 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(origin.received.size(), 1, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(page->history->rowCount() == 1 &&
+        page->history->item(0, 5)->text() == "complete", 10000);
+    page->history->setCurrentCell(0, 0);
+    page->openReplaySelected();
+    QCOMPARE(page->views->currentIndex(), 6);
+    QVERIFY(page->replayTarget->text().contains("?[redacted]"));
+    QVERIFY(page->replayState->text().contains("Cookie"));
+    QVERIFY(page->replayHeaders->toPlainText().contains("X-Repeat: selected"));
+    QVERIFY(!page->replayHeaders->toPlainText().contains("original=fictional"));
+    QVERIFY(!page->previewReplay());
+    QCOMPARE(origin.received.size(), 1);
+    page->cancelReplay();
+    QCOMPARE(origin.received.size(), 1);
+    QVERIFY(page->replaySource.isEmpty());
+    page->openReplaySelected();
+    const auto selected = QString("http://127.0.0.1:%1/owned-replayed?selected=fictional")
+                              .arg(origin.port());
+    page->replayTarget->setText(selected);
+    page->replayHeaders->setPlainText("Cookie: chosen=fictional\nX-Repeat: selected");
+    page->replayBodyConfirmed->setChecked(true);
+    QVERIFY(page->previewReplay());
+    QVERIFY(page->replayPreview->toPlainText().contains("chosen=fictional"));
+    auto* sendButton = page->findChild<QPushButton*>("proxyReplaySend");
+    QVERIFY(sendButton);
+    sendButton->click();
+    const auto firstCommand = page->replayCommandId;
+    QVERIFY(!firstCommand.isEmpty());
+    QVERIFY(!page->replayTerminal);
+    sendButton->click(); // Rapid second click must not issue a second command.
+    QCOMPARE(page->replayCommandId, firstCommand);
+    page->openReplaySelected(); // Selection during a pending send must retain its source.
+    QCOMPARE(page->replayCommandId, firstCommand);
+    QCOMPARE(page->replaySource.value("id").toInteger(), qint64(1));
+    QTRY_VERIFY_WITH_TIMEOUT(page->replayTerminal && page->replayLinkedId > 1, 15000);
+    QTRY_COMPARE_WITH_TIMEOUT(origin.received.size(), 2, 10000);
+    QCOMPARE(page->history->rowCount(), 2);
+    QVERIFY(origin.received.back().contains("GET /owned-replayed?selected=fictional HTTP/1.1"));
+    QVERIFY(origin.received.back().contains("Cookie: chosen=fictional\r\n"));
+    QVERIFY(origin.received.back().contains("X-Repeat: selected\r\n"));
+    QVERIFY(!origin.received.back().contains(token));
+    QVERIFY(!origin.received.back().toLower().contains("proxy-authorization"));
+    QVERIFY(page->replayState->text().contains("Original #1") &&
+            page->replayState->text().contains("linked exchange #2") &&
+            page->replayState->text().contains("replay response 200"));
+    QCOMPARE(page->history->item(1, 0)->data(Qt::UserRole).toJsonObject()
+                 .value("replay_of").toInteger(), qint64(1));
+    QVERIFY(page->replayHeaders->toPlainText().isEmpty());
+    page->replayHeaders->undo();
+    page->replayTarget->undo();
+    QVERIFY(page->replayHeaders->toPlainText().isEmpty());
+    QVERIFY(page->replayTarget->text().isEmpty());
+    if (const auto screenshot = qEnvironmentVariable("MAPP_TEST_REPLAY_SCREENSHOT");
+        !screenshot.isEmpty())
+        QVERIFY(workspace.grab().save(screenshot));
+    page->history->setCurrentCell(0, 0);
+    page->openReplaySelected();
+    page->replayTarget->setText(selected);
+    page->replayHeaders->setPlainText("Forwarded: for=198.51.100.1");
+    page->replayBodyConfirmed->setChecked(true);
+    sendButton->click();
+    QTRY_VERIFY_WITH_TIMEOUT(page->replayState->text().contains("rejected"), 10000);
+    QCOMPARE(origin.received.size(), 2);
+    QVERIFY(page->replayHeaders->toPlainText().isEmpty());
+    page->replayHeaders->undo();
+    QVERIFY(page->replayHeaders->toPlainText().isEmpty());
+    page->openReplaySelected();
+    page->replayHeaders->setPlainText("Cookie: another=fictional");
+    page->child.kill(); // Abnormal process exit must discard the private draft.
+    QTRY_COMPARE_WITH_TIMEOUT(page->child.state(), QProcess::NotRunning, 10000);
+    QVERIFY(page->replayHeaders->toPlainText().isEmpty());
+    page->replayHeaders->undo();
+    QVERIFY(page->replayHeaders->toPlainText().isEmpty());
+    QVERIFY(workspace.createProject(root.filePath("replay-b.db")));
+    QVERIFY(page->replaySource.isEmpty());
+    QVERIFY(page->replayHeaders->toPlainText().isEmpty());
+    QCOMPARE(origin.received.size(), 2);
+}
+
 void DesktopProxyProductTest::ownedClientKeyboardHistoryAndLifecycle() {
     QTemporaryDir root;
     QVERIFY(root.isValid());
@@ -809,13 +922,14 @@ void DesktopProxyProductTest::ownedClientKeyboardHistoryAndLifecycle() {
     QVERIFY(page && page->isVisible());
     auto* views = page->findChild<QTabWidget*>("proxyViews");
     QVERIFY(views);
-    QCOMPARE(views->count(), 6);
+    QCOMPARE(views->count(), 7);
     QCOMPARE(views->tabText(4), "Connect clients");
     QCOMPARE(views->tabText(0), "Intercept");
     QCOMPARE(views->tabText(1), "HTTP history");
     QCOMPARE(views->tabText(2), "WebSocket history");
     QCOMPARE(views->tabText(3), "Settings");
     QCOMPARE(views->tabText(5), "Rules");
+    QCOMPARE(views->tabText(6), "Replay");
     QVERIFY(page->findChild<QTableWidget*>("proxyWsHistory"));
     QVERIFY(!page->findChild<QCheckBox*>("proxyWsRetainPayload")->isChecked());
     page->findChild<QLineEdit*>("proxyBearerFile")->setText(secret);
