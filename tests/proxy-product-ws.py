@@ -120,13 +120,21 @@ class OwnedEcho:
     def __init__(self, tls: bool, compress: bool = False,
                  tls_role: str = "inspection_origin_valid",
                  subprotocol: str | None = None, burst: bool = False,
-                 response_padding: int = 0):
+                 response_padding: int = 0, response_padding_byte: bytes = b"z",
+                 response_header_size: int | None = None,
+                 response_split_tail: bool = False,
+                 response_preface: bytes = b"", response_interim: bytes = b""):
         self.tls = tls
         self.compress = compress
         self.tls_role = tls_role
         self.subprotocol = subprotocol
         self.burst = burst
         self.response_padding = response_padding
+        self.response_padding_byte = response_padding_byte
+        self.response_header_size = response_header_size
+        self.response_split_tail = response_split_tail
+        self.response_preface = response_preface
+        self.response_interim = response_interim
         self.burst_blocked = threading.Event()
         self.burst_frames = 0
         self.listener = socket.socket()
@@ -139,6 +147,7 @@ class OwnedEcho:
         self.accepts = 0
         self.handshakes = 0
         self.handshake_headers: queue.Queue[bytes] = queue.Queue()
+        self.response_headers: queue.Queue[bytes] = queue.Queue()
         self.messages: queue.Queue[tuple[int, bytes]] = queue.Queue()
         self.closes: queue.Queue[bytes] = queue.Queue()
         self.pongs: queue.Queue[bytes] = queue.Queue()
@@ -190,12 +199,28 @@ class OwnedEcho:
                     if negotiated_compression else b""
                 protocol = (f"Sec-WebSocket-Protocol: {self.subprotocol}\r\n".encode("ascii")
                             if self.subprotocol else b"")
-                padding = (b"X-Owned-Padding: " + b"z" * self.response_padding + b"\r\n"
-                           if self.response_padding else b"")
-                connection.sendall(b"HTTP/1.1 101 Switching Protocols\r\n"
-                                   b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
-                                   b"Sec-WebSocket-Accept: " + accept + b"\r\n" +
-                                   extension + protocol + padding + b"\r\n")
+                prefix = (b"HTTP/1.1 101 Switching Protocols\r\n"
+                          b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                          b"Sec-WebSocket-Accept: " + accept + b"\r\n" +
+                          extension + protocol)
+                padding_count = self.response_padding
+                if self.response_header_size is not None:
+                    padding_count = self.response_header_size - len(prefix) - \
+                        len(b"X-Owned-Padding: \r\n\r\n")
+                    assert padding_count >= 0
+                assert len(self.response_padding_byte) == 1
+                padding = (b"X-Owned-Padding: " +
+                           self.response_padding_byte * padding_count + b"\r\n"
+                           if padding_count else b"")
+                response = self.response_interim + prefix + padding + b"\r\n"
+                self.response_headers.put(response)
+                if self.response_split_tail:
+                    raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    for part in (response[:-3], response[-3:-1], response[-1:]):
+                        connection.sendall(part)
+                        time.sleep(0.02)
+                else:
+                    connection.sendall(response + self.response_preface)
                 opcode = 0
                 parts = bytearray()
                 compressed = False

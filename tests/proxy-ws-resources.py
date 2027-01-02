@@ -159,5 +159,100 @@ with tempfile.TemporaryDirectory(prefix="mapp-ws-resource-") as directory, \
             assert state["failed"] == 1 and rows(host, 0) == [], state
             assert padded.messages.empty()
 
+    # Parser-normalized fields can hide raw optional whitespace. Split the
+    # terminal CRLFCRLF across origin writes and reject the 748-byte wire
+    # header even though its parsed fields fit below the 512-byte ceiling.
+    with ws.OwnedEcho(False, response_padding=600,
+                      response_padding_byte=b" ", response_split_tail=True) as padded:
+        with e2e.ProductHost(padded.port_number, inspect_port=tls.port("https"),
+                             origin_ca=trust, ca_store=store, public_ca=ca,
+                             ws_limits=True) as host:
+            with socket.create_connection((fixture.HOST, host.port), timeout=5) as client:
+                client.settimeout(5)
+                status = ws.upgrade(client,
+                                    f"ws://127.0.0.1:{padded.port_number}/echo",
+                                    f"127.0.0.1:{padded.port_number}", token=True)
+                assert status.startswith(b"HTTP/1.1 502 "), status
+            assert len(padded.response_headers.get(timeout=5)) == 748
+            state = counts(host, header_refused=1)
+            assert state["failed"] == 1 and rows(host, 0) == [], state
+            assert padded.messages.empty() and padded.errors.empty()
+
+    # An informational response before 101 must never make a later oversized
+    # 101 acceptable by ending the raw-header accounting early.
+    interim = b"HTTP/1.1 100 Continue\r\n\r\n"
+    with ws.OwnedEcho(False, response_padding=600,
+                      response_padding_byte=b" ", response_interim=interim) as provisional:
+        with e2e.ProductHost(provisional.port_number, inspect_port=tls.port("https"),
+                             origin_ca=trust, ca_store=store, public_ca=ca,
+                             ws_limits=True) as host:
+            with socket.create_connection((fixture.HOST, host.port), timeout=5) as client:
+                client.settimeout(5)
+                status = ws.upgrade(client,
+                                    f"ws://127.0.0.1:{provisional.port_number}/echo",
+                                    f"127.0.0.1:{provisional.port_number}", token=True)
+                assert status.startswith(b"HTTP/1.1 502 "), status
+            assert len(provisional.response_headers.get(timeout=5)) == len(interim) + 748
+            assert counts(host, failed=1)["active"] == 0
+            assert rows(host, 0) == [] and provisional.messages.empty()
+
+    # The exact 512-byte boundary remains valid. A frame sent in the same
+    # origin write as the 101 must survive the bounded handshake reader.
+    preface = b"owned-first-frame"
+    with ws.OwnedEcho(False, response_header_size=512,
+                      response_preface=ws.frame(2, preface, masked=False)) as exact:
+        with e2e.ProductHost(exact.port_number, inspect_port=tls.port("https"),
+                             origin_ca=trust, ca_store=store, public_ca=ca,
+                             ws_limits=True) as host:
+            assert host.command("WS_INTERCEPT_OFF", "OFF") == "OFF"
+            with connect(host, exact) as client:
+                assert len(exact.response_headers.get(timeout=5)) == 512
+                assert ws.receive_message(client) == (2, preface)
+                client.sendall(ws.frame(2, b"boundary", masked=True))
+                assert ws.receive_message(client) == (2, b"boundary")
+                assert exact.messages.get(timeout=5) == (2, b"boundary")
+                graceful_close(client)
+            state = counts(host)
+            assert state["header_refused"] == 0 and state["failed"] == 0, state
+
+    # The same raw cap applies after explicitly trusted TLS inspection.
+    with ws.OwnedEcho(True, response_padding=600,
+                      response_padding_byte=b" ") as secure:
+        with e2e.ProductHost(echo.port_number, inspect_port=secure.port_number,
+                             origin_ca=trust, ca_store=store, public_ca=ca,
+                             ws_limits=True) as host:
+            with socket.create_connection((fixture.HOST, host.port), timeout=5) as raw:
+                raw.settimeout(5)
+                raw.sendall((f"CONNECT localhost:{secure.port_number} HTTP/1.1\r\n"
+                             f"Host: localhost:{secure.port_number}\r\n"
+                             f"Proxy-Authorization: Bearer {ws.TOKEN}\r\n\r\n").encode())
+                assert ws.receive_header(raw).split(b"\r\n", 1)[0].startswith(
+                    b"HTTP/1.1 200 ")
+                context = ws.ssl.create_default_context(cafile=str(ca))
+                with context.wrap_socket(raw, server_hostname="localhost") as client:
+                    status = ws.upgrade(client, "/echo",
+                                        f"localhost:{secure.port_number}", token=False)
+                    assert status.startswith(b"HTTP/1.1 502 "), status
+            assert len(secure.response_headers.get(timeout=5)) == 748
+            state = counts(host, header_refused=1)
+            assert state["failed"] == 1 and rows(host, 0) == [], state
+            assert secure.messages.empty() and secure.errors.empty()
+
+    # A client that never answers the Beast keepalive ping expires under the
+    # service's existing 2-second idle setting; count that once as idle and
+    # once as an incomplete transfer, with no application payload at origin.
+    with e2e.ProductHost(echo.port_number, inspect_port=tls.port("https"),
+                         origin_ca=trust, ca_store=store, public_ca=ca,
+                         ws_limits=True) as host:
+        assert host.command("WS_INTERCEPT_OFF", "OFF") == "OFF"
+        with connect(host, echo):
+            state = counts(host, idle=1, failed=1)
+            deadline = time.monotonic() + 5
+            while state["active"] and time.monotonic() < deadline:
+                time.sleep(0.02)
+                state = counts(host)
+            assert state["active"] == 0 and state["idle"] == 1 and \
+                   state["failed"] == 1 and echo.messages.empty(), state
+
 print("owned reduced-budget WS forwarding, retention, fail-closed queue, "
-      "timeout, transfer and 101 header limits passed")
+      "timeout, transfer and raw 101 header limits passed")

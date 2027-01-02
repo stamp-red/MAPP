@@ -868,7 +868,8 @@ struct WsPeer {
     using Write = std::function<void(const ErrorCode&)>;
     virtual ~WsPeer() = default;
     virtual void handshake(std::string host, std::string target,
-                           std::vector<mapp::LiveHeader> headers, Handshake done) = 0;
+                           std::vector<mapp::LiveHeader> headers,
+                           std::size_t header_limit, Handshake done) = 0;
     virtual void accept(websocket::request_type request, std::string prefetched,
                         std::string subprotocol, Accept done) = 0;
     virtual void read(Read done) = 0;
@@ -878,15 +879,153 @@ struct WsPeer {
     virtual void close(websocket::close_reason reason, Write done) = 0;
 };
 
+// Beast normalizes HTTP fields during its client handshake. Count decrypted
+// origin header octets before its parser can trim whitespace or discard wire
+// spelling. The first frame may share a socket read with CRLFCRLF; those frame
+// bytes do not count toward the header budget and are passed through intact.
+template <class Next> class BoundedWsStream {
+    Next& next_;
+    std::size_t header_limit_ = max_header_bytes;
+    std::size_t header_bytes_ = 0;
+    unsigned delimiter_ = 0;
+    bool counting_ = false;
+    bool rejected_ = false;
+
+    bool account(asio::mutable_buffer bytes, std::size_t size) {
+        const auto* data = static_cast<const char*>(bytes.data());
+        for (std::size_t index = 0; index < size && counting_; ++index) {
+            if (++header_bytes_ > header_limit_) {
+                rejected_ = true;
+                return false;
+            }
+            const char byte = data[index];
+            if (delimiter_ == 0)
+                delimiter_ = byte == '\r' ? 1 : 0;
+            else if (delimiter_ == 1)
+                delimiter_ = byte == '\n' ? 2 : byte == '\r' ? 1 : 0;
+            else if (delimiter_ == 2)
+                delimiter_ = byte == '\r' ? 3 : 0;
+            else if (byte == '\n')
+                counting_ = false;
+            else
+                delimiter_ = byte == '\r' ? 1 : 0;
+        }
+        return true;
+    }
+
+    template <class Buffers> asio::mutable_buffer first(const Buffers& buffers) const {
+        for (auto entry = asio::buffer_sequence_begin(buffers);
+             entry != asio::buffer_sequence_end(buffers); ++entry) {
+            asio::mutable_buffer buffer(*entry);
+            if (buffer.size()) return buffer;
+        }
+        return {};
+    }
+
+  public:
+    using executor_type = typename Next::executor_type;
+    explicit BoundedWsStream(Next& next) : next_(next) {}
+    executor_type get_executor() noexcept { return next_.get_executor(); }
+    Next& next_layer() noexcept { return next_; }
+    const Next& next_layer() const noexcept { return next_; }
+
+    void begin_header(std::size_t limit) {
+        header_limit_ = limit;
+        header_bytes_ = 0;
+        delimiter_ = 0;
+        counting_ = true;
+        rejected_ = false;
+    }
+
+    template <class Buffers, class Handler>
+    void async_read_some(const Buffers& buffers, Handler&& handler) {
+        if (!counting_ || asio::buffer_size(buffers) == 0) {
+            next_.async_read_some(buffers, std::forward<Handler>(handler));
+            return;
+        }
+        if (rejected_) {
+            auto executor = asio::get_associated_executor(handler, next_.get_executor());
+            asio::post(executor,
+                [handler = std::forward<Handler>(handler)]() mutable {
+                    handler(http::error::header_limit, 0);
+                });
+            return;
+        }
+        const auto buffer = first(buffers);
+        const auto bounded = asio::buffer(buffer,
+            (std::min)(buffer.size(), header_limit_ - header_bytes_ + 1));
+        auto slot = asio::get_associated_cancellation_slot(handler);
+        auto executor = asio::get_associated_executor(handler, next_.get_executor());
+        next_.async_read_some(bounded, asio::bind_executor(executor,
+            asio::bind_cancellation_slot(slot,
+                [this, buffer, handler = std::forward<Handler>(handler)](
+                    ErrorCode error, std::size_t size) mutable {
+                    if (!error && !account(buffer, size)) {
+                        error = http::error::header_limit;
+                        size = 0;
+                    }
+                    handler(error, size);
+                })));
+    }
+
+    template <class Buffers, class Handler>
+    void async_write_some(const Buffers& buffers, Handler&& handler) {
+        next_.async_write_some(buffers, std::forward<Handler>(handler));
+    }
+
+    template <class Buffers> std::size_t read_some(const Buffers& buffers, ErrorCode& error) {
+        if (!counting_ || asio::buffer_size(buffers) == 0)
+            return next_.read_some(buffers, error);
+        if (rejected_) {
+            error = http::error::header_limit;
+            return 0;
+        }
+        const auto buffer = first(buffers);
+        const auto size = next_.read_some(asio::buffer(buffer,
+            (std::min)(buffer.size(), header_limit_ - header_bytes_ + 1)), error);
+        if (!error && !account(buffer, size)) {
+            error = http::error::header_limit;
+            return 0;
+        }
+        return size;
+    }
+
+    template <class Buffers> std::size_t read_some(const Buffers& buffers) {
+        ErrorCode error;
+        const auto size = read_some(buffers, error);
+        if (error) throw boost::system::system_error(error);
+        return size;
+    }
+    template <class Buffers> std::size_t write_some(const Buffers& buffers, ErrorCode& error) {
+        return next_.write_some(buffers, error);
+    }
+    template <class Buffers> std::size_t write_some(const Buffers& buffers) {
+        return next_.write_some(buffers);
+    }
+};
+
+template <class Next>
+void teardown(beast::role_type role, BoundedWsStream<Next>& stream, ErrorCode& error) {
+    using websocket::teardown;
+    teardown(role, stream.next_layer(), error);
+}
+template <class Next, class Handler>
+void async_teardown(beast::role_type role, BoundedWsStream<Next>& stream,
+                    Handler&& handler) {
+    using websocket::async_teardown;
+    async_teardown(role, stream.next_layer(), std::forward<Handler>(handler));
+}
+
 template <class Next>
 struct WsPeerImpl final : WsPeer, std::enable_shared_from_this<WsPeerImpl<Next>> {
-    websocket::stream<Next&> stream;
+    BoundedWsStream<Next> bounded;
+    websocket::stream<BoundedWsStream<Next>&> stream;
     beast::flat_buffer buffer{max_ws_message_bytes};
     websocket::request_type server_request;
     websocket::response_type client_response;
     websocket::response_type server_response;
 
-    WsPeerImpl(Next& next, std::chrono::milliseconds idle) : stream(next) {
+    WsPeerImpl(Next& next, std::chrono::milliseconds idle) : bounded(next), stream(bounded) {
         websocket::permessage_deflate deflate;
         deflate.client_enable = true;
         deflate.server_enable = true;
@@ -901,7 +1040,9 @@ struct WsPeerImpl final : WsPeer, std::enable_shared_from_this<WsPeerImpl<Next>>
     }
 
     void handshake(std::string host, std::string target,
-                   std::vector<mapp::LiveHeader> headers, Handshake done) override {
+                   std::vector<mapp::LiveHeader> headers,
+                   std::size_t header_limit, Handshake done) override {
+        bounded.begin_header(header_limit);
         stream.set_option(websocket::stream_base::decorator(
             [headers = std::move(headers)](websocket::request_type& request) {
                 for (const auto& header : headers)
@@ -999,6 +1140,7 @@ struct WsBridge : std::enable_shared_from_this<WsBridge> {
     bool close_started = false;
     bool client_closed = false;
     bool origin_closed = false;
+    bool idle_counted = false;
 
     WsBridge(const std::shared_ptr<Session>& owner, std::shared_ptr<WsPeer> client_peer,
              std::shared_ptr<WsPeer> origin_peer)
@@ -1012,6 +1154,7 @@ struct WsBridge : std::enable_shared_from_this<WsBridge> {
     void on_control_close(std::size_t direction, websocket::close_reason reason);
     void on_write(std::size_t direction, const ErrorCode& error, std::size_t size,
                   std::string transmitted);
+    void note_idle_timeout(const ErrorCode& error);
     void write(std::size_t direction, std::shared_ptr<std::string> payload, bool text);
     bool maybe_pause(std::size_t direction, std::shared_ptr<std::string> payload, bool text);
     void begin_pause(std::size_t direction, std::uint64_t id,
@@ -3510,6 +3653,7 @@ void WsBridge::start() {
     const auto target = owner->authorized_request->origin_target;
     auto self = shared_from_this();
     origin->handshake(std::string(host.data(), host.size()), target, std::move(headers),
+        owner->header_limit,
         [self](const ErrorCode& error, const websocket::response_type& response) {
             self->on_origin(error, response);
         });
@@ -3789,11 +3933,20 @@ void WsBridge::write(std::size_t direction, std::shared_ptr<std::string> payload
         });
 }
 
+void WsBridge::note_idle_timeout(const ErrorCode& error) {
+    if (error != beast::error::timeout || idle_counted)
+        return;
+    idle_counted = true;
+    if (const auto owner = session.lock())
+        if (const auto run = owner->owner.lock()) ++run->idle_expiries;
+}
+
 void WsBridge::on_read(std::size_t direction, const ErrorCode& error,
                        bool text, std::string bytes) {
     const auto owner = session.lock();
     if (closed || !owner || owner->closed)
         return;
+    note_idle_timeout(error);
     if (error == websocket::error::closed) {
         if (close_started)
             return;
@@ -3861,6 +4014,7 @@ void WsBridge::on_write(std::size_t direction, const ErrorCode& error,
     const auto owner = session.lock();
     if (closed || !owner || owner->closed)
         return;
+    note_idle_timeout(error);
     if (error) {
         finish(mapp::LiveOutcome::incomplete);
         return;
@@ -3966,7 +4120,7 @@ void Session::handshake_websocket_origin() {
     ws_bridge = std::make_shared<WsBridge>(shared_from_this(), std::move(client_peer),
                                            std::move(origin_peer));
     if (const auto run = owner.lock()) {
-        ws_bridge->retained_limit = std::min(max_ws_retained_bytes, run->limits.retained_bytes);
+        ws_bridge->retained_limit = (std::min)(max_ws_retained_bytes, run->limits.retained_bytes);
         ws_bridge->edit_limit = run->limits.retained_bytes;
     }
     try { ws_bridge->start(); }

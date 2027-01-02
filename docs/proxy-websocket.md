@@ -11,6 +11,9 @@ application bytes reach the origin. The direct `ws://` path rejects bad auth,
 target/Host mismatch, malformed Upgrade, or denied route before dialing.
 Inspected `wss://` may establish its verified TLS origin during CONNECT, but
 an excluded inner Host/path sends no origin application request.
+The configured header limit counts decrypted origin 101 wire bytes through
+the terminating CRLFCRLF, including whitespace that an HTTP parser trims.
+An oversized origin response fails before the client upgrade.
 
 Boost.Beast 1.93.0 parses and serializes each hop. Client and origin can
 negotiate `permessage-deflate` independently. History and interception operate
@@ -54,7 +57,8 @@ The listener bounds each logical message and its decompressed size to 1 MiB,
 with one in-flight read and write per direction. A slow consumer backs up its
 direction without an unbounded application output queue. The owned burst test
 observes origin TCP backpressure and bounded `STOP`; it does not measure a
-process RSS ceiling. The shared
+process RSS ceiling. WebSocket idle expiration increments the service idle
+counter once and records an incomplete admitted transfer. The shared
 interception queue accepts 1–16 selected items in local mode, or up to the
 configured 64-item service ceiling. Each item is at most 1 MiB and no more
 than the configured service retained-byte limit per item. A selected message
