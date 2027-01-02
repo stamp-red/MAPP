@@ -1,6 +1,7 @@
 #include "project_acl.hpp"
 
 #include "mapp/project.hpp"
+#include "mapp/proxy/listener.hpp"
 
 #include <algorithm>
 #include <array>
@@ -34,6 +35,39 @@ bool number(std::string_view text, std::uint64_t& value) {
         return false;
     const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
     return parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size();
+}
+
+// A closed list of numeric fields keeps paths and request data out of both
+// the status packet and the validated on-disk diagnostic.
+constexpr std::array resource_keys{
+    "projects", "connections", "streams", "queued", "header_bytes", "retained_bytes",
+    "spool_bytes", "idle_ms", "intercept_ms", "drain_ms", "active_connections",
+    "active_streams", "pending", "spooled", "admission_failures", "transfer_failures",
+    "capture_gaps", "connection_refusals", "stream_refusals", "queue_refusals",
+    "header_refusals", "body_refusals", "spool_refusals", "spool_failures",
+    "idle_expiries", "intercept_expiries", "forced_drains"};
+
+bool valid_diagnostic(std::string_view text, std::string_view id) {
+    const bool legacy = text.starts_with("MAPP-DIAG/1\n");
+    const auto prefix = std::string(legacy ? "MAPP-DIAG/1\n" : "MAPP-DIAG/2\n") +
+                        "project=" + std::string(id) + "\npolicy_revision=";
+    if (!text.starts_with(prefix) || !text.ends_with('\n')) return false;
+    text.remove_prefix(prefix.size());
+    const auto end = text.find('\n');
+    std::uint64_t value = 0;
+    if (end == text.npos || !number(text.substr(0, end), value) || !value) return false;
+    text.remove_prefix(end + 1);
+    if (legacy) return text.empty();
+    for (std::size_t i = 0; i < resource_keys.size(); ++i) {
+        const auto label = std::string(resource_keys[i]) + '=';
+        if (!text.starts_with(label)) return false;
+        text.remove_prefix(label.size());
+        const auto delimiter = text.find_first_of(",\n");
+        if (delimiter == text.npos || !number(text.substr(0, delimiter), value) ||
+            text[delimiter] != (i + 1 == resource_keys.size() ? '\n' : ',')) return false;
+        text.remove_prefix(delimiter + 1);
+    }
+    return text.empty();
 }
 
 bool write_all(int descriptor, std::string_view data) {
@@ -97,9 +131,10 @@ int ProjectAcl::CreatedProject::release_lease() noexcept {
 }
 
 ProjectAcl::ProjectAcl(int state_directory_fd, std::string state_directory_path,
-                       int runtime_directory_fd)
+                       int runtime_directory_fd, std::shared_ptr<proxy::ServiceBudget> budget)
     : directory_(::fcntl(state_directory_fd, F_DUPFD_CLOEXEC, 3)),
-      directory_path_(std::move(state_directory_path)) {
+      directory_path_(std::move(state_directory_path)),
+      budget_(budget ? std::move(budget) : std::make_shared<proxy::ServiceBudget>()) {
     struct stat held{}, named{};
     const bool safe_root = directory_ >= 0 && !directory_path_.empty() &&
              directory_path_.front() == '/' &&
@@ -248,14 +283,8 @@ bool ProjectAcl::scan_artifact_directory(std::string_view id,
                     std::string contents(static_cast<std::size_t>(held.st_size), '\0');
                     const auto count = ::read(payload, contents.data(), contents.size());
                     (void)::close(payload);
-                    const auto expected = "MAPP-DIAG/1\nproject=" + std::string(id) +
-                                          "\npolicy_revision=";
-                    std::uint64_t revision = 0;
                     if (count != static_cast<ssize_t>(contents.size()) ||
-                        !contents.starts_with(expected) || !contents.ends_with("\n") ||
-                        !number(std::string_view(contents).substr(expected.size(),
-                                  contents.size() - expected.size() - 1), revision) ||
-                        revision == 0) valid = false;
+                        !valid_diagnostic(contents, id)) valid = false;
                 }
             }
         } catch (...) { valid = false; }
@@ -461,6 +490,7 @@ std::optional<ProjectAcl::ArtifactPlan> ProjectAcl::preview_artifacts(
 }
 
 bool ProjectAcl::purge_artifacts(const ArtifactPlan& plan) const {
+    std::lock_guard guard(spool_mutex_);
     if (!known(plan.project_id)) return false;
     std::vector<Artifact> current;
     if (!scan_artifact_directory(plan.project_id, "diagnostics", &current) ||
@@ -478,12 +508,51 @@ bool ProjectAcl::purge_artifacts(const ArtifactPlan& plan) const {
         (void)::close(directory);
         if (!removed) return false;
     }
+    std::vector<Artifact> remaining;
+    if (!scan_runtime_spools(plan.project_id, remaining)) return false;
+    if (remaining.empty()) spool_slots_.erase(plan.project_id);
     return true;
 }
 
+std::string ProjectAcl::resource_status(std::string_view id,
+                                        const proxy::ListenerStatus& status) const {
+    std::lock_guard guard(spool_mutex_);
+    std::vector<Artifact> active;
+    if (!known(id) || !scan_runtime_spools(id, active)) return {};
+    std::uint64_t spooled = 0;
+    for (const auto& file : active) {
+        if (file.bytes > UINT64_MAX - spooled) return {};
+        spooled += file.bytes;
+    }
+    const auto found = spool_counts_.find(std::string(id));
+    const auto counts = found == spool_counts_.end() ? SpoolCounts{} : found->second;
+    const auto& limits = budget_->limits;
+    const proxy::ListenerStatus empty;
+    const auto& live = status.project_id == id ? status : empty;
+    const std::uint64_t values[] = {
+        limits.projects, limits.connections, limits.streams, limits.queued, limits.header_bytes,
+        limits.retained_bytes, limits.spool_bytes, static_cast<std::uint64_t>(limits.idle.count()),
+        static_cast<std::uint64_t>(limits.intercept.count()),
+        static_cast<std::uint64_t>(limits.drain.count()), live.active_connections,
+        live.active_streams, live.pending_intercepts, spooled, live.capture_admission_failures,
+        live.transfer_failures, live.capture_gaps, live.connection_refusals, live.stream_refusals,
+        live.queue_refusals, live.header_refusals, live.body_refusals + counts.body, counts.spool, counts.failures,
+        live.idle_expiries, live.intercept_expiries, live.forced_drains};
+    static_assert(std::size(values) == resource_keys.size());
+    std::string output;
+    for (std::size_t i = 0; i < resource_keys.size(); ++i) {
+        if (i) output += ',';
+        output += resource_keys[i];
+        output += '=' + std::to_string(values[i]);
+    }
+    return output;
+}
+
 std::string ProjectAcl::create_diagnostic(std::string_view id,
-                                          std::uint64_t policy_revision) {
-    if (!known(id)) return {};
+                                          std::uint64_t policy_revision,
+                                          const proxy::ListenerStatus& status) {
+    const auto resources = resource_status(id, status);
+    if (resources.empty()) return {};
     std::vector<Artifact> existing;
     if (!scan_artifact_directory(id, "diagnostics", &existing) || existing.size() >= 64) return {};
     const int directory = artifact_directory(id, "diagnostics", true);
@@ -493,8 +562,9 @@ std::string ProjectAcl::create_diagnostic(std::string_view id,
                          ".diag-" + name.substr(5, 32) + ".next";
     const int file = staging.empty() ? -1 : ::openat(directory, staging.c_str(),
         O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-    const auto contents = "MAPP-DIAG/1\nproject=" + std::string(id) +
-                          "\npolicy_revision=" + std::to_string(policy_revision) + "\n";
+    const auto contents = "MAPP-DIAG/2\nproject=" + std::string(id) +
+                          "\npolicy_revision=" + std::to_string(policy_revision) + "\n" +
+                          resources + "\n";
     const bool written = file >= 0 && write_all(file, contents) && ::fsync(file) == 0;
     if (file >= 0) (void)::close(file);
     bool published = false;
@@ -561,6 +631,7 @@ std::string ProjectAcl::create_backup(std::string_view id,
 }
 
 bool ProjectAcl::cleanup_runtime_spools() const {
+    std::lock_guard guard(spool_mutex_);
     if (runtime_projects_ < 0) return true;
     const int duplicate = ::openat(runtime_projects_, ".",
                                     O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -588,39 +659,55 @@ bool ProjectAcl::cleanup_runtime_spools() const {
     if (!valid) return false;
     for (const auto& [id, entry] : entries_)
         if (!clean_runtime_project(id)) return false;
+    spool_slots_.clear();
     return true;
 }
 
-int ProjectAcl::create_spool(std::string_view id, std::string& name) const {
+ProjectAcl::SpoolResult ProjectAcl::create_spool(std::string_view id, std::string_view bytes,
+                                                  std::string& name) {
     std::lock_guard guard(spool_mutex_);
     name.clear();
-    if (!known(id) || runtime_projects_ < 0) return -1;
-    const int child = runtime_project_directory(id, false);
-    if (child < 0) return -1;
+    if (!known(id) || runtime_projects_ < 0) return SpoolResult::unavailable;
+    const std::string project(id);
+    auto& counts = spool_counts_[project];
+    if (bytes.size() > budget_->limits.retained_bytes) {
+        ++counts.body;
+        return SpoolResult::body_limit;
+    }
+    auto slot = budget_->reserve(project);
     std::vector<Artifact> active;
-    if (!scan_runtime_spools(id, active) || active.size() >= 64) {
-        (void)::close(child);
-        return -1;
+    if (!scan_runtime_spools(id, active)) {
+        ++counts.failures;
+        return SpoolResult::unavailable;
     }
-    std::array<unsigned char, 16> entropy{};
-    const auto count = ::getrandom(entropy.data(), entropy.size(), 0);
-    if (count != static_cast<ssize_t>(entropy.size())) { (void)::close(child); return -1; }
-    constexpr char hex[] = "0123456789abcdef";
-    name = "spool-";
-    for (const auto byte : entropy) {
-        name += hex[byte >> 4];
-        name += hex[byte & 15];
+    auto available = budget_->limits.spool_bytes;
+    for (const auto& file : active)
+        available -= (std::min<std::uint64_t>)(available, file.bytes);
+    if (!slot || active.size() >= 64 || bytes.size() > available) {
+        ++counts.spool;
+        return SpoolResult::spool_limit;
     }
-    const int file = ::openat(child, name.c_str(), O_WRONLY | O_CREAT | O_EXCL |
-                              O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (file < 0 || ::fsync(child) != 0) {
-        if (file >= 0) { (void)::close(file); (void)::unlinkat(child, name.c_str(), 0); }
-        (void)::close(child);
-        name.clear();
-        return -1;
+    auto label = random_name("spool-", "");
+    if (label.empty() || !valid_id(std::string_view(label).substr(6))) {
+        ++counts.failures;
+        return SpoolResult::unavailable;
     }
-    (void)::close(child);
-    return file;
+    spool_slots_[project] = std::move(slot);
+    const int child = runtime_project_directory(id, false);
+    const int file = child < 0 ? -1 : ::openat(child, label.c_str(), O_WRONLY | O_CREAT |
+                                               O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    bool saved = file >= 0 && write_all(file, bytes) && ::fsync(file) == 0;
+    if (file >= 0 && ::close(file) != 0) saved = false;
+    saved = saved && ::fsync(child) == 0;
+    if (!saved) {
+        ++counts.failures;
+        const bool clean = file < 0 || ::unlinkat(child, label.c_str(), 0) == 0;
+        if (clean && active.empty()) spool_slots_.erase(project);
+    }
+    if (child >= 0) (void)::close(child);
+    if (!saved) return SpoolResult::unavailable;
+    name = std::move(label);
+    return SpoolResult::saved;
 }
 
 bool ProjectAcl::valid_id(std::string_view id) noexcept {

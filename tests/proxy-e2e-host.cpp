@@ -2,6 +2,7 @@
 #include "mapp/proxy/ca.hpp"
 #include "mapp/proxy/listener.hpp"
 
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
@@ -19,6 +20,31 @@ constexpr std::string_view project_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 // Public fixture data, never a production credential.
 constexpr std::string_view test_token =
     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+// A synthetic sink refuses its first large range after admission. The
+// transfer must still finish byte-for-byte, with an incomplete capture.
+struct ExhaustedCapture final : mapp::LiveCapture {
+    std::uint64_t next = 0;
+    std::uint64_t failed = 0;
+    std::atomic<bool> incomplete{false};
+
+    std::uint64_t start(mapp::LiveExchangeStart) override { return ++next; }
+    void origin_negotiated(std::uint64_t, mapp::LiveHopProtocol, std::uint32_t,
+                           mapp::LiveNormalization) override {}
+    void request_observed(std::uint64_t, mapp::LiveBody) override {}
+    void request_transmitted(std::uint64_t, mapp::LiveRequest) override {}
+    void response_received(std::uint64_t id, mapp::LiveResponse response) override {
+        if (!failed && response.body.observed_bytes > 16) {
+            failed = id;
+            throw std::runtime_error("synthetic capture full");
+        }
+    }
+    void response_delivered(std::uint64_t, mapp::LiveResponse) override {}
+    void mark_response_capture_excluded(std::uint64_t) override {}
+    void finish(std::uint64_t id, mapp::LiveOutcome outcome, std::optional<double>) override {
+        if (id == failed) incomplete = outcome == mapp::LiveOutcome::incomplete;
+    }
+};
 
 std::string_view state_name(mapp::proxy::ListenerState state) {
     using mapp::proxy::ListenerState;
@@ -77,7 +103,8 @@ void print_status(const mapp::proxy::ListenerStatus& status, std::string_view pr
 } // namespace
 
 int main(int argc, char** argv) {
-    const bool inspect = argc >= 3 && std::string_view(argv[2]) == "inspect";
+    const bool reduced = argc == 7 && std::string_view(argv[2]) == "limits";
+    const bool inspect = reduced || (argc >= 3 && std::string_view(argv[2]) == "inspect");
     if ((!inspect && argc != 2 && argc != 3) || (inspect && argc != 7 && argc != 8)) {
         std::cerr << "usage: proxy-e2e-host <http-port> [<passthrough-port>] | "
                      "<http-port> inspect <tls-port> <origin-ca-pem> <ca-store> "
@@ -122,7 +149,12 @@ int main(int argc, char** argv) {
         }
     }
 
-    mapp::proxy::Listener listener;
+    using namespace mapp::proxy;
+    const auto limits = reduced ? ServiceLimits::parse("2,2,1,1,512,16,24,2000,1000,40").value()
+                                : ServiceLimits{};
+    auto budget = std::make_shared<ServiceBudget>(limits);
+    Listener listener(budget);
+    Listener other(budget);
     mapp::proxy::ListenerConfig config;
     config.project_id = std::string(project_id);
     config.generation = 1;
@@ -153,7 +185,28 @@ int main(int argc, char** argv) {
     }
     config.forwarding_access = access;
 
+    auto sink = std::make_shared<ExhaustedCapture>();
+    if (reduced) {
+        auto second = config;
+        second.project_id = std::string(32, 'b');
+        second.forwarding_access->project_id = second.project_id;
+        second.forwarding_access->bearer_token = std::string(64, 'b');
+        second.forwarding_access->tls_inspection.clear();
+        second.inspection_ca.reset();
+        second.inspection_origin_ca_pem.clear();
+        if (!other.start(second)) return 1;
+        ScopeConfig scope;
+        scope.generation = config.generation;
+        scope.project_id = config.project_id;
+        ScopeSelector selector;
+        selector.path_prefix = "/paused";
+        scope.intercept.rules.push_back({"queue", ScopePhase::request,
+                                         ScopeAction::include, selector});
+        config.scope = scope;
+        config.capture = sink;
+    }
     auto started = listener.start(config);
+    if (reduced && started && !listener.set_interception(config.generation, true)) return 1;
     if (!started) {
         std::cerr << "listener start failed: " << static_cast<int>(started.error) << '\n';
         return 1;
@@ -163,7 +216,26 @@ int main(int argc, char** argv) {
 
     std::string command;
     while (std::getline(std::cin, command)) {
-        if (command == "STATUS") {
+        if (reduced && command == "OTHER") {
+            print_status(other.status(), "OTHER");
+        } else if (reduced && command == "COUNTS") {
+            const auto s = listener.status();
+            std::cout << "COUNTS " << s.active_connections << ' ' << s.connection_refusals
+                      << ' ' << s.active_streams << ' ' << s.stream_refusals
+                      << ' ' << s.pending_intercepts << ' ' << s.queue_refusals
+                      << ' ' << s.intercept_expiries << ' ' << s.header_refusals
+                      << ' ' << s.idle_expiries << ' ' << s.forced_drains
+                      << ' ' << s.transfer_failures << ' ' << s.capture_gaps
+                      << ' ' << sink->incomplete.load() << ' ' << s.body_refusals << std::endl;
+        } else if (reduced && command == "CHECK_BODY_LIMIT") {
+            const auto items = listener.interceptions().pending;
+            if (items.size() != 1) return 1;
+            const auto& item = items.front();
+            const auto result = listener.prepare_intercept_body(config.project_id, config.generation,
+                                                                 item.id, item.revision);
+            if (result.error != InterceptEditError::resource_limit) return 1;
+            std::cout << "REFUSED" << std::endl;
+        } else if (command == "STATUS") {
             print_status(listener.status(), "STATUS");
         } else if (command == "TUNNEL") {
             const auto status = listener.status();

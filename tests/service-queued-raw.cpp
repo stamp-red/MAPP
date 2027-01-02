@@ -108,7 +108,9 @@ int main() {
         const int state_fd = ::open(state.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
         need(runtime_fd >= 0 && state_fd >= 0, "private state descriptors");
         const auto [gid, group] = local_admin_group();
-        mapp::proxy::Listener listener;
+        mapp::proxy::ServiceLimits limits;
+        limits.retained_bytes = 16;
+        mapp::proxy::Listener listener(std::make_shared<mapp::proxy::ServiceBudget>(limits));
         mapp::service::AdminServer admin(runtime_fd, runtime, gid, group, state_fd, state,
                                          &listener);
         need(admin.start() == mapp::service::AdminStartError::none, "start owned project admin");
@@ -171,6 +173,11 @@ int main() {
                  live_status[5] != "0" &&
                  live_status[8].find("fictional-marker") == std::string::npos,
              "project status reports actual listener without queued raw bytes");
+        const auto resources = fields(control.call(command(20, "ResourceStatus", id, 0, "-")), 8);
+        need(resources[3] == "OK" && resources[6].find("pending=1") != std::string::npos &&
+                 resources[6].find("retained_bytes=16,") != std::string::npos &&
+                 resources[6].find("fictional-marker") == std::string::npos &&
+                 resources[6].find(token) == std::string::npos, "redacted live resource status");
         const auto argument = std::to_string(item.id) + ":1:staged:0:65536";
         const auto raw_reply = control.call(command(2, "ReadQueuedRaw", id, 7, argument));
         const auto raw = fields(raw_reply, 8);

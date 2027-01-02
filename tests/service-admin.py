@@ -208,7 +208,12 @@ def main(binary):
         denied_host = start_host(binary, denied, admin_group_for_denial())
         try:
             with connect(denied) as client:
-                client.sendall(b"not a protocol frame\x00")
+                try:
+                    client.sendall(b"not a protocol frame\x00")
+                except BrokenPipeError:
+                    # Peer rejection may finish before our first write. Still
+                    # validate any queued result from the denying server.
+                    pass
                 try:
                     raw = client.recv(4096)
                 except ConnectionResetError:

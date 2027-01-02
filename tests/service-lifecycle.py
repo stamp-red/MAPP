@@ -92,6 +92,8 @@ def main(binary):
         environment = os.environ.copy()
         environment.update(STATE_DIRECTORY=str(state), RUNTIME_DIRECTORY=str(runtime))
 
+        assert_exit(binary, dict(environment, MAPP_RESOURCE_LIMITS="2,1"), "E_RESOURCE_LIMITS")
+        assert not (state / "schema.version").exists()
         running = start(binary, environment)
         assert (state / "schema.version").read_text() == "3\n"
         assert (state / "schema.version").stat().st_mode & 0o777 == 0o600
@@ -111,13 +113,14 @@ def main(binary):
             replacement.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             replacement.bind(("127.0.0.1", port))
 
-        probe, port = start(binary, environment, probe=True)
+        reduced = dict(environment, MAPP_RESOURCE_LIMITS="2,1,1,1,512,16,24,5000,500,40")
+        probe, port = start(binary, reduced, probe=True)
         with socket.create_connection(("127.0.0.1", port), timeout=2) as held:
             wait_for_accepted_client(probe)
             before = time.monotonic()
             probe.send_signal(signal.SIGTERM)
             stdout, stderr = probe.communicate(timeout=5)
-            assert time.monotonic() - before < 3, (stdout, stderr)
+            assert time.monotonic() - before < 1, (stdout, stderr)
             assert probe.returncode == 1, (stdout, stderr)
             assert "E_DRAIN_FORCED" in stderr, stderr
             try:
