@@ -90,6 +90,36 @@ bool positivePort(const QString& text) {
     return valid && value != 0;
 }
 
+bool replayHeadersPreviewable(const QString& headers) {
+    if (headers.isEmpty()) return true;
+    const auto lines = headers.split('\n');
+    if (lines.size() > 60) return false;
+    for (const auto& line : lines) {
+        const auto colon = line.indexOf(':');
+        if (colon <= 0 || colon > 128 || line.size() - colon - 1 > 8192)
+            return false;
+        const auto name = line.left(colon).toLower();
+        if (!std::all_of(name.begin(), name.end(), [](QChar c) {
+                const auto u = c.unicode();
+                return (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') || u == '-';
+            }) ||
+            !std::all_of(line.begin() + colon + 1, line.end(), [](QChar c) {
+                return c.unicode() >= 0x20 && c.unicode() <= 0x7e;
+            })) return false;
+        if (name == "host" || name == "content-length" ||
+            name == "transfer-encoding" || name == "connection" ||
+            name == "proxy-authorization" || name == "proxy-connection" ||
+            name == "proxy-authenticate" || name == "keep-alive" ||
+            name == "upgrade" || name == "expect" || name == "trailer" ||
+            name == "te" || name == "forwarded" || name == "via" ||
+            name == "x-real-ip" || name == "client-ip" ||
+            name.startsWith("x-client-ip") || name.startsWith("x-forwarded-") ||
+            name == "true-client-ip" || name == "cf-connecting-ip" ||
+            name.startsWith("sec-websocket-")) return false;
+    }
+    return true;
+}
+
 QString printableBody(const QJsonObject& message) {
     const auto body = message.value("body").toObject();
     if (body.isEmpty())
@@ -1616,7 +1646,8 @@ bool ProxyPage::previewReplay() {
     if (method.isEmpty() || method.size() > 32 || target.isEmpty() || target.size() > 8192 ||
         target.contains("[redacted]") || target.contains('\r') || target.contains('\n') ||
         headers.contains("[redacted]") || headers.contains('\r') ||
-        headers.toUtf8().size() > 16 * 1024 || hex.size() % 2 || hex.size() > 128 * 1024 ||
+        headers.toUtf8().size() > 16 * 1024 || !replayHeadersPreviewable(headers) ||
+        hex.size() % 2 || hex.size() > 128 * 1024 ||
         !std::all_of(hex.begin(), hex.end(), [](QChar c) {
             const auto u = c.unicode();
             return (u >= '0' && u <= '9') || (u >= 'a' && u <= 'f') ||

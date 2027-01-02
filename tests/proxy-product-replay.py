@@ -90,6 +90,21 @@ def main() -> None:
                           "Forwarded: for=198.51.100.1", event="error")
             assert forged == {"event": "error", "reason": "replay-invalid-draft"}, forged
             assert origin.accepted_connections("http") == before
+            for index, header in enumerate((
+                "Client-IP: 203.0.113.7",
+                "x-client-ip: 203.0.113.7",
+                "X-Client-IP-Original: 203.0.113.7",
+                "Proxy-Authenticate: Basic fictional",
+                "Keep-Alive: timeout=5",
+            )):
+                rejected = send(proxy, source["id"], f"{index + 4:032x}", "GET",
+                                f"http://{authority}/cookie?chosen=fictional",
+                                header, event="error")
+                assert rejected == {"event": "error", "reason": "replay-invalid-draft"}, (
+                    header, rejected)
+                assert origin.accepted_connections("http") == before, header
+                assert len(origin.transcript.snapshot()) == 1, header
+                assert len(proxy.command("HISTORY", "history")["rows"]) == 1, header
             injected = send(proxy, source["id"], "3" * 32, "GET",
                             f"http://{authority}/ok\r\nX-Owned: injected", event="error")
             assert injected == {"event": "error", "reason": "replay-invalid-draft"}, injected

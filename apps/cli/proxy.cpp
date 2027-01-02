@@ -1492,9 +1492,11 @@ std::optional<std::vector<LiveHeader>> replay_user_headers(std::string_view line
         if (lower == "host" || lower == "content-length" ||
             lower == "transfer-encoding" || lower == "connection" ||
             lower == "proxy-authorization" || lower == "proxy-connection" ||
+            lower == "proxy-authenticate" || lower == "keep-alive" ||
             lower == "upgrade" || lower == "expect" || lower == "trailer" ||
             lower == "te" || lower == "forwarded" || lower == "via" ||
-            lower == "x-real-ip" || lower.starts_with("x-forwarded-") ||
+            lower == "x-real-ip" || lower == "client-ip" ||
+            lower.starts_with("x-client-ip") || lower.starts_with("x-forwarded-") ||
             lower == "true-client-ip" || lower == "cf-connecting-ip" ||
             lower.starts_with("sec-websocket-"))
             return std::nullopt;

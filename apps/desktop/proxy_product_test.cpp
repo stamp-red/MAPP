@@ -823,8 +823,18 @@ void DesktopProxyProductTest::ownedReplayUiAndWire() {
     const auto selected = QString("http://127.0.0.1:%1/owned-replayed?selected=fictional")
                               .arg(origin.port());
     page->replayTarget->setText(selected);
-    page->replayHeaders->setPlainText("Cookie: chosen=fictional\nX-Repeat: selected");
     page->replayBodyConfirmed->setChecked(true);
+    for (const auto& header : {"Client-IP: 203.0.113.7",
+                               "x-client-ip: 203.0.113.7",
+                               "X-Client-IP-Original: 203.0.113.7",
+                               "Proxy-Authenticate: Basic fictional",
+                               "Keep-Alive: timeout=5"}) {
+        page->replayHeaders->setPlainText(header);
+        QVERIFY(!page->previewReplay());
+        QVERIFY(page->replayPreview->toPlainText().isEmpty());
+        QCOMPARE(origin.received.size(), 1);
+    }
+    page->replayHeaders->setPlainText("Cookie: chosen=fictional\nX-Repeat: selected");
     QVERIFY(page->previewReplay());
     QVERIFY(page->replayPreview->toPlainText().contains("chosen=fictional"));
     auto* sendButton = page->findChild<QPushButton*>("proxyReplaySend");
@@ -864,9 +874,12 @@ void DesktopProxyProductTest::ownedReplayUiAndWire() {
     page->replayTarget->setText(selected);
     page->replayHeaders->setPlainText("Forwarded: for=198.51.100.1");
     page->replayBodyConfirmed->setChecked(true);
+    QVERIFY(!page->previewReplay());
+    QVERIFY(page->replayPreview->toPlainText().isEmpty());
     sendButton->click();
-    QTRY_VERIFY_WITH_TIMEOUT(page->replayState->text().contains("rejected"), 10000);
+    QVERIFY(page->replayCommandId.isEmpty());
     QCOMPARE(origin.received.size(), 2);
+    page->cancelReplay();
     QVERIFY(page->replayHeaders->toPlainText().isEmpty());
     page->replayHeaders->undo();
     QVERIFY(page->replayHeaders->toPlainText().isEmpty());

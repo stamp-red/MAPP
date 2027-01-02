@@ -34,9 +34,10 @@ cannot admit the linked row, forwarding fails. No replay command can widen
 the configured route, change Host/CONNECT authority, send a WebSocket Upgrade,
 or add framing, proxy-authentication or client-provenance headers.
 
-One command ID authorizes at most one attempt. Every repeated `REPLAY SEND`
+One command ID authorizes at most one attempt. A valid repeated `REPLAY SEND`
 with that ID returns `replay-command-already-used`, even if its draft is
-identical; it never resends. `REPLAY STATUS <id>` is a read-only lookup of the
+identical; it never resends. An invalid draft is rejected during validation
+without a send. `REPLAY STATUS <id>` is a read-only lookup of the
 prior project-scoped intent and linked exchange, including after restart. An
 unlinked reserved intent is `outcome_unknown`. A linked row that has left
 bounded history can still report its ID, while response fields are marked
