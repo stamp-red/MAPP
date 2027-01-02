@@ -326,8 +326,8 @@ class _OriginHandler(BaseHTTPRequestHandler):
         if path == "/slow-stream":
             self._slow_stream(fixture)
             return
-        if path == "/events":
-            self._stream_events(fixture)
+        if path in ("/events", "/events-ows"):
+            self._stream_events(fixture, padded_media=path == "/events-ows")
             return
         if path == "/hold":
             self._hold_until_peer_closes(fixture)
@@ -446,6 +446,7 @@ class _OriginHandler(BaseHTTPRequestHandler):
             return
         responses = {
             "/ok": (200, b"OK"),
+            "/rewrite-owned": (200, b"A"),
             "/upload": (201, b"UPLOADED"),
             "/large-upload": (201, b"UPLOADED"),
             "/cookie": (200, b"COOKIE"),
@@ -460,6 +461,8 @@ class _OriginHandler(BaseHTTPRequestHandler):
         if path == "/repeat":
             self.send_header("X-Repeat", "first")
             self.send_header("X-Repeat", "second")
+        if path == "/rewrite-owned":
+            self.send_header("X-Owned-Response", "A")
         self.send_header("Content-Type", "application/octet-stream" if path == "/binary" else "text/plain")
         self.send_header("Content-Length", str(len(result)))
         self.send_header("Connection", "close")
@@ -488,9 +491,10 @@ class _OriginHandler(BaseHTTPRequestHandler):
         finally:
             self.close_connection = True
 
-    def _stream_events(self, fixture: "OriginFixture"):
+    def _stream_events(self, fixture: "OriginFixture", padded_media: bool = False):
         self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Type", "Text/Event-Stream ; charset=utf-8"
+                         if padded_media else "text/event-stream")
         self.send_header("Transfer-Encoding", "chunked")
         self.send_header("Connection", "close")
         self.end_headers()

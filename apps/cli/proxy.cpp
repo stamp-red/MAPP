@@ -8,6 +8,7 @@
 #include "mapp/proxy/ca.hpp"
 #include "mapp/proxy/credential_store.hpp"
 #include "mapp/proxy/listener.hpp"
+#include "mapp/proxy/rewrite.hpp"
 #include "mapp/proxy/upstream.hpp"
 
 #include <algorithm>
@@ -21,6 +22,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -1229,6 +1231,64 @@ void write_error(std::string_view reason) {
     std::cout << "}\n" << std::flush;
 }
 
+std::string base64_encode(std::string_view bytes);
+
+void write_rule_state(const ProxyRuleState& state,
+                      const std::vector<proxy::RewriteRule>& rules, bool active) {
+    std::cout << "{\"event\":\"rules\",\"revision\":" << state.revision
+              << ",\"can_undo\":" << (state.can_undo ? "true" : "false")
+              << ",\"can_redo\":" << (state.can_redo ? "true" : "false")
+              << ",\"active\":" << (active ? "true" : "false")
+              << ",\"encoded_base64\":";
+    quote(std::cout, base64_encode(state.encoded));
+    std::cout << ",\"rules\":[";
+    const char* separator = "";
+    for (const auto& rule : rules) {
+        std::cout << separator << "{\"id\":";
+        quote(std::cout, rule.id);
+        std::cout << ",\"enabled\":" << (rule.enabled ? "true" : "false")
+                  << ",\"target\":" << static_cast<unsigned>(rule.target)
+                  << ",\"header\":";
+        quote(std::cout, rule.header);
+        std::cout << ",\"find_base64\":";
+        quote(std::cout, base64_encode(rule.needle));
+        std::cout << ",\"replace_base64\":";
+        quote(std::cout, base64_encode(rule.replacement));
+        const auto optional_text = [](const std::optional<std::string>& value) {
+            if (value) quote(std::cout, *value);
+            else std::cout << "null";
+        };
+        std::cout << ",\"host\":"; optional_text(rule.selector.host);
+        std::cout << ",\"port\":";
+        if (rule.selector.port) std::cout << *rule.selector.port;
+        else std::cout << "null";
+        std::cout << ",\"path\":"; optional_text(rule.selector.path_prefix);
+        std::cout << ",\"method\":"; optional_text(rule.selector.method);
+        std::cout << ",\"status\":";
+        if (rule.selector.status) std::cout << *rule.selector.status;
+        else std::cout << "null";
+        std::cout << ",\"media\":"; optional_text(rule.selector.media_type);
+        std::cout << '}';
+        separator = ",";
+    }
+    std::cout << "]}\n" << std::flush;
+}
+
+void write_rule_preview(const proxy::RewriteResult& result, std::uint64_t revision) {
+    std::cout << "{\"event\":\"rule-preview\",\"revision\":" << revision
+              << ",\"replacements\":" << result.replacements
+              << ",\"changed_rules\":[";
+    const char* separator = "";
+    for (const auto& id : result.changed_rules) {
+        std::cout << separator;
+        quote(std::cout, id);
+        separator = ",";
+    }
+    std::cout << "],\"result_base64\":";
+    quote(std::cout, base64_encode(result.value));
+    std::cout << "}\n" << std::flush;
+}
+
 std::string_view intercept_error_name(proxy::InterceptError error) {
     using proxy::InterceptError;
     switch (error) {
@@ -1582,6 +1642,18 @@ int serve(const ServeOptions& options) {
     proxy::ListenerConfig config;
     config.project_id = project.id();
     config.generation = project.reserve_live_generation();
+    auto rule_state = project.proxy_rules();
+    auto saved_rules = proxy::decode_rewrite_rules(rule_state.encoded);
+    if (!saved_rules) {
+        std::cerr << "Proxy project rules are invalid.\n";
+        return 2;
+    }
+    config.rewrite = proxy::RewriteConfig{config.project_id, config.generation,
+                                           rule_state.revision, std::move(*saved_rules)};
+    if (!proxy::RewritePolicy(*config.rewrite).configured()) {
+        std::cerr << "Proxy project rules are invalid.\n";
+        return 2;
+    }
     if (!options.scope_file.empty()) {
         config.scope = read_scope_file(options.scope_file, config.project_id, config.generation);
         if (!config.scope) {
@@ -1645,6 +1717,95 @@ int serve(const ServeOptions& options) {
             }
             if (command == "STATUS") {
                 write_status(listener.status(), options, project.id(), "status", config.inspection_ca.get());
+            } else if (command == "RULE LIST") {
+                write_rule_state(rule_state, config.rewrite->rules,
+                                 listener.status().state == ListenerState::running);
+            } else if (command.starts_with("RULE SAVE ") || command.starts_with("RULE UNDO ") ||
+                       command.starts_with("RULE REDO ")) {
+                std::istringstream input(command);
+                std::string category, action, revision_text, encoded_text, extra;
+                input >> category >> action >> revision_text;
+                const auto expected = intercept_id(revision_text);
+                if (!expected || *expected != rule_state.revision) {
+                    write_error("rules-stale-revision");
+                    continue;
+                }
+                bool stored = false;
+                if (action == "SAVE") {
+                    input >> encoded_text;
+                    auto payload = base64_decode(encoded_text);
+                    auto rules = payload ? proxy::decode_rewrite_rules(*payload) : std::nullopt;
+                    if (!rules || input >> extra ||
+                        rule_state.revision == (std::numeric_limits<std::uint64_t>::max)()) {
+                        write_error("rules-invalid");
+                        continue;
+                    }
+                    proxy::RewriteConfig candidate{config.project_id, config.generation,
+                                                    rule_state.revision + 1, *rules};
+                    if (!proxy::RewritePolicy(candidate).configured()) {
+                        write_error("rules-invalid");
+                        continue;
+                    }
+                    stored = history->set_proxy_rules(rule_state, std::move(*payload));
+                } else if (action == "UNDO" || action == "REDO") {
+                    if (input >> extra) { write_error("rules-invalid"); continue; }
+                    stored = action == "UNDO" ? history->undo_proxy_rules(rule_state)
+                                               : history->redo_proxy_rules(rule_state);
+                } else { write_error("rules-invalid"); continue; }
+                if (!stored) { write_error("rules-stale-or-unavailable"); continue; }
+                auto next = proxy::decode_rewrite_rules(rule_state.encoded);
+                if (!next) {
+                    (void)listener.stop(std::chrono::milliseconds(1000));
+                    write_error("rules-saved-but-inactive-stopped");
+                    continue;
+                }
+                config.rewrite = proxy::RewriteConfig{config.project_id, config.generation,
+                                                      rule_state.revision, std::move(*next)};
+                if (listener.status().state == ListenerState::running &&
+                    !listener.set_rewrite(*config.rewrite)) {
+                    (void)listener.stop(std::chrono::milliseconds(1000));
+                    write_error("rules-saved-but-inactive-stopped");
+                    continue;
+                }
+                write_rule_state(rule_state, config.rewrite->rules,
+                                 listener.status().state == ListenerState::running);
+            } else if (command.starts_with("RULE PREVIEW ")) {
+                std::istringstream input(command);
+                std::string category, action, target_text, host64, port_text, path64,
+                            method64, status_text, media64, header64, value64, extra;
+                input >> category >> action >> target_text >> host64 >> port_text >> path64
+                      >> method64 >> status_text >> media64 >> header64 >> value64;
+                unsigned target_number = 99;
+                const auto target_parse = std::from_chars(
+                    target_text.data(), target_text.data() + target_text.size(), target_number);
+                const bool valid_target = target_parse.ec == std::errc{} &&
+                    target_parse.ptr == target_text.data() + target_text.size() &&
+                    target_number <= 5;
+                const auto port = intercept_id(port_text);
+                const auto host = base64_decode(host64), path = base64_decode(path64),
+                           method = base64_decode(method64), media = base64_decode(media64),
+                           header = base64_decode(header64), value = base64_decode(value64);
+                std::optional<std::uint64_t> status;
+                if (status_text != "~") status = intercept_id(status_text);
+                if (!valid_target || !port || *port > 65535 ||
+                    !host || !path || !method || !media || !header || !value ||
+                    (status_text != "~" && (!status || *status > 599)) ||
+                    value->size() > 65536 || input >> extra) {
+                    write_error("rules-preview-invalid");
+                    continue;
+                }
+                const proxy::ScopeInput preview_input{
+                    *host, static_cast<std::uint16_t>(*port),
+                    path->empty() ? std::nullopt : std::optional<std::string_view>(*path),
+                    method->empty() ? std::nullopt : std::optional<std::string_view>(*method),
+                    status ? std::optional<std::uint16_t>(static_cast<std::uint16_t>(*status))
+                           : std::nullopt,
+                    media->empty() ? std::nullopt : std::optional<std::string_view>(*media)};
+                const auto result = proxy::RewritePolicy(*config.rewrite).apply(
+                    static_cast<proxy::RewriteTarget>(target_number), config.project_id,
+                    config.generation, preview_input, *header, *value);
+                if (!result) write_error("rules-preview-unavailable");
+                else write_rule_preview(result, rule_state.revision);
             } else if (command == "INTERCEPT LIST") {
                 write_intercept_snapshot(listener.interceptions());
             } else if (command.starts_with("INTERCEPT VIEW ") ||
@@ -1776,6 +1937,8 @@ int serve(const ServeOptions& options) {
                 config.forwarding_access->generation = next_generation;
                 if (config.scope)
                     config.scope->generation = next_generation;
+                if (config.rewrite)
+                    config.rewrite->generation = next_generation;
                 if (config.upstream)
                     config.upstream->generation = next_generation;
                 config.capture = next_history;

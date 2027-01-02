@@ -24,6 +24,7 @@ struct ScopeSelector {
     std::optional<std::string> method;
     std::optional<std::uint16_t> status;
     std::optional<std::string> media_type;
+    bool operator==(const ScopeSelector&) const = default;
 };
 
 struct ScopeRule {

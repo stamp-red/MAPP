@@ -4,6 +4,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
@@ -133,6 +134,7 @@ class DesktopProxyProductTest final : public QObject {
     void shortPausedViewLifetime();
     void historyProjectionRolloverClearsEvictedSelection();
     void ownedWebSocketHistoryAndPrivacy();
+    void ownedRulesUiAndWire();
 };
 
 void DesktopProxyProductTest::connectClientsAndProfileCleanup() {
@@ -635,6 +637,139 @@ void DesktopProxyProductTest::ownedWebSocketHistoryAndPrivacy() {
     QVERIFY(!badFrame);
 }
 
+void DesktopProxyProductTest::ownedRulesUiAndWire() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    QVERIFY(privatePath(root.path(), true));
+    QFile secret(root.filePath("token"));
+    QVERIFY(secret.open(QIODevice::WriteOnly));
+    QCOMPARE(secret.write(token), qint64(64));
+    secret.close();
+    QVERIFY(privatePath(secret.fileName(), false));
+    OwnedOrigin origin;
+    QVERIFY(origin.listen());
+    Preferences prefs(root.filePath("settings.json"));
+    Workspace workspace(prefs);
+    QVERIFY(workspace.createProject(root.filePath("rules-a.db")));
+    workspace.findChild<QTabWidget*>("mainWorkspaceTabs")->setCurrentIndex(1);
+    auto* page = workspace.findChild<ProxyPage*>("proxyWorkspace");
+    QVERIFY(page);
+    page->bearerFile->setText(secret.fileName());
+    page->httpPort->setText(QString::number(origin.port()));
+    workspace.resize(1280, 900);
+    workspace.show();
+    page->start();
+    QTRY_VERIFY_WITH_TIMEOUT(page->state->text().startsWith("running"), 15000);
+    QTRY_COMPARE_WITH_TIMEOUT(page->ruleRevision, qint64(1), 5000);
+    page->views->setCurrentIndex(5);
+    page->ruleId->setText("owned-ui");
+    page->ruleTarget->setCurrentIndex(0);
+    page->ruleHeader->setText("X-Owned");
+    page->ruleFind->setText("A");
+    page->ruleReplace->setText("B");
+    page->ruleHost->setText("127.0.0.1");
+    page->rulePort->setText(QString::number(origin.port()));
+    page->rulePath->setText("/owned-rule");
+    page->ruleMethod->setText("GET");
+    press(page->findChild<QPushButton*>("proxyRuleApply"));
+    QTRY_COMPARE_WITH_TIMEOUT(page->ruleRevision, qint64(2), 5000);
+    QCOMPARE(page->rulesTable->rowCount(), 1);
+    page->rulesTable->setCurrentCell(0, 0);
+    QCOMPARE(page->ruleId->text(), QString("owned-ui"));
+    QCOMPARE(page->ruleFind->text(), QString("A"));
+    page->rulePreviewInput->setPlainText("A");
+    press(page->findChild<QPushButton*>("proxyRulePreview"));
+    QTRY_VERIFY_WITH_TIMEOUT(page->rulePreviewOutput->toPlainText().contains("After: B") &&
+                                 page->rulePreviewOutput->toPlainText().contains("owned-ui"), 5000);
+    const auto sendOwned = [&](QByteArray value, int expectedCount) {
+        QTcpSocket client;
+        client.connectToHost(QHostAddress::LocalHost, page->clientSession.port);
+        QTRY_COMPARE_WITH_TIMEOUT(client.state(), QAbstractSocket::ConnectedState, 5000);
+        const auto wire = request(origin.port(), "/owned-rule", "X-Owned: " + value + "\r\n");
+        QCOMPARE(client.write(wire), qint64(wire.size()));
+        client.flush();
+        QByteArray answer;
+        QTRY_VERIFY_WITH_TIMEOUT((answer += client.readAll()).contains("OWNED-OK"), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(origin.received.size(), expectedCount, 5000);
+        QVERIFY(!origin.received.back().toLower().contains("proxy-authorization"));
+        QVERIFY(!origin.received.back().contains(token));
+    };
+    sendOwned("A", 1);
+    QVERIFY(origin.received.back().contains("X-Owned: B\r\n"));
+    page->rulesTable->setCurrentCell(-1, -1);
+    page->ruleId->setText("owned-ui-second");
+    page->ruleFind->setText("B");
+    page->ruleReplace->setText("C");
+    press(page->findChild<QPushButton*>("proxyRuleApply"));
+    QTRY_COMPARE_WITH_TIMEOUT(page->ruleRevision, qint64(3), 5000);
+    QCOMPARE(page->rulesTable->rowCount(), 2);
+    sendOwned("A", 2);
+    QVERIFY(origin.received.back().contains("X-Owned: C\r\n"));
+    page->rulesTable->setCurrentCell(1, 0);
+    press(page->findChild<QPushButton*>("proxyRuleUp"));
+    QTRY_COMPARE_WITH_TIMEOUT(page->ruleRevision, qint64(4), 5000);
+    QCOMPARE(page->rulesTable->item(0, 2)->text(), QString("owned-ui-second"));
+    QCOMPARE(page->rulesTable->currentRow(), -1);
+    QVERIFY(page->ruleId->text().isEmpty());
+    page->rulesTable->setCurrentCell(1, 0);
+    QCOMPARE(page->ruleId->text(), QString("owned-ui"));
+    page->rulePreviewInput->setPlainText("A");
+    press(page->findChild<QPushButton*>("proxyRulePreview"));
+    QTRY_VERIFY_WITH_TIMEOUT(page->rulePreviewOutput->toPlainText().contains("After: B"), 5000);
+    if (const auto screenshot = qEnvironmentVariable("MAPP_TEST_RULE_SCREENSHOT");
+        !screenshot.isEmpty())
+        QVERIFY(workspace.grab().save(screenshot));
+    sendOwned("A", 3);
+    QVERIFY(origin.received.back().contains("X-Owned: B\r\n"));
+    page->rulesTable->setCurrentCell(1, 0);
+    press(page->findChild<QPushButton*>("proxyRuleToggle"));
+    QTRY_COMPARE_WITH_TIMEOUT(page->ruleRevision, qint64(5), 5000);
+    sendOwned("A", 4);
+    QVERIFY(origin.received.back().contains("X-Owned: A\r\n"));
+    press(page->findChild<QPushButton*>("proxyRuleUndo"));
+    QTRY_COMPARE_WITH_TIMEOUT(page->ruleRevision, qint64(6), 5000);
+    sendOwned("A", 5);
+    QVERIFY(origin.received.back().contains("X-Owned: B\r\n"));
+    press(page->findChild<QPushButton*>("proxyRuleRedo"));
+    QTRY_COMPARE_WITH_TIMEOUT(page->ruleRevision, qint64(7), 5000);
+    sendOwned("A", 6);
+    QVERIFY(origin.received.back().contains("X-Owned: A\r\n"));
+    page->rulesTable->setCurrentCell(1, 0);
+    QVERIFY(!page->ruleEnabled->isChecked());
+    page->ruleReplace->setText("D");
+    press(page->findChild<QPushButton*>("proxyRuleApply"));
+    QTRY_COMPARE_WITH_TIMEOUT(page->ruleRevision, qint64(8), 5000);
+    QCOMPARE(page->rulesTable->item(1, 1)->text(), QString("Off"));
+    sendOwned("A", 7);
+    QVERIFY(origin.received.back().contains("X-Owned: A\r\n"));
+    page->stop();
+    QTRY_COMPARE_WITH_TIMEOUT(page->child.state(), QProcess::NotRunning, 10000);
+    QCOMPARE(page->ruleRevision, qint64(0));
+    QVERIFY(page->rulePreviewOutput->toPlainText().isEmpty());
+    for (auto* field : {page->ruleId, page->ruleHeader, page->ruleFind,
+                        page->ruleReplace, page->ruleHost, page->rulePort,
+                        page->rulePath, page->ruleMethod, page->ruleStatus,
+                        page->ruleMedia})
+        QVERIFY(field->text().isEmpty());
+    QCOMPARE(page->ruleTarget->currentIndex(), 0);
+    page->ruleFind->undo();
+    page->ruleReplace->undo();
+    page->rulePreviewInput->undo();
+    QVERIFY(page->ruleFind->text().isEmpty());
+    QVERIFY(page->ruleReplace->text().isEmpty());
+    QVERIFY(page->rulePreviewInput->toPlainText().isEmpty());
+    QCOMPARE(mapp::Project(root.filePath("rules-a.db").toStdString(),
+                           mapp::Project::Open::read_only).proxy_rules().revision, std::uint64_t(8));
+    QVERIFY(workspace.createProject(root.filePath("rules-b.db")));
+    const auto other = mapp::Project(root.filePath("rules-b.db").toStdString(),
+                                     mapp::Project::Open::read_only).proxy_rules();
+    QCOMPARE(other.revision, std::uint64_t(1));
+    QVERIFY(other.encoded.empty());
+    QVERIFY(page->ruleFind->text().isEmpty());
+    QVERIFY(page->ruleReplace->text().isEmpty());
+    QVERIFY(page->rulePreviewInput->toPlainText().isEmpty());
+}
+
 void DesktopProxyProductTest::ownedClientKeyboardHistoryAndLifecycle() {
     QTemporaryDir root;
     QVERIFY(root.isValid());
@@ -674,12 +809,13 @@ void DesktopProxyProductTest::ownedClientKeyboardHistoryAndLifecycle() {
     QVERIFY(page && page->isVisible());
     auto* views = page->findChild<QTabWidget*>("proxyViews");
     QVERIFY(views);
-    QCOMPARE(views->count(), 5);
+    QCOMPARE(views->count(), 6);
     QCOMPARE(views->tabText(4), "Connect clients");
     QCOMPARE(views->tabText(0), "Intercept");
     QCOMPARE(views->tabText(1), "HTTP history");
     QCOMPARE(views->tabText(2), "WebSocket history");
     QCOMPARE(views->tabText(3), "Settings");
+    QCOMPARE(views->tabText(5), "Rules");
     QVERIFY(page->findChild<QTableWidget*>("proxyWsHistory"));
     QVERIFY(!page->findChild<QCheckBox*>("proxyWsRetainPayload")->isChecked());
     page->findChild<QLineEdit*>("proxyBearerFile")->setText(secret);

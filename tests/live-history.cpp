@@ -800,6 +800,8 @@ void migrate_v5_without_losing_saved_history() {
     check(sqlite3_open(temporary.file.string().c_str(), &db) == SQLITE_OK,
           "open migration fixture");
     const auto rc = sqlite3_exec(db,
+                                 "DROP TABLE proxy_rule_snapshot;"
+                                 "DROP TABLE proxy_rule_meta;"
                                  "DROP TABLE live_ws_message;"
                                  "DROP TABLE live_ws_meta;"
                                  "DROP TABLE live_revision_entry;"
@@ -997,6 +999,8 @@ void migrate_v11_http_history_to_ws_schema() {
     check(sqlite3_open(temporary.file.string().c_str(), &db) == SQLITE_OK,
           "open v11 migration fixture");
     const auto rc = sqlite3_exec(db,
+        "DROP TABLE proxy_rule_snapshot;"
+        "DROP TABLE proxy_rule_meta;"
         "DROP TABLE live_ws_message;"
         "DROP TABLE live_ws_meta;"
         "PRAGMA user_version=11;", nullptr, nullptr, nullptr);
@@ -1007,6 +1011,32 @@ void migrate_v11_http_history_to_ws_schema() {
           reopened.live_journal().rows.front().id == parent &&
           reopened.live_ws_journal().messages.empty(),
           "v11 HTTP history survives v12 WS journal migration");
+}
+
+void migrate_v12_history_to_project_rules() {
+    TempProject temporary;
+    std::uint64_t parent = 0;
+    {
+        Project project(temporary.file);
+        const auto generation = project.reserve_live_generation();
+        LiveHistory live(project, generation);
+        parent = live.start(request(project, generation, 1, "/v12-owned"));
+        live.finish(parent, LiveOutcome::incomplete, std::nullopt);
+    }
+    sqlite3* db = nullptr;
+    check(sqlite3_open(temporary.file.string().c_str(), &db) == SQLITE_OK,
+          "open v12 migration fixture");
+    const auto rc = sqlite3_exec(db,
+        "DROP TABLE proxy_rule_snapshot;"
+        "DROP TABLE proxy_rule_meta;"
+        "PRAGMA user_version=12;", nullptr, nullptr, nullptr);
+    check(sqlite3_close(db) == SQLITE_OK && rc == SQLITE_OK,
+          "restore valid v12 history before rule migration");
+    Project reopened(temporary.file, Project::Open::existing);
+    check(reopened.live_journal().rows.size() == 1 &&
+          reopened.live_journal().rows.front().id == parent &&
+          reopened.proxy_rules().revision == 1 && reopened.proxy_rules().encoded.empty(),
+          "v12 HTTP history and project identity survive v13 rule migration");
 }
 
 void websocket_expiry_purge_disposes_private_content() {
@@ -1145,6 +1175,7 @@ int main() {
         websocket_journal_is_project_scoped_and_durable();
         websocket_parent_retention_clears_live_and_durable_content();
         migrate_v11_http_history_to_ws_schema();
+        migrate_v12_history_to_project_rules();
         websocket_expiry_purge_disposes_private_content();
         websocket_journal_bounds_and_inflight_admission();
         std::cout << "live pairs, MXL3 transport, MXL1/2 reopen, recovery and v5 migration passed\n";
