@@ -82,7 +82,7 @@ def stop(process, stop_signal):
 def main(binary):
     version = subprocess.run([binary, "--version"], capture_output=True,
                              text=True, check=True)
-    assert "schema=3" in version.stdout, version.stdout
+    assert "schema=4" in version.stdout, version.stdout
     with tempfile.TemporaryDirectory(prefix="mapp-service-") as temporary:
         root = pathlib.Path(temporary)
         state = root / "state"
@@ -95,7 +95,7 @@ def main(binary):
         assert_exit(binary, dict(environment, MAPP_RESOURCE_LIMITS="2,1"), "E_RESOURCE_LIMITS")
         assert not (state / "schema.version").exists()
         running = start(binary, environment)
-        assert (state / "schema.version").read_text() == "3\n"
+        assert (state / "schema.version").read_text() == "4\n"
         assert (state / "schema.version").stat().st_mode & 0o777 == 0o600
         assert (state / "service.lock").stat().st_mode & 0o777 == 0o600
         assert_exit(binary, environment, "E_LOCK_BUSY")
@@ -136,7 +136,7 @@ def main(binary):
         assert (state / "schema.version").read_text() == "1\n"
         (state / ".schema.version.next").rmdir()
         stop(start(binary, environment), signal.SIGTERM)
-        assert (state / "schema.version").read_text() == "3\n"
+        assert (state / "schema.version").read_text() == "4\n"
 
         (state / "schema.version").write_text("9\n")
         assert_exit(binary, environment, "E_SCHEMA_UNSUPPORTED")

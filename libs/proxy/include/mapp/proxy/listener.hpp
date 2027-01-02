@@ -3,6 +3,7 @@
 #include "mapp/live_exchange.hpp"
 #include "mapp/proxy/access.hpp"
 #include "mapp/proxy/resources.hpp"
+#include "mapp/proxy/rewrite.hpp"
 #include "mapp/proxy/ca.hpp"
 #include "mapp/proxy/scope.hpp"
 #include "mapp/proxy/upstream.hpp"
@@ -14,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace mapp::proxy {
@@ -40,6 +42,20 @@ enum class StartError {
 
 enum class StopOutcome { already_stopped, drained, forced };
 
+// A service-issued identity for an already verified inbound mTLS peer. Only
+// trusted in-process service code can inject a connected socket with this
+// principal; client bytes never select a project or create one of these.
+// `current` must inspect the live durable allowlist, including revocation and
+// wall-clock expiry, rather than a handshake-time snapshot.
+class RemoteClientPrincipal {
+  public:
+    virtual ~RemoteClientPrincipal() = default;
+    [[nodiscard]] virtual std::string_view project_id() const noexcept = 0;
+    [[nodiscard]] virtual std::string_view client_id() const noexcept = 0;
+    [[nodiscard]] virtual bool current() const noexcept = 0;
+    [[nodiscard]] virtual std::chrono::system_clock::time_point expires_at() const noexcept = 0;
+};
+
 // A diagnostic is scoped to the current listener generation. A failed client
 // handshake cannot always prove why the client rejected the local certificate.
 enum class TlsDiagnostic {
@@ -60,6 +76,10 @@ struct ListenerConfig {
     std::uint64_t generation = 0;
     std::string bind_address = "127.0.0.1";
     std::uint16_t port = 0;
+    // Linux service mode has no persistent TCP acceptor. A separately
+    // authenticated service component injects connected loopback sockets.
+    // Ordinary local/desktop sessions keep this false.
+    bool service_internal_only = false;
     std::size_t connection_limit = 128;
     std::chrono::milliseconds idle_timeout{5000};
     // Paused items consume a connection slot. A timeout cancels rather than
@@ -70,6 +90,7 @@ struct ListenerConfig {
     // Scope can only narrow the separately authorized destination set. The
     // project and generation must match this listener before it binds.
     std::optional<ScopeConfig> scope;
+    std::optional<RewriteConfig> rewrite;
     // Outbound route selection cannot expand forwarding_access. The provider
     // resolves opaque references without writing secrets to project storage.
     std::optional<UpstreamConfig> upstream;
@@ -259,6 +280,15 @@ class Listener {
     Listener& operator=(const Listener&) = delete;
 
     [[nodiscard]] StartResult start(const ListenerConfig& config);
+#ifdef __linux__
+    // Consumes connected_fd on both success and failure. Only available for
+    // service_internal_only listeners; no client-controlled preface exists.
+    [[nodiscard]] bool admit_authenticated(
+        int connected_fd, std::shared_ptr<const RemoteClientPrincipal> principal);
+    // Returns after matching backend sessions have closed. A failed barrier
+    // must never be reported as a successful client revocation.
+    [[nodiscard]] bool close_authenticated(std::string_view client_id);
+#endif
     [[nodiscard]] ListenerStatus status() const;
     [[nodiscard]] InterceptSnapshot interceptions() const;
     [[nodiscard]] QueuedRawResult read_queued_raw(const std::string& project_id,
@@ -281,6 +311,9 @@ class Listener {
                                                         std::uint64_t expected_revision,
                                                         const InterceptEdit& edit);
     [[nodiscard]] InterceptResult set_interception(std::uint64_t generation, bool enabled);
+    // Replaces the policy for new exchanges on the listener worker. Existing
+    // exchanges retain their admitted immutable revision.
+    [[nodiscard]] bool set_rewrite(const RewriteConfig& config);
     [[nodiscard]] InterceptResult decide_interception(std::uint64_t generation,
                                                        std::uint64_t id,
                                                        InterceptDecision decision);

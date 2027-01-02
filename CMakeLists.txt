@@ -76,7 +76,7 @@ target_sources(mapp_evidence PRIVATE libs/evidence/src/verify.cpp)
 target_sources(mapp_evidence PRIVATE libs/evidence/src/report.cpp)
 
 add_library(mapp_proxy STATIC libs/proxy/src/resources.cpp libs/proxy/src/listener.cpp libs/proxy/src/h2_wire.cpp libs/proxy/src/access.cpp
-    libs/proxy/src/ca.cpp libs/proxy/src/scope.cpp libs/proxy/src/upstream.cpp
+    libs/proxy/src/ca.cpp libs/proxy/src/scope.cpp libs/proxy/src/rewrite.cpp libs/proxy/src/upstream.cpp
     libs/proxy/src/credential_store.cpp)
 target_include_directories(mapp_proxy PUBLIC libs/proxy/include)
 target_link_libraries(mapp_proxy PRIVATE mapp_boost_beast)
@@ -109,16 +109,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set(_mapp_service_schema 1)
         set(_mapp_service_read_schema 2)
     else()
-        set(_mapp_service_version "0.4.0")
-        set(_mapp_service_schema 3)
-        set(_mapp_service_read_schema 3)
+        set(_mapp_service_version "0.5.0")
+        set(_mapp_service_schema 4)
+        set(_mapp_service_read_schema 4)
     endif()
-    add_library(mapp_service_admin STATIC apps/service/admin.cpp apps/service/project_acl.cpp)
+    add_library(mapp_service_admin STATIC apps/service/admin.cpp apps/service/project_acl.cpp
+        apps/service/client_auth.cpp apps/service/remote_ingress.cpp)
     target_include_directories(mapp_service_admin PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/apps/service")
-    target_link_libraries(mapp_service_admin PUBLIC mapp_project mapp_proxy PRIVATE Threads::Threads)
+    target_link_libraries(mapp_service_admin PUBLIC mapp_project mapp_proxy mapp_history
+        PRIVATE Threads::Threads mapp_boost_asio)
     add_executable(mapp_proxyd apps/service/main.cpp)
-    target_link_libraries(mapp_proxyd PRIVATE mapp_proxy mapp_service_admin Threads::Threads)
+    target_link_libraries(mapp_proxyd PRIVATE mapp_proxy mapp_service_admin
+        mapp_history Threads::Threads)
     target_compile_definitions(mapp_proxyd PRIVATE
         MAPP_SERVICE_VERSION=\"${_mapp_service_version}\"
         MAPP_SERVICE_WRITE_SCHEMA=${_mapp_service_schema}
@@ -194,6 +197,15 @@ if(BUILD_TESTING)
     target_link_libraries(test_proxy_scope PRIVATE mapp_proxy)
     add_test(NAME proxy_scope COMMAND test_proxy_scope)
 
+    add_executable(test_proxy_rewrite tests/proxy-rewrite.cpp)
+    target_link_libraries(test_proxy_rewrite PRIVATE mapp_proxy mapp_project)
+    if(MSVC)
+        target_link_libraries(test_proxy_rewrite PRIVATE winsqlite3)
+    else()
+        target_link_libraries(test_proxy_rewrite PRIVATE SQLite::SQLite3)
+    endif()
+    add_test(NAME proxy_rewrite COMMAND test_proxy_rewrite)
+
     add_executable(test_proxy_listener tests/proxy-listener.cpp)
     target_link_libraries(test_proxy_listener PRIVATE mapp_proxy mapp_boost_asio)
     add_test(NAME proxy_listener COMMAND test_proxy_listener)
@@ -254,6 +266,10 @@ if(BUILD_TESTING)
     add_test(NAME proxy_product_ws COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-product-ws.py" $<TARGET_FILE:mapp>)
     set_tests_properties(proxy_product_ws PROPERTIES TIMEOUT 90)
+    add_test(NAME proxy_product_rewrite COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-product-rewrite.py"
+        $<TARGET_FILE:mapp> $<TARGET_FILE:proxy_h2_peer>)
+    set_tests_properties(proxy_product_rewrite PROPERTIES TIMEOUT 90)
     add_test(NAME proxy_ws_resources COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-ws-resources.py" $<TARGET_FILE:proxy_e2e_host>)
     set_tests_properties(proxy_ws_resources PROPERTIES TIMEOUT 90)
@@ -283,6 +299,20 @@ if(BUILD_TESTING)
         add_test(NAME service_project COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/service-project.py" $<TARGET_FILE:service_admin_host>
             $<TARGET_FILE:service_retention_seed>)
+        add_test(NAME service_client_auth COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/service-client-auth.py"
+            $<TARGET_FILE:service_admin_host>)
+        add_executable(service_remote_host tests/service-remote-host.cpp)
+        target_link_libraries(service_remote_host PRIVATE mapp_service_admin mapp_history)
+        add_test(NAME service_remote COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/service-remote.py"
+            $<TARGET_FILE:service_admin_host> $<TARGET_FILE:service_remote_host>
+            $<TARGET_FILE:proxy_h2_peer>)
+        set_tests_properties(service_remote PROPERTIES TIMEOUT 90)
+        add_test(NAME service_owned_probe COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/service-owned-probe.py"
+            $<TARGET_FILE:service_admin_host> $<TARGET_FILE:mapp_proxyd>)
+        set_tests_properties(service_owned_probe PROPERTIES TIMEOUT 45)
         add_executable(service_retention_seed tests/service-retention-seed.cpp)
         target_link_libraries(service_retention_seed PRIVATE mapp_history mapp_project)
         add_executable(service_project_acl tests/service-project-acl.cpp)

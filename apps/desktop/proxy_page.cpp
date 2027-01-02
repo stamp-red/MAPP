@@ -5,6 +5,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -151,6 +152,39 @@ std::optional<QByteArray> decoded(const QJsonValue& value) {
     if (!result || result.decoded.size() > maxBody)
         return {};
     return result.decoded;
+}
+
+QByteArray encodeRuleRows(const QJsonArray& rules) {
+    if (rules.size() > 16) return {};
+    QByteArray wire("MR1\n");
+    const auto hex = [](QByteArray value) {
+        return value.isEmpty() ? QByteArray("-") : value.toHex();
+    };
+    const auto optional = [&](const QJsonValue& value) {
+        return value.isString() ? hex(value.toString().toUtf8()) : QByteArray(".");
+    };
+    const auto number = [](const QJsonValue& value) {
+        return value.isDouble() ? QByteArray::number(value.toInteger()) : QByteArray(".");
+    };
+    for (const auto& entry : rules) {
+        if (!entry.isObject()) return {};
+        const auto item = entry.toObject();
+        const auto found = decoded(item.value("find_base64"));
+        const auto replacement = decoded(item.value("replace_base64"));
+        if (!found || !replacement) return {};
+        const QList<QByteArray> fields{
+            hex(item.value("id").toString().toUtf8()),
+            item.value("enabled").toBool() ? QByteArray("1") : QByteArray("0"),
+            QByteArray::number(item.value("target").toInteger(-1)),
+            hex(item.value("header").toString().toUtf8()),
+            hex(*found), hex(*replacement), optional(item.value("host")),
+            number(item.value("port")), optional(item.value("path")),
+            optional(item.value("method")), number(item.value("status")),
+            optional(item.value("media"))};
+        wire += fields.join('\t') + '\n';
+        if (wire.size() > 32768) return {};
+    }
+    return wire;
 }
 } // namespace
 
@@ -377,12 +411,119 @@ ProxyPage::ProxyPage(Workspace& owner) : QWidget(&owner), workspace(owner) {
     wsRetainPayload->setObjectName("proxyWsRetainPayload");
     wsRetainPayload->setChecked(false);
     settingsForm->addRow("WebSocket capture", wsRetainPayload);
-    settingsForm->addRow(plainLabel("Settings are kept only in this window. The CLI checks private paths, explicit scope, destination pins and TLS trust before forwarding.",
+    settingsForm->addRow(plainLabel("Connection settings are kept only in this window. The CLI checks private paths, explicit scope, destination pins and TLS trust before forwarding. Project rules have their own saved revision.",
                                      "proxySettingsLimit"));
     settings->setWidget(settingsContent);
     views->addTab(settings, "Settings");
     clients = new ProxyClients(this);
     views->addTab(clients, "Connect clients");
+    auto* rulePage = new QScrollArea;
+    rulePage->setWidgetResizable(true);
+    rulePage->setFrameShape(QFrame::NoFrame);
+    auto* ruleContent = new QWidget;
+    auto* ruleLayout = new QVBoxLayout(ruleContent);
+    ruleLayout->addWidget(plainLabel(
+        "Rules are ordered, project-local literal replacements. Scope matches the original message. "
+        "Route, credential, framing and provenance headers are locked. WebSocket Upgrade headers "
+        "are excluded; preview uses only the supplied fixture. Text bodies need a complete "
+        "bounded representation; SSE, encoded and binary content is left unchanged or denied before send.",
+        "proxyRuleSafety"));
+    ruleState = plainLabel("Start the proxy to load this project's saved rules.", "proxyRuleState");
+    ruleLayout->addWidget(ruleState);
+    rulesTable = table("proxyRules", {"Order", "Enabled", "ID", "Target", "Scope", "Find", "Replace"});
+    ruleLayout->addWidget(rulesTable);
+    auto* ruleActions = new QHBoxLayout;
+    ruleLayout->addLayout(ruleActions);
+    auto* applyRule = button("proxyRuleApply", "Apply rule", ruleActions);
+    auto* removeRuleButton = button("proxyRuleRemove", "Remove", ruleActions);
+    auto* toggleRuleButton = button("proxyRuleToggle", "Enable / disable", ruleActions);
+    auto* moveUp = button("proxyRuleUp", "Move up", ruleActions);
+    auto* moveDown = button("proxyRuleDown", "Move down", ruleActions);
+    auto* undoRule = button("proxyRuleUndo", "Undo", ruleActions);
+    auto* redoRule = button("proxyRuleRedo", "Redo", ruleActions);
+    connect(applyRule, &QPushButton::clicked, this, &ProxyPage::editRule);
+    connect(removeRuleButton, &QPushButton::clicked, this, &ProxyPage::removeRule);
+    connect(toggleRuleButton, &QPushButton::clicked, this, &ProxyPage::toggleRule);
+    connect(moveUp, &QPushButton::clicked, this, [this] { moveRule(-1); });
+    connect(moveDown, &QPushButton::clicked, this, [this] { moveRule(1); });
+    connect(undoRule, &QPushButton::clicked, this, [this] {
+        if (ruleRevision > 0)
+            send(QString("RULE UNDO %1").arg(ruleRevision), "rules",
+                 [this](const QJsonObject& value) { applyRules(value); });
+    });
+    connect(redoRule, &QPushButton::clicked, this, [this] {
+        if (ruleRevision > 0)
+            send(QString("RULE REDO %1").arg(ruleRevision), "rules",
+                 [this](const QJsonObject& value) { applyRules(value); });
+    });
+    auto* ruleForm = new QFormLayout;
+    ruleLayout->addLayout(ruleForm);
+    ruleTarget = new QComboBox;
+    ruleTarget->setObjectName("proxyRuleTarget");
+    ruleTarget->addItems({"Request header", "Request text body", "Response header",
+                          "Response text body", "Client WebSocket text", "Origin WebSocket text"});
+    ruleId = input("proxyRuleId", "Unique rule ID");
+    ruleHeader = input("proxyRuleHeader", "Header name for header target");
+    ruleFind = input("proxyRuleFind", "Literal text to find");
+    ruleReplace = input("proxyRuleReplace", "Replacement text (may be empty)");
+    ruleHost = input("proxyRuleHost", "Optional exact host");
+    rulePort = input("proxyRulePort", "Optional exact port");
+    rulePath = input("proxyRulePath", "Optional path prefix");
+    ruleMethod = input("proxyRuleMethod", "Optional method");
+    ruleStatus = input("proxyRuleStatus", "Optional response status");
+    ruleMedia = input("proxyRuleMedia", "Optional media type");
+    ruleEnabled = new QCheckBox("Enabled");
+    ruleEnabled->setObjectName("proxyRuleEnabled");
+    ruleEnabled->setChecked(true);
+    ruleForm->addRow("Rule ID", ruleId);
+    ruleForm->addRow("Target", ruleTarget);
+    ruleForm->addRow("Header", ruleHeader);
+    ruleForm->addRow("Find", ruleFind);
+    ruleForm->addRow("Replace", ruleReplace);
+    ruleForm->addRow("Host", ruleHost);
+    ruleForm->addRow("Port", rulePort);
+    ruleForm->addRow("Path prefix", rulePath);
+    ruleForm->addRow("Method", ruleMethod);
+    ruleForm->addRow("Status", ruleStatus);
+    ruleForm->addRow("Media", ruleMedia);
+    ruleForm->addRow("State", ruleEnabled);
+    ruleLayout->addWidget(plainLabel(
+        "Preview uses the scope fields above as an owned fixture context. It sends no traffic and "
+        "shows the ordered matched rule IDs and final text for the current saved revision.",
+        "proxyRulePreviewHelp"));
+    rulePreviewInput = new QPlainTextEdit;
+    rulePreviewInput->setObjectName("proxyRulePreviewInput");
+    rulePreviewInput->setPlaceholderText("Fixture header value, body or WebSocket text");
+    rulePreviewInput->setMaximumHeight(100);
+    ruleLayout->addWidget(rulePreviewInput);
+    auto* previewButton = button("proxyRulePreview", "Preview selected context", ruleLayout);
+    connect(previewButton, &QPushButton::clicked, this, &ProxyPage::previewRule);
+    rulePreviewOutput = new QPlainTextEdit;
+    rulePreviewOutput->setObjectName("proxyRulePreviewOutput");
+    rulePreviewOutput->setReadOnly(true);
+    rulePreviewOutput->setMaximumHeight(130);
+    ruleLayout->addWidget(rulePreviewOutput);
+    connect(rulesTable, &QTableWidget::itemSelectionChanged, this, [this] {
+        const int row = rulesTable->currentRow();
+        if (row < 0 || row >= ruleRows.size()) return;
+        const auto item = ruleRows.at(row).toObject();
+        ruleId->setText(item.value("id").toString());
+        ruleTarget->setCurrentIndex(int(item.value("target").toInteger()));
+        ruleHeader->setText(item.value("header").toString());
+        ruleFind->setText(QString::fromUtf8(decoded(item.value("find_base64")).value_or(QByteArray{})));
+        ruleReplace->setText(QString::fromUtf8(decoded(item.value("replace_base64")).value_or(QByteArray{})));
+        ruleHost->setText(item.value("host").toString());
+        rulePort->setText(item.value("port").isDouble()
+                              ? QString::number(item.value("port").toInteger()) : QString{});
+        rulePath->setText(item.value("path").toString());
+        ruleMethod->setText(item.value("method").toString());
+        ruleStatus->setText(item.value("status").isDouble()
+                                ? QString::number(item.value("status").toInteger()) : QString{});
+        ruleMedia->setText(item.value("media").toString());
+        ruleEnabled->setChecked(item.value("enabled").toBool());
+    });
+    rulePage->setWidget(ruleContent);
+    views->addTab(rulePage, "Rules");
     connect(views, &QTabWidget::currentChanged, this, [this](int index) {
         if (index != 0)
             clearRaw();
@@ -427,6 +568,193 @@ ProxyPage::~ProxyPage() {
         child.kill();
         (void)child.waitForFinished(2500);
     }
+}
+
+void ProxyPage::applyRules(const QJsonObject& value) {
+    if (value.value("revision").toInteger() < 1 ||
+        !value.value("rules").isArray() || value.value("rules").toArray().size() > 16 ||
+        !value.value("active").isBool()) {
+        setMessage("Proxy returned invalid project rules; closing the session.");
+        child.kill();
+        return;
+    }
+    ruleRevision = value.value("revision").toInteger();
+    ruleRows = value.value("rules").toArray();
+    const QSignalBlocker blocked(rulesTable);
+    rulesTable->setRowCount(ruleRows.size());
+    static const QStringList targets{"Request header", "Request body", "Response header",
+                                     "Response body", "Client WS text", "Origin WS text"};
+    for (int row = 0; row < ruleRows.size(); ++row) {
+        const auto item = ruleRows.at(row).toObject();
+        const auto target = int(item.value("target").toInteger(-1));
+        if (target < 0 || target >= targets.size() || !item.value("id").isString()) {
+            setMessage("Proxy returned invalid project rules; closing the session.");
+            child.kill();
+            return;
+        }
+        const auto scope = QString("%1:%2%3 %4")
+            .arg(item.value("host").toString("*"),
+                 item.value("port").isDouble()
+                     ? QString::number(item.value("port").toInteger()) : QString("*"),
+                 item.value("path").toString("/*"),
+                 item.value("method").toString("*"));
+        const QStringList columns{
+            QString::number(row + 1), item.value("enabled").toBool() ? "On" : "Off",
+            item.value("id").toString(), targets.at(target), scope,
+            QString::fromUtf8(decoded(item.value("find_base64")).value_or(QByteArray{})),
+            QString::fromUtf8(decoded(item.value("replace_base64")).value_or(QByteArray{}))};
+        for (int column = 0; column < columns.size(); ++column) {
+            auto* cell = new QTableWidgetItem(columns.at(column));
+            cell->setFlags(cell->flags() & ~Qt::ItemIsEditable);
+            rulesTable->setItem(row, column, cell);
+        }
+    }
+    // A save may toggle or reorder the selected row. Never leave an editor
+    // bound to its old row index or stale enabled state after publication.
+    rulesTable->clearSelection();
+    rulesTable->setCurrentCell(-1, -1);
+    clearRuleForm();
+    ruleState->setText(QString("Project rule revision %1 · %2 · %3 rule(s) · Undo %4 · Redo %5")
+        .arg(ruleRevision)
+        .arg(value.value("active").toBool() ? "active" : "saved, listener stopped")
+        .arg(ruleRows.size())
+        .arg(value.value("can_undo").toBool() ? "available" : "unavailable")
+        .arg(value.value("can_redo").toBool() ? "available" : "unavailable"));
+    rulePreviewOutput->clear();
+}
+
+void ProxyPage::clearRuleForm() {
+    for (auto* field : {ruleId, ruleHeader, ruleFind, ruleReplace, ruleHost,
+                        rulePort, rulePath, ruleMethod, ruleStatus, ruleMedia})
+        field->setText({}); // setText also discards Qt's undo history.
+    ruleTarget->setCurrentIndex(0);
+    ruleEnabled->setChecked(true);
+}
+
+void ProxyPage::saveRuleRows(QJsonArray next) {
+    if (ruleRevision < 1) {
+        setMessage("Start the project proxy and load its rules before editing.");
+        return;
+    }
+    const auto wire = encodeRuleRows(next);
+    if (wire.isEmpty()) {
+        setMessage("Rule configuration exceeded the bounded project format.");
+        return;
+    }
+    send(QString("RULE SAVE %1 %2").arg(ruleRevision).arg(encoded(wire)), "rules",
+         [this](const QJsonObject& value) { applyRules(value); });
+}
+
+void ProxyPage::editRule() {
+    if (ruleId->text().isEmpty() || ruleFind->text().isEmpty() ||
+        ruleFind->text().toUtf8().size() > 256 ||
+        ruleReplace->text().toUtf8().size() > 256) {
+        setMessage("Set a rule ID and a nonempty literal of at most 256 bytes.");
+        return;
+    }
+    const auto optional = [](const QString& text) -> QJsonValue {
+        return text.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(text);
+    };
+    auto number = [this](const QLineEdit* field, int low, int high) -> QJsonValue {
+        if (field->text().isEmpty()) return QJsonValue(QJsonValue::Null);
+        bool okay = false;
+        const auto value = field->text().toInt(&okay);
+        if (!okay || value < low || value > high) {
+            setMessage("Rule scope has an invalid port or response status.");
+            return QJsonValue(QJsonValue::Undefined);
+        }
+        return QJsonValue(value);
+    };
+    const auto port = number(rulePort, 1, 65535);
+    const auto status = number(ruleStatus, 100, 599);
+    if (port.isUndefined() || status.isUndefined()) return;
+    const auto target = ruleTarget->currentIndex();
+    QJsonObject item{
+        {"id", ruleId->text()}, {"enabled", ruleEnabled->isChecked()},
+        {"target", target},
+        {"header", (target == 0 || target == 2) ? ruleHeader->text() : QString{}},
+        {"find_base64", encoded(ruleFind->text().toUtf8())},
+        {"replace_base64", encoded(ruleReplace->text().toUtf8())},
+        {"host", optional(ruleHost->text())}, {"port", port},
+        {"path", optional(rulePath->text())},
+        {"method", optional(ruleMethod->text())}, {"status", status},
+        {"media", optional(ruleMedia->text())}};
+    auto next = ruleRows;
+    const auto row = rulesTable->currentRow();
+    if (row >= 0 && row < next.size()) next.replace(row, item);
+    else next.append(item);
+    saveRuleRows(std::move(next));
+}
+
+void ProxyPage::removeRule() {
+    const auto row = rulesTable->currentRow();
+    if (row < 0 || row >= ruleRows.size()) return;
+    auto next = ruleRows;
+    next.removeAt(row);
+    saveRuleRows(std::move(next));
+}
+
+void ProxyPage::moveRule(int delta) {
+    const auto row = rulesTable->currentRow();
+    if (row < 0 || row >= ruleRows.size() || row + delta < 0 ||
+        row + delta >= ruleRows.size()) return;
+    auto next = ruleRows;
+    const auto item = next.takeAt(row);
+    next.insert(row + delta, item);
+    saveRuleRows(std::move(next));
+}
+
+void ProxyPage::toggleRule() {
+    const auto row = rulesTable->currentRow();
+    if (row < 0 || row >= ruleRows.size()) return;
+    auto next = ruleRows;
+    auto item = next.at(row).toObject();
+    item["enabled"] = !item.value("enabled").toBool();
+    next.replace(row, item);
+    saveRuleRows(std::move(next));
+}
+
+void ProxyPage::previewRule() {
+    if (ruleRevision < 1) return;
+    const auto value = rulePreviewInput->toPlainText().toUtf8();
+    if (value.size() > 65536) {
+        setMessage("Rule preview is limited to 64 KiB of owned fixture text.");
+        return;
+    }
+    const auto target = ruleTarget->currentIndex();
+    const auto host = ruleHost->text().isEmpty() ? QString("127.0.0.1") : ruleHost->text();
+    const auto port = rulePort->text().isEmpty() ? httpPort->text() : rulePort->text();
+    const auto path = rulePath->text().isEmpty() ? QString("/owned") : rulePath->text();
+    const auto method = ruleMethod->text().isEmpty() ? QString("GET") : ruleMethod->text();
+    const auto status = ruleStatus->text().isEmpty() && (target == 2 || target == 3)
+        ? QString("200") : ruleStatus->text().isEmpty() ? QString("~") : ruleStatus->text();
+    const auto media = ruleMedia->text().isEmpty() && (target == 1 || target == 3)
+        ? QString("text/plain") : ruleMedia->text();
+    if (!positivePort(port)) {
+        setMessage("Set an owned fixture port for rule preview.");
+        return;
+    }
+    const auto line = QString("RULE PREVIEW %1 %2 %3 %4 %5 %6 %7 %8 %9")
+        .arg(target).arg(encoded(host.toUtf8())).arg(port).arg(encoded(path.toUtf8()))
+        .arg(encoded(method.toUtf8())).arg(status).arg(encoded(media.toUtf8()))
+        .arg(encoded(ruleHeader->text().toUtf8())).arg(encoded(value));
+    send(line, "rule-preview", [this, value](const QJsonObject& answer) {
+        const auto after = decoded(answer.value("result_base64"));
+        if (!after || !answer.value("changed_rules").isArray()) {
+            setMessage("Proxy returned invalid rule preview; closing the session.");
+            child.kill();
+            return;
+        }
+        QStringList ids;
+        for (const auto& item : answer.value("changed_rules").toArray())
+            ids.append(item.toString());
+        rulePreviewOutput->setPlainText(
+            QString("Revision %1 · ordered matches: %2 · replacements: %3\nBefore: %4\nAfter: %5")
+                .arg(answer.value("revision").toInteger())
+                .arg(ids.isEmpty() ? "none" : ids.join(", "))
+                .arg(answer.value("replacements").toInteger())
+                .arg(QString::fromUtf8(value)).arg(QString::fromUtf8(*after)));
+    });
 }
 
 bool ProxyPage::ownsProjectWriter() const {
@@ -651,6 +979,13 @@ bool ProxyPage::clearLive(QString reason, bool preserveHistory) {
     awaiting.reset();
     output.clear();
     clearRaw();
+    ruleRows = {};
+    ruleRevision = 0;
+    rulesTable->setRowCount(0);
+    clearRuleForm();
+    rulePreviewInput->setPlainText({});
+    rulePreviewOutput->setPlainText({});
+    ruleState->setText("Start the proxy to load this project's saved rules.");
     selectedId = selectedRevision = selectedConnection = selectedExchange = jumpExchange = 0;
     selectedTarget.clear();
     queued->setRowCount(0);
@@ -742,6 +1077,7 @@ void ProxyPage::processOutput() {
             clientSession.caFingerprint = value.value("inspection_ca_sha256").toString();
             clients->setSession(clientSession);
             applyStatus(value);
+            send("RULE LIST", "rules", [this](const QJsonObject& rules) { applyRules(rules); });
             poll->start();
             setMessage("Authorized local proxy running. Configure the client for the displayed loopback port.");
             continue;

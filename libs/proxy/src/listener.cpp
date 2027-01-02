@@ -39,6 +39,8 @@
 
 #ifdef _WIN32
 #include <winsock2.h>
+#else
+#include <unistd.h>
 #endif
 
 namespace mapp::proxy {
@@ -523,6 +525,37 @@ bool valid_edited_header(Message& candidate, const Message& previous, std::size_
     return serialize_queued_header(candidate, wire) && wire.size() <= limit;
 }
 
+template <class Message>
+bool apply_rewrite_headers(Message& message, const RewritePolicy* policy,
+                           RewriteTarget target, std::string_view project,
+                           std::uint64_t generation, const ScopeInput& input,
+                           std::size_t limit,
+                           std::optional<typename Message::header_type>* original_header = nullptr) {
+    if (!policy) return true;
+    try {
+        Message prior;
+        prior.base() = message.base();
+        prior.version(message.version());
+        std::vector<std::pair<std::string, std::string>> changed;
+        for (const auto& field : message.base()) {
+            const std::string name(field.name_string().data(), field.name_string().size());
+            const std::string_view value(field.value().data(), field.value().size());
+            const auto result = policy->apply(target, project, generation, input, name, value);
+            if (!result) return false;
+            if (result.value != value) {
+                if (!editable_header_name(name) || message.base().count(name) != 1)
+                    return false;
+                changed.emplace_back(name, std::move(result.value));
+            }
+        }
+        if (!changed.empty() && original_header)
+            *original_header = prior.base();
+        for (const auto& [name, value] : changed)
+            message.set(name, value);
+        return changed.empty() || valid_edited_header(message, prior, limit);
+    } catch (...) { return false; }
+}
+
 // HTTP/1.1 framing fields are checked before any origin dial. Repeated
 // Content-Length or mixed Content-Length/Transfer-Encoding is rejected even
 // if a parser could otherwise choose one interpretation.
@@ -670,6 +703,8 @@ struct Session : std::enable_shared_from_this<Session> {
     tcp::socket socket;
     asio::steady_timer timer;
     asio::steady_timer intercept_timer;
+    asio::steady_timer remote_expiry_timer;
+    std::shared_ptr<const RemoteClientPrincipal> remote_principal;
     const std::chrono::milliseconds idle_timeout;
     const std::uint32_t header_limit;
     const std::size_t body_limit;
@@ -685,6 +720,7 @@ struct Session : std::enable_shared_from_this<Session> {
     ScopePhase intercept_phase = ScopePhase::request;
     std::shared_ptr<const AccessGate> access;
     std::shared_ptr<const ScopePolicy> scope;
+    std::shared_ptr<const RewritePolicy> rewrite;
     std::shared_ptr<mapp::LiveCapture> capture;
     std::string capture_source_label;
     std::optional<std::uint64_t> exchange_id;
@@ -707,6 +743,9 @@ struct Session : std::enable_shared_from_this<Session> {
     std::unique_ptr<Response> response_origin_metadata;
     bool body_preparing = false;
     bool body_ready = false;
+    bool auto_rewrite_body = false;
+    bool auto_body_required = false;
+    bool auto_body_staged = false;
     std::string source_body;
     std::string staged_body;
     std::vector<mapp::LiveHeader> origin_response_headers;
@@ -775,7 +814,10 @@ struct Session : std::enable_shared_from_this<Session> {
     bool closed = false;
 
     Session(std::shared_ptr<Run> run, std::size_t session_id, tcp::socket accepted,
-            std::chrono::milliseconds idle_timeout);
+            std::chrono::milliseconds idle_timeout,
+            std::shared_ptr<const RemoteClientPrincipal> principal = {});
+    [[nodiscard]] bool remote_current() const noexcept;
+    void arm_remote_expiry();
     void start();
     void refresh_idle_timer();
     void read_request();
@@ -790,6 +832,8 @@ struct Session : std::enable_shared_from_this<Session> {
     void resolve_pause(InterceptDecision decision, mapp::LiveOutcome outcome);
     [[nodiscard]] bool can_prepare_body() const;
     void read_prepared_body();
+    bool start_auto_body(ScopePhase phase);
+    void finish_auto_body();
     void write_prepared_request_body();
     void write_prepared_response_body();
     void connect_origin();
@@ -1128,6 +1172,7 @@ struct WsBridge : std::enable_shared_from_this<WsBridge> {
     std::size_t retained_limit = max_ws_retained_bytes;
     std::size_t edit_limit = max_ws_message_bytes;
     std::array<std::optional<mapp::LiveWsMessage>, 2> pending;
+    std::array<std::shared_ptr<const RewritePolicy>, 2> pending_rewrite;
     std::string offered_subprotocols;
     std::array<std::optional<std::uint64_t>, 2> pause_ids;
     std::array<std::shared_ptr<std::string>, 2> source_payload;
@@ -1156,9 +1201,11 @@ struct WsBridge : std::enable_shared_from_this<WsBridge> {
                   std::string transmitted);
     void note_idle_timeout(const ErrorCode& error);
     void write(std::size_t direction, std::shared_ptr<std::string> payload, bool text);
-    bool maybe_pause(std::size_t direction, std::shared_ptr<std::string> payload, bool text);
+    bool maybe_pause(std::size_t direction, std::shared_ptr<std::string> original,
+                     std::shared_ptr<std::string> staged, bool text);
     void begin_pause(std::size_t direction, std::uint64_t id,
-                     std::shared_ptr<std::string> payload, bool text,
+                     std::shared_ptr<std::string> original,
+                     std::shared_ptr<std::string> staged, bool text,
                      std::chrono::milliseconds timeout);
     void resolve_pause(std::uint64_t id, InterceptDecision decision,
                        mapp::LiveOutcome outcome);
@@ -1193,8 +1240,10 @@ struct Run : ServiceBudget::Source, std::enable_shared_from_this<Run> {
     std::atomic<std::size_t> pending_intercept_count{0};
     const std::string project_id;
     const std::uint64_t generation;
+    const bool service_internal_only;
     std::shared_ptr<const AccessGate> access;
     std::shared_ptr<const ScopePolicy> scope;
+    std::shared_ptr<const RewritePolicy> rewrite;
     std::optional<UpstreamConfig> upstream_config;
     std::shared_ptr<CredentialProvider> credential_provider;
     AllowedOrigin listener_endpoint;
@@ -1264,11 +1313,14 @@ struct Run : ServiceBudget::Source, std::enable_shared_from_this<Run> {
     bool emergency_requested = false; // protected by active_mutex
 
     Run(const ListenerConfig& config, std::shared_ptr<const AccessGate> gate,
-        std::shared_ptr<const ScopePolicy> policy)
+        std::shared_ptr<const ScopePolicy> policy,
+        std::shared_ptr<const RewritePolicy> rewrite_policy)
         : intercept_queue_limit(config.intercept_queue_limit),
           intercept_timeout(config.intercept_timeout),
-          project_id(config.project_id), generation(config.generation), access(std::move(gate)),
-          scope(std::move(policy)), upstream_config(config.upstream),
+          project_id(config.project_id), generation(config.generation),
+          service_internal_only(config.service_internal_only), access(std::move(gate)),
+          scope(std::move(policy)), rewrite(std::move(rewrite_policy)),
+          upstream_config(config.upstream),
           credential_provider(config.credential_provider),
           capture(config.capture), capture_source_label(config.capture_source_label),
           ws_retain_payload(config.websocket_retain_payload),
@@ -1293,6 +1345,41 @@ struct Run : ServiceBudget::Source, std::enable_shared_from_this<Run> {
             worker.join();
     }
 
+    bool admit_session(tcp::socket socket,
+                       std::shared_ptr<const RemoteClientPrincipal> principal = {}) {
+        ErrorCode ignored;
+        if (!accepting || service_internal_only != static_cast<bool>(principal) ||
+            active.load(std::memory_order_relaxed) >= connection_limit ||
+            (principal && (principal->project_id() != project_id || !principal->current()))) {
+            if (accepting) ++connection_refusals;
+            socket.close(ignored);
+            return false;
+        }
+        auto id = next_session_id++;
+        auto session = std::make_shared<Session>(shared_from_this(), id, std::move(socket),
+                                                 idle_timeout, std::move(principal));
+        sessions.emplace(id, session);
+        active.fetch_add(1, std::memory_order_release);
+        try {
+            session->start();
+        } catch (...) {
+            session->close();
+            return false;
+        }
+        return true;
+    }
+
+    void close_authenticated(std::string_view client_id) {
+        std::vector<std::shared_ptr<Session>> matching;
+        for (const auto& [id, session] : sessions) {
+            (void)id;
+            if (session->remote_principal && session->remote_principal->client_id() == client_id)
+                matching.push_back(session);
+        }
+        for (const auto& session : matching)
+            session->close();
+    }
+
     void accept_next() {
         if (!accepting || !acceptor.is_open())
             return;
@@ -1304,20 +1391,7 @@ struct Run : ServiceBudget::Source, std::enable_shared_from_this<Run> {
             if (error && self->accepting)
                 self->fail_accept();
             if (!error) {
-                if (!self->accepting ||
-                    self->active.load(std::memory_order_relaxed) >= self->connection_limit) {
-                    if (self->accepting)
-                        ++self->connection_refusals;
-                    ErrorCode ignored;
-                    socket.close(ignored);
-                } else {
-                    auto id = self->next_session_id++;
-                    auto session =
-                        std::make_shared<Session>(self, id, std::move(socket), self->idle_timeout);
-                    self->sessions.emplace(id, session);
-                    self->active.fetch_add(1, std::memory_order_release);
-                    session->start();
-                }
+                self->admit_session(std::move(socket));
             }
             if (self->accepting && self->acceptor.is_open())
                 self->accept_next();
@@ -1337,7 +1411,9 @@ struct Run : ServiceBudget::Source, std::enable_shared_from_this<Run> {
     bool enqueue_intercept(const std::shared_ptr<Session>& session, InterceptItem item);
     bool enqueue_intercept(const std::shared_ptr<H2Stream>& stream, InterceptItem item);
     bool enqueue_ws_intercept(const std::shared_ptr<WsBridge>& bridge,
-                              std::size_t direction, std::shared_ptr<std::string> payload,
+                              std::size_t direction,
+                              std::shared_ptr<std::string> original,
+                              std::shared_ptr<std::string> staged,
                               InterceptItem item);
     bool resolve_intercept(std::uint64_t id, InterceptDecision decision,
                            mapp::LiveOutcome outcome);
@@ -1474,6 +1550,7 @@ struct H2Stream : std::enable_shared_from_this<H2Stream> {
     std::weak_ptr<H2ClientConnection> client;
     const std::int32_t client_id;
     const std::size_t body_limit;
+    std::shared_ptr<const RewritePolicy> rewrite;
     std::int32_t origin_id = 0;
     std::optional<Authorization> authorized;
     std::unique_ptr<Request> request;
@@ -1545,6 +1622,9 @@ struct H2Stream : std::enable_shared_from_this<H2Stream> {
     std::chrono::steady_clock::time_point paused_at{};
     bool body_preparing = false;
     bool body_ready = false;
+    bool auto_rewrite_body = false;
+    bool auto_body_required = false;
+    bool auto_body_staged = false;
     std::string source_body;
     std::string staged_body;
     std::size_t prepared_offset = 0;
@@ -1577,6 +1657,8 @@ struct H2Stream : std::enable_shared_from_this<H2Stream> {
                      std::chrono::milliseconds timeout);
     void resolve_pause(InterceptDecision decision, mapp::LiveOutcome outcome);
     InterceptEditResult prepare_body();
+    bool start_auto_body(ScopePhase phase);
+    void finish_auto_body();
     void finish_prepared_body();
     void reject(unsigned status);
     void close(mapp::LiveOutcome outcome = mapp::LiveOutcome::incomplete);
@@ -1633,6 +1715,8 @@ void H2Stream::begin_pause(std::uint64_t queue_id, ScopePhase phase,
     paused_at = std::chrono::steady_clock::now();
     body_preparing = false;
     body_ready = false;
+    auto_body_required = false;
+    auto_body_staged = false;
     source_body.clear();
     staged_body.clear();
     prepared_offset = 0;
@@ -1666,6 +1750,10 @@ void H2Stream::begin_pause(std::uint64_t queue_id, ScopePhase phase,
                 }
         self->close(mapp::LiveOutcome::cancelled);
     });
+    // A selected body is completely staged before the queued item can be
+    // forwarded. VIEW may report preparation in progress, never a final body
+    // that will silently change after FORWARD.
+    (void)start_auto_body(phase);
 }
 
 void H2Stream::resolve_pause(InterceptDecision decision, mapp::LiveOutcome outcome) {
@@ -1678,6 +1766,7 @@ void H2Stream::resolve_pause(InterceptDecision decision, mapp::LiveOutcome outco
         close(outcome);
         return;
     }
+    if (start_auto_body(phase)) return;
     if (phase == ScopePhase::request)
         connect_origin();
     else {
@@ -1706,11 +1795,127 @@ void H2Stream::finish_prepared_body() {
     body_ready = true;
     staged_body = source_body;
     prepared_offset = 0;
+    if (auto_rewrite_body) finish_auto_body();
+}
+
+bool H2Stream::start_auto_body(ScopePhase phase) {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    if ((auto_body_staged && intercept_phase == phase) ||
+        !rewrite || !session || closed || !request ||
+        (phase == ScopePhase::response && (!response || !original_response))) return false;
+    const auto target = phase == ScopePhase::request ? RewriteTarget::request_body
+                                                       : RewriteTarget::response_body;
+    const http::fields& fields = phase == ScopePhase::request
+        ? static_cast<const http::fields&>(original_request->base())
+        : static_cast<const http::fields&>(original_response->base());
+    std::string media;
+    if (fields.count(http::field::content_type) == 1) {
+        const auto value = fields[http::field::content_type];
+        media.assign(value.data(), value.size());
+    }
+    const ScopeInput input{scoped_host, scoped_port, scoped_path, scoped_method,
+        phase == ScopePhase::response
+            ? std::optional<std::uint16_t>(response->result_int()) : std::nullopt,
+        media.empty() ? std::nullopt : std::optional<std::string_view>(media)};
+    if (!rewrite->selects(target, session->project_id, session->generation, input))
+        return false;
+    const auto fail = [&] {
+        reject(phase == ScopePhase::request ? 422 : 502);
+        return true;
+    };
+    if (phase == ScopePhase::response && body_ready &&
+        intercept_phase == ScopePhase::request) {
+        if (!origin_wire_finished) return fail();
+        // The request's prepared bytes are no longer needed. Keep a response
+        // staging area separate in time so an early origin response cannot
+        // replace still-queued request bytes.
+        body_ready = false;
+        body_preparing = false;
+        auto_body_staged = false;
+        source_body.clear();
+        staged_body.clear();
+        prepared_offset = 0;
+    }
+    auto_body_required = true;
+    if (body_ready) {
+        intercept_phase = phase;
+        auto_rewrite_body = true;
+        finish_auto_body();
+        return true;
+    }
+    if (fields.count(http::field::content_encoding) ||
+        fields.count(http::field::content_range) ||
+        (phase == ScopePhase::request && !request_trailers.empty()) ||
+        (phase == ScopePhase::response &&
+         (scoped_method == "HEAD" || !response_trailers.empty() ||
+          !h1_response_trailer_names.empty() ||
+          response->result() == http::status::no_content ||
+          response->result() == http::status::not_modified ||
+          response->result() == http::status::reset_content))) return fail();
+    const auto expected = phase == ScopePhase::request
+        ? declared_content_length(*original_request)
+        : declared_content_length(*original_response);
+    if (!expected || *expected > (std::min)(body_limit, static_cast<std::size_t>(64 * 1024)))
+        return fail();
+    intercept_phase = phase;
+    auto_rewrite_body = true;
+    const auto prepared = prepare_body();
+    if (!prepared) {
+        auto_rewrite_body = false;
+        return fail();
+    }
+    return true;
+}
+
+void H2Stream::finish_auto_body() {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    if (!auto_rewrite_body || !rewrite || !body_ready || !session) return;
+    const auto phase = intercept_phase;
+    auto_rewrite_body = false;
+    const auto target = phase == ScopePhase::request ? RewriteTarget::request_body
+                                                       : RewriteTarget::response_body;
+    const http::fields& fields = phase == ScopePhase::request
+        ? static_cast<const http::fields&>(original_request->base())
+        : static_cast<const http::fields&>(original_response->base());
+    std::string media;
+    if (fields.count(http::field::content_type) == 1) {
+        const auto value = fields[http::field::content_type];
+        media.assign(value.data(), value.size());
+    }
+    const auto result = rewrite->apply(target, session->project_id, session->generation,
+        {scoped_host, scoped_port, scoped_path, scoped_method,
+         phase == ScopePhase::response
+             ? std::optional<std::uint16_t>(response->result_int()) : std::nullopt,
+         media.empty() ? std::nullopt : std::optional<std::string_view>(media)},
+        {}, staged_body);
+    if (!result) { reject(phase == ScopePhase::request ? 422 : 502); return; }
+    staged_body = std::move(result.value);
+    if (!result.changed_rules.empty()) {
+        http::fields& outgoing = phase == ScopePhase::request
+            ? static_cast<http::fields&>(request->base())
+            : static_cast<http::fields&>(response->base());
+        for (auto name : {"digest", "content-digest", "content-md5", "repr-digest", "etag"})
+            outgoing.erase(name);
+    }
+    if (phase == ScopePhase::request) {
+        request->content_length(staged_body.size());
+        auto_body_staged = true;
+        if (intercept_id) return;
+        connect_origin();
+    } else {
+        response->content_length(staged_body.size());
+        auto_body_staged = true;
+        if (intercept_id) return;
+        forward_response();
+        if (!origin_h2 && !response_ended) read_h1_response_chunk();
+    }
 }
 
 InterceptEditResult H2Stream::prepare_body() {
     InterceptEditResult result;
-    if (closed || !intercept_id) {
+    if (closed || (!intercept_id && !auto_rewrite_body)) {
         result.error = InterceptEditError::not_found;
         return result;
     }
@@ -1748,7 +1953,7 @@ InterceptEditResult H2Stream::prepare_body() {
         return result;
     }
     const auto extent = expected.value_or(observed);
-    if (extent > body_limit) {
+    if (extent > body_limit || (auto_rewrite_body && extent > 64 * 1024)) {
         result.error = InterceptEditError::resource_limit;
         return result;
     }
@@ -1843,6 +2048,10 @@ void H2ClientConnection::on_event(detail::H2Wire::Event event) {
     auto owner = session.lock();
     if (stopped || !owner)
         return;
+    if (!owner->remote_current()) {
+        owner->close();
+        return;
+    }
     if (event.kind == detail::H2Wire::EventKind::failure) {
         owner->close();
         return;
@@ -1918,11 +2127,12 @@ void H2ClientConnection::on_event(detail::H2Wire::Event event) {
 void H2Stream::on_request_headers(detail::H2Wire::Event event) {
     auto connection = client.lock();
     auto session = connection ? connection->session.lock() : nullptr;
-    if (closed || !session || !session->authorized_request ||
+    if (closed || !session || !session->remote_current() || !session->authorized_request ||
         !session->inspection_ca_unchanged()) {
         close();
         return;
     }
+    if (auto run = session->owner.lock()) rewrite = run->rewrite;
     std::string method, scheme, authority, path, host;
     bool regular_seen = false;
     std::size_t method_count = 0, scheme_count = 0, authority_count = 0, path_count = 0;
@@ -2024,9 +2234,21 @@ void H2Stream::on_request_headers(detail::H2Wire::Event event) {
         if (!admit_capture())
             return;
         transferring = true;
-        if (maybe_pause(ScopePhase::request,
-                        {scoped_host, scoped_port, scoped_path, scoped_method, {}, {}}))
+        std::optional<Request::header_type> before_rule_headers;
+        if (!apply_rewrite_headers(*request, rewrite.get(), RewriteTarget::request_header,
+                                   session->project_id, session->generation,
+                                   {scoped_host, scoped_port, scoped_path, scoped_method, {}, {}},
+                                   session->header_limit, &before_rule_headers)) {
+            reject(422);
             return;
+        }
+        if (maybe_pause(ScopePhase::request,
+                        {scoped_host, scoped_port, scoped_path, scoped_method, {}, {}})) {
+            if (intercept_id && request_source && before_rule_headers)
+                request_source->base() = std::move(*before_rule_headers);
+            return;
+        }
+        if (start_auto_body(ScopePhase::request)) return;
         connect_origin();
     } catch (...) {
         reject(503);
@@ -2034,6 +2256,9 @@ void H2Stream::on_request_headers(detail::H2Wire::Event event) {
 }
 
 void H2Stream::on_request_data(std::string data) {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    if (!session || !session->remote_current()) { close(); return; }
     if (rejecting)
         return;
     if (closed || request_ended ||
@@ -2127,7 +2352,8 @@ void H2Stream::connect_origin() {
     auto connection = client.lock();
     auto session = connection ? connection->session.lock() : nullptr;
     auto run = session ? session->owner.lock() : nullptr;
-    if (closed || !run || !authorized || !session->inspection_ca_unchanged()) {
+    if (closed || !run || !authorized || !session->remote_current() ||
+        !session->inspection_ca_unchanged()) {
         reject(502);
         return;
     }
@@ -2474,8 +2700,11 @@ void H2Stream::finish_capture(mapp::LiveOutcome outcome) {
 }
 
 void H2Stream::forward_request() {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
     if (closed || origin_request_submitted || !origin_wire || !request)
         return;
+    if (!session || !session->remote_current()) { close(); return; }
     try {
         detail::H2Wire::Headers headers;
         const auto method = std::string(request->method_string().data(),
@@ -2509,6 +2738,9 @@ void H2Stream::forward_request() {
 }
 
 void H2Stream::feed_request() {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    if (!session || !session->remote_current()) { close(); return; }
     if (!origin_h2) {
         feed_h1_request();
         return;
@@ -2518,6 +2750,7 @@ void H2Stream::feed_request() {
     feeding_request = true;
     if (body_ready && intercept_phase == ScopePhase::request) {
         while (prepared_offset < staged_body.size()) {
+            if (!session->remote_current()) { close(); break; }
             const auto size = (std::min)(static_cast<std::size_t>(transfer_chunk_bytes),
                                          staged_body.size() - prepared_offset);
             if (!origin_wire->queue_data(origin_id,
@@ -2529,6 +2762,7 @@ void H2Stream::feed_request() {
         }
     }
     while (!pending_request.empty()) {
+        if (!session->remote_current()) { close(); break; }
         const auto size = pending_request.front().size();
         if (!origin_wire->queue_data(origin_id, pending_request.front()))
             break;
@@ -2549,8 +2783,11 @@ void H2Stream::feed_request() {
 }
 
 void H2Stream::forward_h1_request() {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
     if (closed || origin_request_submitted || !origin_tls || !request)
         return;
+    if (!session || !session->remote_current()) { close(); return; }
     try {
         if (request_ended && request_trailers.empty()) {
             if (const auto advertised = declared_content_length(*original_request);
@@ -2594,6 +2831,9 @@ void H2Stream::forward_h1_request() {
 }
 
 void H2Stream::feed_h1_request() {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    if (!session || !session->remote_current()) { close(); return; }
     if (closed || !origin_request_submitted || !origin_headers_sent ||
         h1_request_writing || !origin_tls)
         return;
@@ -2664,6 +2904,9 @@ void H2Stream::feed_h1_request() {
 }
 
 void H2Stream::finish_h1_request() {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    if (!session || !session->remote_current()) { close(); return; }
     if (closed || !origin_tls || request_body_final_submitted)
         return;
     if (const auto advertised = declared_content_length(*original_request);
@@ -2797,8 +3040,25 @@ void H2Stream::read_h1_response_header() {
                 strip_hop_by_hop(self->response->base());
                 self->response->erase(http::field::transfer_encoding);
                 self->response->erase(http::field::trailer);
-                if (self->maybe_pause(ScopePhase::response, input))
+                auto active_connection = self->client.lock();
+                auto active_session = active_connection ? active_connection->session.lock() : nullptr;
+                if (!active_session) { self->reject(502); return; }
+                std::optional<Response::header_type> before_rule_headers;
+                if (!apply_rewrite_headers(*self->response, self->rewrite.get(),
+                                           RewriteTarget::response_header,
+                                           active_session->project_id, active_session->generation,
+                                           input, active_session->header_limit,
+                                           &before_rule_headers)) {
+                    self->reject(502);
                     return;
+                }
+                if (self->maybe_pause(ScopePhase::response, input)) {
+                    if (self->intercept_id && self->response_source &&
+                        before_rule_headers)
+                        self->response_source->base() = std::move(*before_rule_headers);
+                    return;
+                }
+                if (self->start_auto_body(ScopePhase::response)) return;
                 self->forward_response();
                 if (self->h1_response_parser->is_done())
                     self->on_response_end();
@@ -3027,8 +3287,19 @@ void H2Stream::on_response_headers(detail::H2Wire::Event event) {
         capture_response_received(event.end_stream);
         if (event.end_stream)
             response_ended = true;
-        if (maybe_pause(ScopePhase::response, input))
+        std::optional<Response::header_type> before_rule_headers;
+        if (!apply_rewrite_headers(*response, rewrite.get(), RewriteTarget::response_header,
+                                   session->project_id, session->generation, input,
+                                   session->header_limit, &before_rule_headers)) {
+            reject(502);
             return;
+        }
+        if (maybe_pause(ScopePhase::response, input)) {
+            if (intercept_id && response_source && before_rule_headers)
+                response_source->base() = std::move(*before_rule_headers);
+            return;
+        }
+        if (start_auto_body(ScopePhase::response)) return;
         forward_response();
     } catch (...) {
         reject(502);
@@ -3488,16 +3759,19 @@ bool Run::enqueue_intercept(const std::shared_ptr<H2Stream>& stream, InterceptIt
 
 bool Run::enqueue_ws_intercept(const std::shared_ptr<WsBridge>& bridge,
                                std::size_t direction,
-                               std::shared_ptr<std::string> payload,
+                               std::shared_ptr<std::string> original,
+                               std::shared_ptr<std::string> staged,
                                InterceptItem item) {
-    if (!accepting || !interception_enabled.load(std::memory_order_relaxed) || !payload)
+    if (!accepting || !interception_enabled.load(std::memory_order_relaxed) ||
+        !original || !staged)
         return false;
-    if (payload->size() > limits.retained_bytes) {
+    const auto queued_bytes = (std::max)(original->size(), staged->size());
+    if (queued_bytes > limits.retained_bytes) {
         ++body_refusals;
         return false;
     }
     if (pending_intercepts.size() >= intercept_queue_limit ||
-        ws_pending_bytes > intercept_queue_limit * limits.retained_bytes - payload->size()) {
+        ws_pending_bytes > intercept_queue_limit * limits.retained_bytes - queued_bytes) {
         ++queue_refusals;
         return false;
     }
@@ -3508,10 +3782,10 @@ bool Run::enqueue_ws_intercept(const std::shared_ptr<WsBridge>& bridge,
     item.generation = generation;
     try {
         pending_intercepts.emplace(id, PendingIntercept{
-            std::move(item), {}, {}, bridge, payload->size()});
-        ws_pending_bytes += payload->size();
+            std::move(item), {}, {}, bridge, queued_bytes});
+        ws_pending_bytes += queued_bytes;
         pending_intercept_count.store(pending_intercepts.size(), std::memory_order_release);
-        bridge->begin_pause(direction, id, std::move(payload),
+        bridge->begin_pause(direction, id, std::move(original), std::move(staged),
                             pending_intercepts.at(id).item.ws_text, intercept_timeout);
         return true;
     } catch (...) {
@@ -3537,8 +3811,10 @@ bool Run::resolve_intercept(std::uint64_t id, InterceptDecision decision,
     auto h2_stream = found->second.h2_stream.lock();
     auto ws_bridge = found->second.ws_bridge.lock();
     if (decision == InterceptDecision::forward &&
-        ((session && session->body_preparing) ||
-         (h2_stream && h2_stream->body_preparing)))
+        ((session && (session->body_preparing ||
+                     (session->auto_body_required && !session->auto_body_staged))) ||
+         (h2_stream && (h2_stream->body_preparing ||
+                        (h2_stream->auto_body_required && !h2_stream->auto_body_staged)))))
         return false;
     forget_intercept(id);
     if (ws_bridge && !ws_bridge->closed) {
@@ -3594,10 +3870,12 @@ std::size_t Run::resolve_all_intercepts(InterceptDecision decision,
 }
 
 Session::Session(std::shared_ptr<Run> run, std::size_t session_id, tcp::socket accepted,
-                 std::chrono::milliseconds idle_timeout)
+                 std::chrono::milliseconds idle_timeout,
+                 std::shared_ptr<const RemoteClientPrincipal> principal)
     : owner(run), project_id(run->project_id), generation(run->generation), id(session_id),
       socket(std::move(accepted)), timer(socket.get_executor()),
-      intercept_timer(socket.get_executor()), idle_timeout(idle_timeout),
+      intercept_timer(socket.get_executor()), remote_expiry_timer(socket.get_executor()),
+      remote_principal(std::move(principal)), idle_timeout(idle_timeout),
       header_limit(static_cast<std::uint32_t>(run->limits.header_bytes)),
       body_limit(run->limits.retained_bytes),
       access(run->access), scope(run->scope), capture(run->capture),
@@ -3607,7 +3885,8 @@ Session::Session(std::shared_ptr<Run> run, std::size_t session_id, tcp::socket a
 
 void WsBridge::start() {
     const auto owner = session.lock();
-    if (!owner || owner->closed || !owner->request || !owner->authorized_request) {
+    if (!owner || owner->closed || !owner->remote_current() || !owner->request ||
+        !owner->authorized_request) {
         finish(mapp::LiveOutcome::incomplete);
         return;
     }
@@ -3664,6 +3943,7 @@ void WsBridge::on_origin(const ErrorCode& error,
     const auto owner = session.lock();
     if (closed || !owner || owner->closed)
         return;
+    if (!owner->remote_current()) { owner->close(); return; }
     if (error == http::error::header_limit)
         if (const auto run = owner->owner.lock()) ++run->header_refusals;
     if (error || origin_response.result() != http::status::switching_protocols) {
@@ -3746,6 +4026,7 @@ void WsBridge::on_client(const ErrorCode& error,
     const auto owner = session.lock();
     if (closed || !owner || owner->closed)
         return;
+    if (!owner->remote_current()) { owner->close(); return; }
     if (error) {
         finish(mapp::LiveOutcome::incomplete);
         return;
@@ -3770,7 +4051,8 @@ void WsBridge::read(std::size_t direction) {
 }
 
 bool WsBridge::maybe_pause(std::size_t direction,
-                           std::shared_ptr<std::string> payload, bool text) {
+                           std::shared_ptr<std::string> original,
+                           std::shared_ptr<std::string> staged, bool text) {
     const auto owner = session.lock();
     const auto run = owner ? owner->owner.lock() : nullptr;
     if (!owner || !run || !owner->scope ||
@@ -3797,7 +4079,8 @@ bool WsBridge::maybe_pause(std::size_t direction,
         item.ws_ordinal = pending[direction] ? pending[direction]->ordinal : next_ordinal - 1;
         item.ws_text = text;
         if (run->enqueue_ws_intercept(shared_from_this(), direction,
-                                      std::move(payload), std::move(item)))
+                                      std::move(original), std::move(staged),
+                                      std::move(item)))
             return true;
     } catch (...) {
         // A selected message must not bypass interception on scope failure.
@@ -3808,16 +4091,17 @@ bool WsBridge::maybe_pause(std::size_t direction,
 }
 
 void WsBridge::begin_pause(std::size_t direction, std::uint64_t id,
-                           std::shared_ptr<std::string> payload, bool text,
+                           std::shared_ptr<std::string> original,
+                           std::shared_ptr<std::string> staged, bool text,
                            std::chrono::milliseconds timeout) {
     const auto owner = session.lock();
-    if (!owner || closed || direction > 1 || pause_ids[direction] || !payload)
+    if (!owner || closed || direction > 1 || pause_ids[direction] ||
+        !original || !staged)
         throw std::runtime_error("Invalid WS pause");
-    auto staged = std::make_shared<std::string>(*payload);
     auto timer = std::make_unique<asio::steady_timer>(owner->socket.get_executor());
     pause_ids[direction] = id;
     paused_at[direction] = std::chrono::steady_clock::now();
-    source_payload[direction] = std::move(payload);
+    source_payload[direction] = std::move(original);
     staged_payload[direction] = std::move(staged);
     pause_text[direction] = text;
     pause_timers[direction] = std::move(timer);
@@ -3926,6 +4210,10 @@ void WsBridge::write(std::size_t direction, std::shared_ptr<std::string> payload
                      bool text) {
     if (closed || !payload)
         return;
+    if (const auto owner = session.lock(); !owner || !owner->remote_current()) {
+        if (owner) owner->close();
+        return;
+    }
     auto self = shared_from_this();
     (direction == 0 ? origin : client)->write(payload, text,
         [self, direction, payload](const ErrorCode& written) {
@@ -3946,6 +4234,7 @@ void WsBridge::on_read(std::size_t direction, const ErrorCode& error,
     const auto owner = session.lock();
     if (closed || !owner || owner->closed)
         return;
+    if (!owner->remote_current()) { owner->close(); return; }
     note_idle_timeout(error);
     if (error == websocket::error::closed) {
         if (close_started)
@@ -3960,6 +4249,7 @@ void WsBridge::on_read(std::size_t direction, const ErrorCode& error,
         return;
     }
     const auto run = owner->owner.lock();
+    pending_rewrite[direction] = run ? run->rewrite : owner->rewrite;
     mapp::LiveWsMessage message;
     message.project_id = owner->project_id;
     message.generation = owner->generation;
@@ -3990,10 +4280,25 @@ void WsBridge::on_read(std::size_t direction, const ErrorCode& error,
             return;
         }
     }
-    auto payload = std::make_shared<std::string>(std::move(bytes));
-    if (maybe_pause(direction, payload, text))
+    auto original = std::make_shared<std::string>(std::move(bytes));
+    auto staged = original;
+    if (text && pending_rewrite[direction]) {
+        const auto result = pending_rewrite[direction]->apply(
+            direction == 0 ? RewriteTarget::websocket_client_text
+                           : RewriteTarget::websocket_origin_text,
+            owner->project_id, owner->generation,
+            {owner->scoped_host, owner->scoped_port, owner->scoped_path,
+             owner->scoped_method, {}, {}}, {}, *original);
+        if (!result || !valid_ws_text(result.value)) {
+            finish(mapp::LiveOutcome::incomplete);
+            return;
+        }
+        if (result.value != *original)
+            staged = std::make_shared<std::string>(std::move(result.value));
+    }
+    if (maybe_pause(direction, original, staged, text))
         return;
-    write(direction, std::move(payload), text);
+    write(direction, std::move(staged), text);
 }
 
 void WsBridge::on_control_close(std::size_t direction,
@@ -4011,9 +4316,11 @@ void WsBridge::on_control_close(std::size_t direction,
 
 void WsBridge::on_write(std::size_t direction, const ErrorCode& error,
                         std::size_t size, std::string transmitted) {
+    pending_rewrite[direction].reset();
     const auto owner = session.lock();
     if (closed || !owner || owner->closed)
         return;
+    if (!owner->remote_current()) { owner->close(); return; }
     note_idle_timeout(error);
     if (error) {
         finish(mapp::LiveOutcome::incomplete);
@@ -4104,7 +4411,7 @@ void Session::begin_websocket(const Authorization& authorized) {
 }
 
 void Session::handshake_websocket_origin() {
-    if (closed || !upstream || (inspection_active && !upstream_tls)) {
+    if (closed || !remote_current() || !upstream || (inspection_active && !upstream_tls)) {
         send_error(http::status::bad_gateway);
         return;
     }
@@ -4199,6 +4506,11 @@ ScopeInput Session::response_scope_input(const Response& origin) {
 }
 
 void Session::start() {
+    if (!remote_current()) {
+        close();
+        return;
+    }
+    arm_remote_expiry();
     refresh_idle_timer();
     if (access) {
         read_request();
@@ -4209,6 +4521,29 @@ void Session::start() {
     auto self = shared_from_this();
     socket.async_read_some(asio::buffer(first_byte),
                            [self](const ErrorCode&, std::size_t) { self->close(); });
+}
+
+bool Session::remote_current() const noexcept {
+    return !remote_principal ||
+           (remote_principal->project_id() == project_id && remote_principal->current() &&
+            std::chrono::system_clock::now() < remote_principal->expires_at());
+}
+
+void Session::arm_remote_expiry() {
+    if (!remote_principal || closed) return;
+    if (!remote_current()) {
+        close();
+        return;
+    }
+    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+        remote_principal->expires_at() - std::chrono::system_clock::now());
+    remote_expiry_timer.expires_after((std::min)(remaining, std::chrono::milliseconds{1000}));
+    auto self = shared_from_this();
+    remote_expiry_timer.async_wait([self](const ErrorCode& error) {
+        if (error || self->closed) return;
+        if (!self->remote_current()) self->close();
+        else self->arm_remote_expiry();
+    });
 }
 
 void Session::refresh_idle_timer() {
@@ -4240,15 +4575,22 @@ void Session::begin_pause(std::uint64_t queue_id, ScopePhase phase,
     intercept_phase = phase;
     body_preparing = false;
     body_ready = false;
+    auto_body_required = false;
+    auto_body_staged = false;
     source_body.clear();
     staged_body.clear();
     h2_prepared_response_offset = 0;
     if (phase == ScopePhase::request && request) {
         request_source = std::make_unique<Request>();
         request_source->base() = request->base();
+        request_source->method_string(request->method_string());
+        request_source->target(request->target());
+        request_source->version(request->version());
     } else if (phase == ScopePhase::response && response) {
         response_source = std::make_unique<Response>();
         response_source->base() = response->base();
+        response_source->result(response->result());
+        response_source->version(response->version());
     }
     timer.cancel();
     intercept_timer.expires_after(timeout);
@@ -4265,6 +4607,9 @@ void Session::begin_pause(std::uint64_t queue_id, ScopePhase phase,
             self->close();
         }
     });
+    // Selected bounded text bodies are prepared and rule-staged while the
+    // intercept remains queued. Run refuses FORWARD until staging completes.
+    (void)start_auto_body(phase);
 }
 
 void Session::resolve_pause(InterceptDecision decision, mapp::LiveOutcome outcome) {
@@ -4281,6 +4626,7 @@ void Session::resolve_pause(InterceptDecision decision, mapp::LiveOutcome outcom
         return;
     }
     if (phase == ScopePhase::request) {
+        if (start_auto_body(ScopePhase::request)) return;
         if (inspection_active) {
             if (origin_tls_ready)
                 write_origin_request();
@@ -4290,6 +4636,7 @@ void Session::resolve_pause(InterceptDecision decision, mapp::LiveOutcome outcom
             connect_origin();
         }
     } else {
+        if (start_auto_body(ScopePhase::response)) return;
         if (origin_h2)
             write_h2_response_header();
         else
@@ -4326,8 +4673,145 @@ bool Session::can_prepare_body() const {
                                : response_parser->is_done());
 }
 
+bool Session::start_auto_body(ScopePhase phase) {
+    if ((auto_body_staged && intercept_phase == phase) || !rewrite || closed || !request ||
+        (phase == ScopePhase::response && !response))
+        return false;
+    const auto target = phase == ScopePhase::request ? RewriteTarget::request_body
+                                                       : RewriteTarget::response_body;
+    const http::fields& header = phase == ScopePhase::request
+        ? static_cast<const http::fields&>(request->base())
+        : static_cast<const http::fields&>(response_origin_metadata->base());
+    std::string media;
+    if (header.count(http::field::content_type) == 1) {
+        const auto raw = header[http::field::content_type];
+        media.assign(raw.data(), raw.size());
+    }
+    const ScopeInput input{scoped_host, scoped_port, scoped_path, scoped_method,
+                           phase == ScopePhase::response
+                               ? std::optional<std::uint16_t>(response->result_int())
+                               : std::nullopt,
+                           media.empty() ? std::nullopt
+                                         : std::optional<std::string_view>(media)};
+    if (!rewrite->selects(target, project_id, generation, input)) return false;
+    auto_body_required = true;
+    const auto fail = [&] {
+        if (phase == ScopePhase::request)
+            send_error(http::status::unprocessable_entity);
+        else
+            send_error(http::status::bad_gateway);
+        return true;
+    };
+    if (phase == ScopePhase::response && body_ready &&
+        intercept_phase == ScopePhase::request) {
+        if (origin_h2 && !h2_request_wire_finished) return fail();
+        // An H2 origin returns directly to on_h2_origin(), without the
+        // read_response() reset used for an H1 origin. Never reuse request
+        // staging as the source of the selected response body.
+        body_ready = false;
+        body_preparing = false;
+        auto_body_staged = false;
+        source_body.clear();
+        staged_body.clear();
+        h2_prepared_offset = 0;
+    }
+    if (body_ready) {
+        intercept_phase = phase;
+        auto_rewrite_body = true;
+        finish_auto_body();
+        return true;
+    }
+    const http::fields& original = phase == ScopePhase::request
+        ? static_cast<const http::fields&>(request->base())
+        : static_cast<const http::fields&>(response_origin_metadata->base());
+    if (original.count(http::field::content_encoding) ||
+        original.count(http::field::content_range) ||
+        (phase == ScopePhase::request &&
+         (request->chunked() || !trailer_names.empty())) ||
+        (phase == ScopePhase::response &&
+         (head_request || !response_trailer_names.empty() ||
+          response->result() == http::status::no_content ||
+          response->result() == http::status::not_modified ||
+          response->result() == http::status::reset_content ||
+          (!origin_h2 && (!response_parser || response_parser->get().chunked())))))
+        return fail();
+    const auto expected = phase == ScopePhase::request
+        ? declared_content_length(*request)
+        : declared_content_length(*response_origin_metadata);
+    if (!expected || *expected > (std::min)(body_limit, static_cast<std::size_t>(64 * 1024)))
+        return fail();
+    intercept_phase = phase;
+    auto_rewrite_body = true;
+    body_preparing = true;
+    body_ready = false;
+    source_body.clear();
+    staged_body.clear();
+    try {
+        source_body.reserve(static_cast<std::size_t>(*expected));
+        staged_body.reserve(static_cast<std::size_t>(*expected));
+        read_prepared_body();
+    } catch (...) {
+        auto_rewrite_body = false;
+        return fail();
+    }
+    return true;
+}
+
+void Session::finish_auto_body() {
+    if (!auto_rewrite_body || !rewrite || !body_ready) return;
+    const auto phase = intercept_phase;
+    auto_rewrite_body = false;
+    const auto target = phase == ScopePhase::request ? RewriteTarget::request_body
+                                                       : RewriteTarget::response_body;
+    const http::fields& header = phase == ScopePhase::request
+        ? static_cast<const http::fields&>(request->base())
+        : static_cast<const http::fields&>(response_origin_metadata->base());
+    std::string media;
+    if (header.count(http::field::content_type) == 1) {
+        const auto raw = header[http::field::content_type];
+        media.assign(raw.data(), raw.size());
+    }
+    const auto result = rewrite->apply(target, project_id, generation,
+        {scoped_host, scoped_port, scoped_path, scoped_method,
+         phase == ScopePhase::response
+             ? std::optional<std::uint16_t>(response->result_int()) : std::nullopt,
+         media.empty() ? std::nullopt : std::optional<std::string_view>(media)},
+        {}, staged_body);
+    if (!result) {
+        if (phase == ScopePhase::request)
+            send_error(http::status::unprocessable_entity);
+        else
+            send_error(http::status::bad_gateway);
+        return;
+    }
+    staged_body = std::move(result.value);
+    if (!result.changed_rules.empty()) {
+        http::fields& fields = phase == ScopePhase::request
+            ? static_cast<http::fields&>(request->base())
+            : static_cast<http::fields&>(response->base());
+        for (auto name : {"digest", "content-digest", "content-md5", "repr-digest", "etag"})
+            fields.erase(name);
+    }
+    if (phase == ScopePhase::request) {
+        request->content_length(staged_body.size());
+        auto_body_staged = true;
+        if (intercept_id) return;
+        if (inspection_active) {
+            if (origin_tls_ready) write_origin_request();
+            else connect_inspected_origin();
+        } else connect_origin();
+    } else {
+        response->chunked(false);
+        response->content_length(staged_body.size());
+        auto_body_staged = true;
+        if (intercept_id) return;
+        if (origin_h2) write_h2_response_header();
+        else write_response(false);
+    }
+}
+
 void Session::read_prepared_body() {
-    if (closed || !intercept_id || !body_preparing)
+    if (closed || (!intercept_id && !auto_rewrite_body) || !body_preparing)
         return;
     const bool is_request = intercept_phase == ScopePhase::request;
     if (!is_request && origin_h2) {
@@ -4366,6 +4850,7 @@ void Session::read_prepared_body() {
             body_ready = true;
             staged_body = source_body;
             capture_received_response(*response, true);
+            if (auto_rewrite_body) finish_auto_body();
         }
         return;
     }
@@ -4378,6 +4863,7 @@ void Session::read_prepared_body() {
             capture_original_request(true);
         else
             capture_received_response(*response, true);
+        if (auto_rewrite_body) finish_auto_body();
         return;
     }
     auto self = shared_from_this();
@@ -4388,7 +4874,8 @@ void Session::read_prepared_body() {
         with_client_stream([&](auto& stream) {
             http::async_read_some(stream, client_buffer, *request_parser,
                 [self](const ErrorCode& error, std::size_t) {
-                    if (self->closed || !self->intercept_id || !self->body_preparing)
+                    if (self->closed || (!self->intercept_id && !self->auto_rewrite_body) ||
+                        !self->body_preparing)
                         return;
                     const auto size = self->request_bytes.size() -
                                       self->request_parser->get().body().size;
@@ -4415,7 +4902,8 @@ void Session::read_prepared_body() {
         with_upstream_stream([&](auto& stream) {
             http::async_read_some(stream, upstream_buffer, *response_parser,
                 [self](const ErrorCode& error, std::size_t) {
-                    if (self->closed || !self->intercept_id || !self->body_preparing)
+                    if (self->closed || (!self->intercept_id && !self->auto_rewrite_body) ||
+                        !self->body_preparing)
                         return;
                     const auto size = self->response_bytes.size() -
                                       self->response_parser->get().body().size;
@@ -4475,6 +4963,8 @@ bool Session::maybe_pause(ScopePhase phase, const ScopeInput& input) {
 void Session::read_request() {
     if (closed)
         return;
+    if (!remote_current()) { close(); return; }
+    if (auto run = owner.lock()) rewrite = run->rewrite;
     authorized_request.reset();
     trailer_names.clear();
     outbound_trailers.clear();
@@ -4512,6 +5002,7 @@ void Session::read_request() {
 }
 
 void Session::handle_request_header() {
+    if (!remote_current()) { close(); return; }
     const auto& header = request_parser->get();
     if (header.version() != 11 || !unambiguous_framing(header) ||
         unsafe_connection_nominations(header.base())) {
@@ -4852,9 +5343,21 @@ void Session::finish_request() {
         request->base().erase(http::field::expect);
     strip_hop_by_hop(request->base());
     request->keep_alive(false); // One authorized origin connection per request.
-    if (maybe_pause(ScopePhase::request,
-                    {scoped_host, scoped_port, scoped_path, scoped_method, {}, {}}))
+    std::optional<Request::header_type> before_rule_headers;
+    if (!apply_rewrite_headers(*request, rewrite.get(), RewriteTarget::request_header,
+                               project_id, generation,
+                               {scoped_host, scoped_port, scoped_path, scoped_method, {}, {}},
+                               header_limit, &before_rule_headers)) {
+        send_error(http::status::unprocessable_entity);
         return;
+    }
+    if (maybe_pause(ScopePhase::request,
+                    {scoped_host, scoped_port, scoped_path, scoped_method, {}, {}})) {
+        if (intercept_id && request_source && before_rule_headers)
+            request_source->base() = std::move(*before_rule_headers);
+        return;
+    }
+    if (start_auto_body(ScopePhase::request)) return;
     connect_origin();
 }
 
@@ -4863,6 +5366,7 @@ void Session::connect_origin() {
 }
 
 void Session::connect_authorized_origin(void (Session::*on_ready)()) {
+    if (!remote_current()) { close(); return; }
     auto run = owner.lock();
     if (!run || !authorized_request) {
         send_error(http::status::bad_gateway);
@@ -4908,6 +5412,7 @@ void Session::connect_authorized_origin(void (Session::*on_ready)()) {
                 const auto self = weak.lock();
                 if (!self || self->closed)
                     return;
+                if (!self->remote_current()) { self->close(); return; }
                 self->upstream_operation.reset();
                 if (result != UpstreamError::none) {
                     if (const auto owned = self->owner.lock())
@@ -5161,10 +5666,11 @@ void Session::handshake_inspection_client() {
 }
 
 void Session::read_inspected_request() {
-    if (closed || !inspection_ca_unchanged()) {
+    if (closed || !remote_current() || !inspection_ca_unchanged()) {
         close();
         return;
     }
+    if (auto run = owner.lock()) rewrite = run->rewrite;
     trailer_names.clear();
     outbound_trailers.clear();
     generated_continue = false;
@@ -5201,6 +5707,7 @@ void Session::read_inspected_request() {
 }
 
 void Session::handle_inspected_header() {
+    if (!remote_current()) { close(); return; }
     const auto& header = request_parser->get();
     if (header.version() != 11 || header.method() == http::verb::connect ||
         !unambiguous_framing(header) || unsafe_connection_nominations(header.base())) {
@@ -5329,9 +5836,21 @@ void Session::finish_inspected_request() {
         request->base().erase(http::field::expect);
     strip_hop_by_hop(request->base());
     request->keep_alive(false);
-    if (maybe_pause(ScopePhase::request,
-                    {scoped_host, scoped_port, scoped_path, scoped_method, {}, {}}))
+    std::optional<Request::header_type> before_rule_headers;
+    if (!apply_rewrite_headers(*request, rewrite.get(), RewriteTarget::request_header,
+                               project_id, generation,
+                               {scoped_host, scoped_port, scoped_path, scoped_method, {}, {}},
+                               header_limit, &before_rule_headers)) {
+        send_error(http::status::unprocessable_entity);
         return;
+    }
+    if (maybe_pause(ScopePhase::request,
+                    {scoped_host, scoped_port, scoped_path, scoped_method, {}, {}})) {
+        if (intercept_id && request_source && before_rule_headers)
+            request_source->base() = std::move(*before_rule_headers);
+        return;
+    }
+    if (start_auto_body(ScopePhase::request)) return;
     if (origin_tls_ready)
         write_origin_request();
     else
@@ -5343,6 +5862,7 @@ void Session::connect_tunnel() {
 }
 
 void Session::send_tunnel_established() {
+    if (!remote_current()) { close(); return; }
     refresh_idle_timer();
     auto self = shared_from_this();
     asio::async_write(socket, asio::buffer(tunnel_established, sizeof(tunnel_established) - 1),
@@ -5365,6 +5885,7 @@ void Session::send_tunnel_established() {
 }
 
 void Session::flush_tunnel_prefix() {
+    if (!remote_current()) { close(); return; }
     if (client_buffer.size() == 0) {
         start_tunnel_relay();
         return;
@@ -5393,6 +5914,7 @@ void Session::start_tunnel_relay() {
 void Session::read_tunnel_client() {
     if (closed || client_tunnel_eof)
         return;
+    if (!remote_current()) { close(); return; }
     auto self = shared_from_this();
     socket.async_read_some(
         asio::buffer(client_tunnel_bytes), [self](const ErrorCode& error, std::size_t bytes) {
@@ -5406,6 +5928,7 @@ void Session::read_tunnel_client() {
                 self->finish_tunnel_leg(true);
                 return;
             }
+            if (!self->remote_current()) { self->close(); return; }
             self->refresh_idle_timer();
             asio::async_write(
                 *self->upstream, asio::buffer(self->client_tunnel_bytes.data(), bytes),
@@ -5474,6 +5997,7 @@ void Session::finish_tunnel_leg(bool client_leg) {
 }
 
 void Session::write_origin_request() {
+    if (!remote_current()) { close(); return; }
     // The origin's ALPN is authoritative. A later keep-alive request or
     // resumed interception must never serialize HTTP/1.1 onto an h2 socket.
     if (origin_h2) {
@@ -5506,7 +6030,7 @@ void Session::write_origin_request() {
 
 void Session::write_h2_origin_request() {
     if (closed || !h2_origin_wire || !request || !authorized_request ||
-        !inspection_ca_unchanged()) {
+        !remote_current() || !inspection_ca_unchanged()) {
         send_error(http::status::bad_gateway);
         return;
     }
@@ -5556,6 +6080,7 @@ void Session::write_h2_origin_request() {
 }
 
 void Session::feed_h2_prepared_body() {
+    if (!remote_current()) { close(); return; }
     if (closed || !h2_origin_wire)
         return;
     if (h2_prepared_offset == staged_body.size()) {
@@ -5581,7 +6106,7 @@ void Session::feed_h2_prepared_body() {
 
 void Session::forward_h2_request_chunk(std::size_t size, ErrorCode terminal_error) {
     h2_request_terminal_error = terminal_error;
-    if (closed || !h2_origin_wire || size > transfer_chunk_bytes ||
+    if (closed || !remote_current() || !h2_origin_wire || size > transfer_chunk_bytes ||
         !h2_origin_wire->queue_data(h2_origin_stream_id,
                                     std::string(request_bytes.data(), size))) {
         close();
@@ -5590,6 +6115,7 @@ void Session::forward_h2_request_chunk(std::size_t size, ErrorCode terminal_erro
 }
 
 void Session::finish_h2_request_stream() {
+    if (!remote_current()) { close(); return; }
     const auto& parsed = request_parser->get();
     detail::H2Wire::Headers trailers;
     for (const auto& name : trailer_names) {
@@ -5738,11 +6264,23 @@ void Session::on_h2_origin(detail::H2Wire::Event event) {
                 response->chunked(true);
             }
             response->keep_alive(client_keep_alive);
+            std::optional<Response::header_type> before_rule_headers;
+            if (!apply_rewrite_headers(*response, rewrite.get(),
+                                       RewriteTarget::response_header,
+                                       project_id, generation,
+                                       response_scope_input(*response), header_limit,
+                                       &before_rule_headers)) {
+                send_error(http::status::bad_gateway);
+                return;
+            }
             if (maybe_pause(ScopePhase::response, response_scope_input(*response))) {
+                if (intercept_id && response_source && before_rule_headers)
+                    response_source->base() = std::move(*before_rule_headers);
                 if (event.end_stream)
                     h2_response_ended = true;
                 return;
             }
+            if (start_auto_body(ScopePhase::response)) return;
             write_h2_response_header();
         } else {
             if (event.header_category != NGHTTP2_HCAT_HEADERS ||
@@ -5940,6 +6478,7 @@ void Session::write_h2_response_chunk() {
 }
 
 void Session::write_prepared_request_body() {
+    if (!remote_current()) { close(); return; }
     auto self = shared_from_this();
     const auto complete = [self](const ErrorCode& error, std::size_t transferred) {
         if (self->closed)
@@ -5980,6 +6519,7 @@ void Session::stream_request_body() {
                               [self](const ErrorCode& error, std::size_t) {
                                   if (self->closed)
                                       return;
+                                  if (!self->remote_current()) { self->close(); return; }
                                   const auto size = self->request_bytes.size() -
                                                     self->request_parser->get().body().size;
                                   self->request_observed += size;
@@ -6006,6 +6546,7 @@ void Session::stream_request_body() {
 }
 
 void Session::forward_request_chunk(std::size_t size, ErrorCode terminal_error) {
+    if (!remote_current()) { close(); return; }
     refresh_idle_timer();
     auto self = shared_from_this();
     const auto complete = [self, size, terminal_error](const ErrorCode& error, std::size_t) {
@@ -6035,6 +6576,7 @@ void Session::forward_request_chunk(std::size_t size, ErrorCode terminal_error) 
 }
 
 void Session::finish_request_stream() {
+    if (!remote_current()) { close(); return; }
     if (origin_h2) {
         finish_h2_request_stream();
         return;
@@ -6082,6 +6624,8 @@ void Session::read_response() {
         return;
     body_preparing = false;
     body_ready = false;
+    auto_body_required = false;
+    auto_body_staged = false;
     source_body.clear();
     staged_body.clear();
     h2_prepared_response_offset = 0;
@@ -6175,8 +6719,19 @@ void Session::handle_response_header() {
             client_keep_alive = false;
         strip_hop_by_hop(response->base());
         response->keep_alive(client_keep_alive);
-        if (maybe_pause(ScopePhase::response, intercept_input))
+        std::optional<Response::header_type> before_rule_headers;
+        if (!apply_rewrite_headers(*response, rewrite.get(), RewriteTarget::response_header,
+                                   project_id, generation, intercept_input, header_limit,
+                                   &before_rule_headers)) {
+            send_error(http::status::bad_gateway);
             return;
+        }
+        if (maybe_pause(ScopePhase::response, intercept_input)) {
+            if (intercept_id && response_source && before_rule_headers)
+                response_source->base() = std::move(*before_rule_headers);
+            return;
+        }
+        if (start_auto_body(ScopePhase::response)) return;
     }
     write_response(header.result_int() < 200);
 }
@@ -6399,6 +6954,7 @@ void Session::response_sent(bool interim) {
     upstream_buffer.consume(upstream_buffer.size());
     body_preparing = false;
     body_ready = false;
+    auto_rewrite_body = false;
     source_body.clear();
     staged_body.clear();
     request_source.reset();
@@ -6508,6 +7064,7 @@ void Session::close() {
     try {
         timer.cancel();
         intercept_timer.cancel();
+        remote_expiry_timer.cancel();
     } catch (...) {
         // Socket close below is still required if timer cancellation fails.
     }
@@ -6627,6 +7184,13 @@ StartResult Listener::start(const ListenerConfig& requested) {
         return failed(StartError::invalid_generation);
     if (!valid_limits(config, impl_->service != nullptr))
         return failed(StartError::invalid_limits);
+#ifndef __linux__
+    if (config.service_internal_only)
+        return failed(StartError::remote_auth_unavailable);
+#endif
+    if (config.service_internal_only && (config.port != 0 || !config.forwarding_access ||
+                                         !config.scope))
+        return failed(StartError::invalid_access);
 
     std::shared_ptr<const AccessGate> access;
     if (config.forwarding_access) {
@@ -6645,6 +7209,7 @@ StartResult Listener::start(const ListenerConfig& requested) {
     if (config.capture && (!access || !valid_capture_source_label(config.capture_source_label)))
         return failed(StartError::invalid_access);
     std::shared_ptr<const ScopePolicy> scope;
+    std::shared_ptr<const RewritePolicy> rewrite;
     if (config.scope) {
         if (!access || config.scope->project_id != config.project_id ||
             config.scope->generation != config.generation)
@@ -6657,6 +7222,16 @@ StartResult Listener::start(const ListenerConfig& requested) {
         } catch (...) {
             return failed(StartError::resource_failure);
         }
+    }
+    if (config.rewrite) {
+        if (!access || config.rewrite->project_id != config.project_id ||
+            config.rewrite->generation != config.generation)
+            return failed(StartError::invalid_access);
+        try {
+            auto policy = std::make_shared<RewritePolicy>(*config.rewrite);
+            if (!policy->configured()) return failed(StartError::invalid_access);
+            rewrite = std::move(policy);
+        } catch (...) { return failed(StartError::resource_failure); }
     }
     if (config.forwarding_access && !config.forwarding_access->tls_inspection.empty() &&
         (!config.inspection_ca ||
@@ -6702,7 +7277,7 @@ StartResult Listener::start(const ListenerConfig& requested) {
 
     std::shared_ptr<Run> run;
     try {
-        run = std::make_shared<Run>(config, access, scope);
+        run = std::make_shared<Run>(config, access, scope, rewrite);
         if (impl_->service) {
             run->partition = impl_->service->reserve(config.project_id, run);
             if (!run->partition)
@@ -6714,6 +7289,8 @@ StartResult Listener::start(const ListenerConfig& requested) {
     } catch (...) {
         return failed(StartError::resource_failure);
     }
+    tcp::endpoint actual(address, 0);
+    if (!config.service_internal_only) {
     const tcp::endpoint endpoint(address, config.port);
     run->acceptor.open(endpoint.protocol(), error);
     if (error)
@@ -6744,9 +7321,10 @@ StartResult Listener::start(const ListenerConfig& requested) {
     run->acceptor.listen(backlog, error);
     if (error)
         return failed(StartError::bind_failed);
-    const auto actual = run->acceptor.local_endpoint(error);
+    actual = run->acceptor.local_endpoint(error);
     if (error)
         return failed(StartError::bind_failed);
+    }
     run->listener_endpoint = {actual.address().to_string(), actual.port()};
     if (config.upstream) {
         try {
@@ -6779,7 +7357,8 @@ StartResult Listener::start(const ListenerConfig& requested) {
             access && !config.forwarding_access->tls_inspection.empty();
         started.capture_enabled = static_cast<bool>(config.capture);
         started.scope_enabled = static_cast<bool>(scope);
-        run->accept_next();
+        if (!config.service_internal_only)
+            run->accept_next();
         {
             std::lock_guard state_lock(impl_->state_mutex);
             impl_->snapshot = started;
@@ -6822,6 +7401,60 @@ StartResult Listener::start(const ListenerConfig& requested) {
         return {StartError::resource_failure, impl_->snapshot};
     }
 }
+
+#ifdef __linux__
+bool Listener::admit_authenticated(
+    int connected_fd, std::shared_ptr<const RemoteClientPrincipal> principal) {
+    if (connected_fd < 0) return false;
+    struct OwnedFd {
+        int value;
+        ~OwnedFd() { if (value >= 0) (void)::close(value); }
+    } descriptor{connected_fd};
+    try {
+    std::shared_ptr<Run> run;
+    {
+        std::lock_guard state_lock(impl_->state_mutex);
+        if (impl_->snapshot.state == ListenerState::running && impl_->run &&
+            impl_->run->service_internal_only && principal &&
+            principal->project_id() == impl_->snapshot.project_id && principal->current())
+            run = impl_->run;
+    }
+    if (!run) return false;
+    auto socket = std::make_shared<tcp::socket>(run->context);
+    ErrorCode error;
+    socket->assign(tcp::v4(), descriptor.value, error);
+    if (error) return false;
+    descriptor.value = -1;
+    const auto local = socket->local_endpoint(error);
+    if (error || !local.address().is_loopback()) return false;
+    const auto peer = socket->remote_endpoint(error);
+    if (error || !peer.address().is_loopback() || local.port() == 0 || peer.port() == 0)
+        return false;
+    auto admitted = std::make_shared<bool>(false);
+    const bool completed = run->intercept_on_worker(
+        [socket, principal = std::move(principal), admitted](Run& owned) mutable {
+            *admitted = owned.service_internal_only &&
+                        owned.admit_session(std::move(*socket), std::move(principal));
+        });
+    return completed && *admitted;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool Listener::close_authenticated(std::string_view client_id) {
+    std::shared_ptr<Run> run;
+    {
+        std::lock_guard state_lock(impl_->state_mutex);
+        run = impl_->run;
+    }
+    if (!run) return true;
+    const std::string identity(client_id);
+    return run->intercept_on_worker([identity](Run& owned) {
+        owned.close_authenticated(identity);
+    });
+}
+#endif
 
 ListenerStatus Listener::status() const {
     std::lock_guard state_lock(impl_->state_mutex);
@@ -7437,8 +8070,12 @@ InterceptEditResult Listener::edit_interception(const std::string& project_id,
                             return false;
                     }
                     candidate.base() = parser.get().base();
+                    if constexpr (std::is_same_v<Message, Response>)
+                        candidate.result(parser.get().result());
                 } else if (edit.kind == InterceptEditKind::revert) {
                     candidate.base() = source.base();
+                    if constexpr (std::is_same_v<Message, Response>)
+                        candidate.result(source.result());
                 } else {
                     return false;
                 }
@@ -7506,6 +8143,32 @@ InterceptResult Listener::set_interception(std::uint64_t generation, bool enable
         }))
         return {InterceptError::worker_unavailable, 0};
     return *answer;
+}
+
+bool Listener::set_rewrite(const RewriteConfig& config) {
+    std::shared_ptr<Run> run;
+    {
+        std::lock_guard state_lock(impl_->state_mutex);
+        if (impl_->snapshot.state != ListenerState::running || !impl_->run ||
+            impl_->snapshot.project_id != config.project_id ||
+            impl_->snapshot.generation != config.generation)
+            return false;
+        run = impl_->run;
+    }
+    std::shared_ptr<const RewritePolicy> policy;
+    try {
+        auto candidate = std::make_shared<RewritePolicy>(config);
+        if (!candidate->configured()) return false;
+        policy = std::move(candidate);
+    } catch (...) { return false; }
+    auto accepted = std::make_shared<bool>(false);
+    if (!run->intercept_on_worker([accepted, policy](Run& owned) {
+            if (!owned.accepting ||
+                (owned.rewrite && policy->revision() <= owned.rewrite->revision())) return;
+            owned.rewrite = policy;
+            *accepted = true;
+        })) return false;
+    return *accepted;
 }
 
 InterceptResult Listener::decide_interception(std::uint64_t generation, std::uint64_t id,

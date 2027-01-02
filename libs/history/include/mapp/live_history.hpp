@@ -9,6 +9,7 @@
 
 namespace mapp {
 class Project;
+struct ProxyRuleState;
 
 // One project-owned, generation-bound capture writer. Every method serializes
 // Project access across the listener worker and the product control thread.
@@ -32,6 +33,12 @@ class LiveHistory final : public LiveCapture {
     std::uint64_t ws_begin(LiveWsMessage message) override;
     void ws_finish(std::uint64_t id, LiveWsMessage message) override;
     [[nodiscard]] LiveWsSnapshot ws_snapshot() const;
+    // Rule revisions share the project SQLite connection with capture writes.
+    // Release this lock before publishing the new immutable listener policy.
+    [[nodiscard]] ProxyRuleState proxy_rules() const;
+    [[nodiscard]] bool set_proxy_rules(ProxyRuleState& state, std::string encoded);
+    [[nodiscard]] bool undo_proxy_rules(ProxyRuleState& state);
+    [[nodiscard]] bool redo_proxy_rules(ProxyRuleState& state);
 
     // Filtering never mutates the retained source. A no-argument call clears
     // the filter and restores all rows currently retained in this project.

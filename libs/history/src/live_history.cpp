@@ -77,6 +77,26 @@ LiveWsSnapshot LiveHistory::ws_snapshot() const {
     return retained_ws_;
 }
 
+ProxyRuleState LiveHistory::proxy_rules() const {
+    std::lock_guard guard{mutex_};
+    return project_.proxy_rules();
+}
+
+bool LiveHistory::set_proxy_rules(ProxyRuleState& state, std::string encoded) {
+    std::lock_guard guard{mutex_};
+    return project_.set_proxy_rules(state, std::move(encoded));
+}
+
+bool LiveHistory::undo_proxy_rules(ProxyRuleState& state) {
+    std::lock_guard guard{mutex_};
+    return project_.undo_proxy_rules(state);
+}
+
+bool LiveHistory::redo_proxy_rules(ProxyRuleState& state) {
+    std::lock_guard guard{mutex_};
+    return project_.redo_proxy_rules(state);
+}
+
 LiveExchange& LiveHistory::find_open(std::uint64_t id) {
     const auto row = std::find_if(retained_.rows.begin(), retained_.rows.end(),
                                   [id](const LiveExchange& item) { return item.id == id; });

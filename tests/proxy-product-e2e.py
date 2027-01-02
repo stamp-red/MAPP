@@ -307,7 +307,8 @@ def inspection_connect(proxy_port: int, origin_port: int) -> tuple[socket.socket
 
 def inspected_request(proxy_port: int, origin_port: int, public_ca: Path,
                       method: str, path: str, body: bytes = b"",
-                      include_headers: bool = False) -> tuple:
+                      include_headers: bool = False,
+                      request_headers: tuple[tuple[str, str], ...] = ()) -> tuple:
     authority = f"localhost:{origin_port}"
     connection, status = inspection_connect(proxy_port, origin_port)
     with connection:
@@ -315,8 +316,10 @@ def inspected_request(proxy_port: int, origin_port: int, public_ca: Path,
             raise AssertionError(f"inspection CONNECT failed: {status}")
         with strict_client_context(public_ca).wrap_socket(
                 connection, server_hostname="localhost") as tls:
+            extra = "".join(f"{name}: {value}\r\n" for name, value in request_headers)
             wire = (f"{method} {path} HTTP/1.1\r\nHost: {authority}\r\n"
-                    f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode("ascii")
+                    f"Content-Length: {len(body)}\r\nConnection: close\r\n"
+                    f"{extra}\r\n").encode("ascii")
             tls.sendall(wire + body)
             response = http.client.HTTPResponse(tls)
             response.begin()

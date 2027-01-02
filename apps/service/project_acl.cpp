@@ -1330,9 +1330,13 @@ ProjectAcl::SaveOutcome ProjectAcl::save(const std::map<std::string, Entry>& rep
 }
 
 bool ProjectAcl::grant(std::string_view id, uid_t actor, std::string_view actor_name,
-                       uid_t subject, std::string_view subject_name, ProjectGrant role) {
+                       uid_t subject, std::string_view subject_name, ProjectGrant role,
+                       const mapp::Project* pinned_writer) {
     const auto found = entries_.find(std::string(id));
-    if (!ready_ || found == entries_.end() || !owner(id, actor, actor_name) || subject == 0 ||
+    const bool authorized = pinned_writer
+        ? owner_pinned(id, actor, actor_name, *pinned_writer)
+        : owner(id, actor, actor_name);
+    if (!ready_ || found == entries_.end() || !authorized || subject == 0 ||
         subject == actor || !valid_username(subject_name))
         return false;
     auto next = entries_;
@@ -1353,9 +1357,12 @@ bool ProjectAcl::grant(std::string_view id, uid_t actor, std::string_view actor_
 }
 
 bool ProjectAcl::revoke(std::string_view id, uid_t actor, std::string_view actor_name,
-                        uid_t subject) {
+                        uid_t subject, const mapp::Project* pinned_writer) {
     const auto found = entries_.find(std::string(id));
-    if (!ready_ || found == entries_.end() || !owner(id, actor, actor_name) || subject == actor)
+    const bool authorized = pinned_writer
+        ? owner_pinned(id, actor, actor_name, *pinned_writer)
+        : owner(id, actor, actor_name);
+    if (!ready_ || found == entries_.end() || !authorized || subject == actor)
         return false;
     auto next = entries_;
     next.at(std::string(id)).grants.erase(subject);
@@ -1381,6 +1388,23 @@ bool ProjectAcl::permits(std::string_view id, uid_t subject, std::string_view su
            (grant->second.mask & static_cast<unsigned>(role)) != 0;
 }
 
+bool ProjectAcl::permits_pinned(std::string_view id, uid_t subject,
+                                std::string_view subject_name, ProjectGrant role,
+                                const mapp::Project& writer) const {
+    const auto found = entries_.find(std::string(id));
+    std::uint64_t device = 0, inode = 0;
+    if (!ready_ || found == entries_.end() || writer.id() != id ||
+        !nested_file_identity(id, device, inode) ||
+        device != found->second.device || inode != found->second.inode)
+        return false;
+    if (found->second.owner == subject && found->second.owner_name == subject_name)
+        return true;
+    const auto grant = found->second.grants.find(subject);
+    return grant != found->second.grants.end() &&
+           grant->second.username == subject_name &&
+           (grant->second.mask & static_cast<unsigned>(role)) != 0;
+}
+
 bool ProjectAcl::known(std::string_view id) const {
     return ready_ && entries_.contains(std::string(id)) && matching_file(id);
 }
@@ -1397,6 +1421,15 @@ bool ProjectAcl::owner(std::string_view id, uid_t subject,
     const auto found = entries_.find(std::string(id));
     return found != entries_.end() && found->second.owner == subject &&
            found->second.owner_name == subject_name && known(id);
+}
+
+bool ProjectAcl::owner_pinned(std::string_view id, uid_t subject,
+                              std::string_view subject_name,
+                              const mapp::Project& writer) const {
+    const auto found = entries_.find(std::string(id));
+    return found != entries_.end() && found->second.owner == subject &&
+           found->second.owner_name == subject_name &&
+           permits_pinned(id, subject, subject_name, ProjectGrant::operate, writer);
 }
 
 bool ProjectAcl::matching_file(std::string_view id) const {

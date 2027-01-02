@@ -474,8 +474,10 @@ int main() {
               SQLITE_OK);
         rejected([&] { Project invalid(metadata, Project::Open::existing); });
         // This copied current file is reduced to a true v8 shape before the
-        // synthetic downgrade. Otherwise v12's WS tables collide on upgrade.
+        // Synthetic downgrade. Remove later WS and rule tables so migration
+        // replays a real v8 shape rather than colliding with newer tables.
         check(sqlite3_exec(db.get(),
+                           "DROP TABLE proxy_rule_snapshot; DROP TABLE proxy_rule_meta; "
                            "DROP TABLE live_ws_message; DROP TABLE live_ws_meta; "
                            "PRAGMA user_version=8", nullptr, nullptr, nullptr) ==
               SQLITE_OK);
