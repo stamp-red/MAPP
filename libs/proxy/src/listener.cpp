@@ -5224,7 +5224,7 @@ void Session::send_error(http::status status) {
     error_response = std::make_unique<http::response<http::string_body>>(status, 11);
     error_response->set(http::field::content_type, "text/plain; charset=utf-8");
     if (status == http::status::proxy_authentication_required)
-        error_response->set(http::field::proxy_authenticate, "Bearer realm=\"MAPP\"");
+        error_response->set(http::field::proxy_authenticate, "Basic realm=\"MAPP local proxy\"");
     error_response->body() = "MAPP proxy request rejected\n";
     error_response->keep_alive(false);
     error_response->prepare_payload();

@@ -150,3 +150,10 @@ does not run these Qt tests; platform acceptance requires the separate
 desktop-enabled Linux and Windows checks. Offscreen Qt testing proves control
 behavior and rendered widgets, while a native display session remains a
 separate visual check.
+
+### Browser and command-line setup (MAP-188)
+
+Use **Proxy → Connect clients** for a dedicated Firefox profile, visible session
+configuration, curl connectivity checks and profile cleanup. See the
+[client setup and acceptance guide](proxy-clients.md) for authentication,
+profile-local CA trust, external browsers and reproducible real-browser tests.

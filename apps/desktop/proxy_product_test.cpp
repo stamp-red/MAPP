@@ -5,6 +5,9 @@
 #include <QApplication>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QDir>
+#include <iostream>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLabel>
@@ -115,10 +118,106 @@ class DesktopProxyProductTest final : public QObject {
     Q_OBJECT
   private slots:
     void welcomeProxyNavigation();
+    void connectClientsAndProfileCleanup();
     void ownedClientKeyboardHistoryAndLifecycle();
     void shortPausedViewLifetime();
     void historyProjectionRolloverClearsEvictedSelection();
 };
+
+void DesktopProxyProductTest::connectClientsAndProfileCleanup() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    QVERIFY(privatePath(root.path(), true));
+    QFile secret(root.filePath("token"));
+    QVERIFY(secret.open(QIODevice::WriteOnly));
+    QCOMPARE(secret.write(token), qint64(64));
+    secret.close();
+    QVERIFY(privatePath(secret.fileName(), false));
+    OwnedOrigin origin;
+    QVERIFY(origin.listen());
+    Preferences prefs(root.filePath("settings.json"));
+    Workspace workspace(prefs);
+    QVERIFY(workspace.createProject(root.filePath("one.db")));
+    workspace.findChild<QTabWidget*>("mainWorkspaceTabs")->setCurrentIndex(1);
+    auto* page = workspace.findChild<ProxyPage*>("proxyWorkspace");
+    QVERIFY(page);
+    page->views->setCurrentIndex(4);
+    workspace.resize(1280, 900);
+    workspace.show();
+    auto* clients = page->findChild<ProxyClients*>("proxyClients");
+    QVERIFY(clients);
+    auto* launch = clients->findChild<QPushButton*>("proxyOpenBrowser");
+    auto* test = clients->findChild<QPushButton*>("proxyTestHttp");
+    QVERIFY(!launch->isEnabled() && !test->isEnabled());
+    page->bearerFile->setText(secret.fileName());
+    page->httpPort->setText(QString::number(origin.port()));
+    page->start();
+    QTRY_VERIFY_WITH_TIMEOUT(page->state->text().startsWith("running"), 15000);
+    QVERIFY(launch->isEnabled());
+    QVERIFY(!clients->findChild<QPushButton*>("proxyTestHttps")->isEnabled());
+    auto* configuration = clients->findChild<QLabel*>("proxyClientConfiguration");
+    QVERIFY(configuration->text().contains(secret.fileName()));
+    QVERIFY(!configuration->text().contains(token));
+    // Running clients retain the accepted session, not subsequently edited fields.
+    page->bearerFile->setText(root.filePath("nonexistent"));
+    page->httpPort->setText("1");
+    test->click();
+    auto* result = clients->findChild<QLabel*>("proxyClientResult");
+    QTRY_VERIFY_WITH_TIMEOUT(result->text().contains("HTTP connected through MAPP"), 15000);
+    if (const auto screenshot = qEnvironmentVariable("MAPP_TEST_CLIENT_SCREENSHOT"); !screenshot.isEmpty())
+        QVERIFY(workspace.grab().save(screenshot));
+    QCOMPARE(origin.received.size(), 1);
+    QVERIFY(!origin.received.front().toLower().contains("proxy-authorization"));
+    QVERIFY(!origin.received.front().contains(token));
+    QTRY_VERIFY_WITH_TIMEOUT(page->history->rowCount() >= 1, 5000);
+
+    auto* executable = clients->findChild<QLineEdit*>("proxyFirefoxExecutable");
+    executable->setText("relative-firefox");
+    launch->click();
+    QVERIFY(result->text().contains("absolute path"));
+    QVERIFY(clients->profilePath().isEmpty());
+    // The test executable's stub mode verifies actual process argument handling
+    // and leaves normal-profile data beside the owned profile as a deletion guard.
+    QFile normal(root.filePath("normal-browser-prefs"));
+    QVERIFY(normal.open(QIODevice::WriteOnly));
+    normal.write("normal proxy and trust settings");
+    normal.close();
+    executable->setText(QCoreApplication::applicationFilePath());
+    launch->click();
+    const auto first = clients->profilePath();
+    QVERIFY(!first.isEmpty());
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(first + "/launched.json"), 5000);
+    QFile arguments(first + "/launched.json");
+    QVERIFY(arguments.open(QIODevice::ReadOnly));
+    const auto args = QJsonDocument::fromJson(arguments.readAll()).array();
+    QCOMPARE(args[1].toString(), "--new-instance");
+    QCOMPARE(args[2].toString(), "--profile");
+    QCOMPARE(args[3].toString(), first);
+    QCOMPARE(args[4].toString(), QString("http://127.0.0.1:%1/").arg(origin.port()));
+    QFile user(first + "/user.js");
+    QVERIFY(user.open(QIODevice::ReadOnly));
+    const auto settings = user.readAll();
+    QVERIFY(settings.contains("network.proxy.allow_hijacking_localhost\", true"));
+    QVERIFY(settings.contains("network.proxy.failover_direct\", false"));
+    QVERIFY(settings.contains("security.enterprise_roots.enabled\", false"));
+    QVERIFY(!settings.contains(token));
+    user.close();
+    arguments.close();
+    clients->findChild<QPushButton*>("proxyRemoveBrowser")->click();
+    QVERIFY(!QFileInfo::exists(first));
+    QVERIFY(normal.open(QIODevice::ReadOnly));
+    QCOMPARE(normal.readAll(), QByteArray("normal proxy and trust settings"));
+    normal.close();
+    launch->click();
+    const auto second = clients->profilePath();
+    QVERIFY(second != first);
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(second + "/launched.json"), 5000);
+    QVERIFY(workspace.createProject(root.filePath("two.db")));
+    QVERIFY(!QFileInfo::exists(second));
+    QVERIFY(!launch->isEnabled() && !test->isEnabled());
+    QVERIFY(configuration->text().contains("Start a listener"));
+    QVERIFY(!configuration->text().contains(secret.fileName()));
+}
 
 void DesktopProxyProductTest::welcomeProxyNavigation() {
     QTemporaryDir root;
@@ -288,7 +387,8 @@ void DesktopProxyProductTest::ownedClientKeyboardHistoryAndLifecycle() {
     QVERIFY(page && page->isVisible());
     auto* views = page->findChild<QTabWidget*>("proxyViews");
     QVERIFY(views);
-    QCOMPARE(views->count(), 4);
+    QCOMPARE(views->count(), 5);
+    QCOMPARE(views->tabText(4), "Connect clients");
     QCOMPARE(views->tabText(0), "Intercept");
     QCOMPARE(views->tabText(1), "HTTP history");
     QCOMPARE(views->tabText(2), "WebSocket history");
@@ -581,5 +681,24 @@ void DesktopProxyProductTest::ownedClientKeyboardHistoryAndLifecycle() {
 }
 } // namespace desktop
 
-QTEST_MAIN(desktop::DesktopProxyProductTest)
+int main(int argc, char** argv) {
+    if (argc == 3 && QByteArray(argv[1]) == "--firefox-prefs") {
+        const auto port = QByteArray(argv[2]).toUShort();
+        if (!port) return 2;
+        std::cout << desktop::ProxyClients::firefoxPreferences(port).toStdString();
+        return 0;
+    }
+    if (argc == 5 && QByteArray(argv[1]) == "--new-instance" && QByteArray(argv[2]) == "--profile") {
+        QCoreApplication app(argc, argv);
+        QFile proof(QString::fromLocal8Bit(argv[3]) + "/launched.json");
+        if (!proof.open(QIODevice::WriteOnly)) return 2;
+        proof.write(QJsonDocument(QJsonArray::fromStringList(app.arguments())).toJson());
+        proof.close();
+        QTimer::singleShot(60000, &app, &QCoreApplication::quit);
+        return app.exec();
+    }
+    QApplication app(argc, argv);
+    desktop::DesktopProxyProductTest test;
+    return QTest::qExec(&test, argc, argv);
+}
 #include "proxy_product_test.moc"
