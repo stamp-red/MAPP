@@ -41,12 +41,14 @@ class ProductHost:
                  origin_ca: Optional[Path] = None,
                  ca_store: Optional[Path] = None,
                  public_ca: Optional[Path] = None,
-                 passthrough_port: Optional[int] = None):
+                 passthrough_port: Optional[int] = None, reduced=False,
+                 ws_limits=False):
         args = [HOST_BINARY, str(origin_port)]
         if inspect_port is not None:
             if tls_port is not None or None in (origin_ca, ca_store, public_ca):
                 raise ValueError("inspection needs explicit origin trust and CA test paths")
-            args.extend(("inspect", str(inspect_port), str(origin_ca),
+            args.extend(("ws-limits" if ws_limits else "limits" if reduced else "inspect",
+                         str(inspect_port), str(origin_ca),
                          str(ca_store), str(public_ca)))
             if passthrough_port is not None:
                 args.append(str(passthrough_port))

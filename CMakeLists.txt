@@ -75,7 +75,7 @@ target_sources(mapp_evidence PRIVATE libs/evidence/src/frame.cpp libs/evidence/s
 target_sources(mapp_evidence PRIVATE libs/evidence/src/verify.cpp)
 target_sources(mapp_evidence PRIVATE libs/evidence/src/report.cpp)
 
-add_library(mapp_proxy STATIC libs/proxy/src/listener.cpp libs/proxy/src/h2_wire.cpp libs/proxy/src/access.cpp
+add_library(mapp_proxy STATIC libs/proxy/src/resources.cpp libs/proxy/src/listener.cpp libs/proxy/src/h2_wire.cpp libs/proxy/src/access.cpp
     libs/proxy/src/ca.cpp libs/proxy/src/scope.cpp libs/proxy/src/upstream.cpp
     libs/proxy/src/credential_store.cpp)
 target_include_directories(mapp_proxy PUBLIC libs/proxy/include)
@@ -116,7 +116,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_library(mapp_service_admin STATIC apps/service/admin.cpp apps/service/project_acl.cpp)
     target_include_directories(mapp_service_admin PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/apps/service")
-    target_link_libraries(mapp_service_admin PUBLIC mapp_project PRIVATE Threads::Threads mapp_proxy)
+    target_link_libraries(mapp_service_admin PUBLIC mapp_project mapp_proxy PRIVATE Threads::Threads)
     add_executable(mapp_proxyd apps/service/main.cpp)
     target_link_libraries(mapp_proxyd PRIVATE mapp_proxy mapp_service_admin Threads::Threads)
     target_compile_definitions(mapp_proxyd PRIVATE
@@ -254,6 +254,9 @@ if(BUILD_TESTING)
     add_test(NAME proxy_product_ws COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-product-ws.py" $<TARGET_FILE:mapp>)
     set_tests_properties(proxy_product_ws PROPERTIES TIMEOUT 90)
+    add_test(NAME proxy_ws_resources COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-ws-resources.py" $<TARGET_FILE:proxy_e2e_host>)
+    set_tests_properties(proxy_ws_resources PROPERTIES TIMEOUT 90)
     add_test(NAME proxy_fixture COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy-fixture.py")
     add_executable(test_proxy_desktop_text tests/proxy-desktop-text.cpp)
@@ -262,6 +265,10 @@ if(BUILD_TESTING)
     add_test(NAME proxy_desktop_text COMMAND test_proxy_desktop_text)
 
     if(TARGET mapp_proxyd)
+        add_test(NAME service_resources COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/service-resources.py"
+            $<TARGET_FILE:proxy_e2e_host> $<TARGET_FILE:proxy_h2_peer>)
+        set_tests_properties(service_resources PROPERTIES TIMEOUT 60)
         if(MAPP_SERVICE_TEST_CANDIDATE)
             add_test(NAME service_rollback COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/service-rollback.py" $<TARGET_FILE:mapp_proxyd>)

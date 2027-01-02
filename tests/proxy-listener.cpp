@@ -233,6 +233,38 @@ void ipv6_chosen_port_and_collision() {
     contender.emergency_stop();
 }
 
+void service_partitions() {
+    using namespace mapp::proxy;
+    const auto defaults = ServiceLimits::parse("2,128,1024,64,65536,1048576,268435456,60000,120000,10000");
+    require(defaults && defaults->valid(), "published service limits");
+    for (const auto* invalid : {"", "2,1,1,1,1,1,1,1,100,1,", "1,1,1,1,1,1,1,1,99,1",
+                                "1,1,1,1,1,1,1,1,100,0", "1,1,1,1,1,1,1,1,100,01",
+                                "1,4294967296,1,1,1,1,1,1,100,1", "1,1,1,1,1,1,1,1,100,10001"})
+        require(!ServiceLimits::parse(invalid), "reject malformed or excessive ceilings");
+
+    auto budget = std::make_shared<ServiceBudget>(*defaults);
+    Listener first(budget), second(budget), contender(budget);
+    auto settings = config(project_a);
+    settings.intercept_queue_limit = 64;
+    settings.intercept_timeout = 120s;
+    settings.idle_timeout = 60s;
+    const auto started = first.start(settings);
+    require(started && started.status.connection_limit == 128 &&
+                started.status.intercept_queue_limit == 64 &&
+                started.status.intercept_timeout == 120s && started.status.idle_timeout == 60s,
+            "service accepts published partition");
+    require(contender.start(settings).error == StartError::resource_failure,
+            "duplicate listeners cannot double a reservation");
+    const auto third = config(std::string(32, 'c'));
+    require(second.start(config(project_b, 1, "127.0.0.1", started.status.port)).error ==
+                StartError::port_in_use, "failed bind rolls back reservation");
+    require(second.start(third) &&
+                contender.start(config(project_b)).error == StartError::resource_failure &&
+                contender.status().port == 0, "total limit rejects before binding");
+    require(first.stop() == StopOutcome::drained && contender.start(settings),
+            "stopped project releases its partition");
+}
+
 void capacity_and_forced_stop() {
     Listener listener;
     auto settings = config(project_a);
@@ -440,7 +472,7 @@ void capture_admission_fails_closed() {
     auto capture = std::make_shared<RejectingCapture>();
     settings.capture = capture;
 
-    Listener listener;
+    Listener listener(std::make_shared<mapp::proxy::ServiceBudget>());
     const auto started = listener.start(settings);
     require(static_cast<bool>(started), "start listener with failing capture");
     Client client("127.0.0.1", started.status.port);
@@ -460,7 +492,8 @@ void capture_admission_fails_closed() {
     require(capture->later_callbacks.load(std::memory_order_relaxed) == 0,
             "failed admission creates no exchange lifecycle");
     const auto status = listener.status();
-    require(status.capture_admission_failures == 1 && status.capture_failures == 1,
+    require(status.capture_admission_failures == 1 && status.capture_failures == 1 &&
+                status.capture_gaps == 0 && status.transfer_failures == 0,
             "failed admission counted exactly once");
     origin_io.run_for(250ms);
     require(!origin_connected, "failed admission never dials origin");
@@ -571,6 +604,7 @@ int main() {
         project_ownership_and_drain();
         ipv6_and_idle_limit();
         ipv6_chosen_port_and_collision();
+        service_partitions();
         capacity_and_forced_stop();
         emergency_interrupts_drain();
         graceful_close_race();

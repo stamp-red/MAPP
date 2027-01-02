@@ -92,7 +92,7 @@ bool random_epoch(std::string& epoch) {
 
 enum class Operation { status, start, stop, subscribe };
 enum class ProjectOperation {
-    create, grant, revoke, status, history, subscribe, raw,
+    create, grant, revoke, status, resources, history, subscribe, raw,
     read_retention, set_retention, preview_expiry, purge_expired,
     diagnostic, backup
 };
@@ -236,6 +236,10 @@ ParseError parse_project_request(std::string_view packet, ProjectRequest& reques
         else if (role == "replay") request.role = ProjectGrant::replay;
         else return ParseError::invalid;
         return ParseError::none;
+    }
+    if (fields[2] == "ResourceStatus") {
+        request.operation = ProjectOperation::resources;
+        return request.generation == 0 && fields[5] == "-" ? ParseError::none : ParseError::invalid;
     }
     if (fields[2] == "ProjectStatus" || fields[2] == "ReadHistory") {
         request.operation = fields[2] == "ProjectStatus" ? ProjectOperation::status
@@ -577,7 +581,8 @@ struct AdminServer::Impl {
           admin_group_name(std::move(group_name)), listener(proxy_listener) {
         if (state_directory >= 0)
             acl = std::make_unique<ProjectAcl>(state_directory, std::move(state_path),
-                                               runtime_directory);
+                                               runtime_directory, listener
+                                                   ? listener->service_budget() : nullptr);
     }
 
     int runtime_directory;
@@ -1018,12 +1023,20 @@ struct AdminServer::Impl {
                                   request.operation == ProjectOperation::revoke;
         const auto required = request.operation == ProjectOperation::raw ? ProjectGrant::edit
                               : request.operation == ProjectOperation::status ||
+                                        request.operation == ProjectOperation::resources ||
                                         request.operation == ProjectOperation::history ||
                                         request.operation == ProjectOperation::subscribe
                                   ? ProjectGrant::read : ProjectGrant::operate;
         if (!create && !(owner_action ? acl->owner(id, client.peer_uid, username)
                                      : acl->permits(id, client.peer_uid, username, required))) {
             reply("E_ACCESS_DENIED");
+            return;
+        }
+        if (request.operation == ProjectOperation::resources) {
+            const auto value = acl->resource_status(id, listener ? listener->status()
+                                                                : proxy::ListenerStatus{});
+            if (value.empty()) reply("E_POLICY_UNAVAILABLE");
+            else reply("OK", value);
             return;
         }
         if (request.operation == ProjectOperation::status) {
@@ -1325,7 +1338,8 @@ struct AdminServer::Impl {
             }
             try {
                 result_value = request.operation == ProjectOperation::diagnostic
-                    ? acl->create_diagnostic(id, writer->second->service_retention().revision)
+                    ? acl->create_diagnostic(id, writer->second->service_retention().revision,
+                                             listener ? listener->status() : proxy::ListenerStatus{})
                     : acl->create_backup(id, *writer->second);
             } catch (...) { result_value.clear(); }
             if (result_value.empty()) { reply("E_STORAGE"); return; }

@@ -1,4 +1,5 @@
 #include "project_acl.hpp"
+#include "mapp/proxy/listener.hpp"
 
 #include <cerrno>
 #include <cstdlib>
@@ -247,25 +248,49 @@ int main(int argc, char** argv) {
         need(::mkdir(runtime.c_str(), 0750) == 0, "runtime fixture");
         const int runtime_fd = ::open(runtime.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
         need(runtime_fd >= 0, "open runtime fixture");
+        using Result = ProjectAcl::SpoolResult;
         std::string spool_name;
         {
-            ProjectAcl running(legacy_fd, legacy, runtime_fd);
+            mapp::proxy::ServiceLimits limits;
+            limits.retained_bytes = 16;
+            limits.spool_bytes = 24;
+            auto budget = std::make_shared<mapp::proxy::ServiceBudget>(limits);
+            ProjectAcl running(legacy_fd, legacy, runtime_fd, budget);
             need(running.ready(), "runtime project directories ready");
-            const int spool = running.create_spool(first_id, spool_name);
-            need(spool >= 0 && ::write(spool, "fictional-transient", 19) == 19,
-                 "private service spool created");
-            ::close(spool);
-            need(std::filesystem::exists(runtime + "/projects/" + first_id + '/' + spool_name),
-                 "transient spool exists before restart");
-            for (int index = 1; index < 64; ++index) {
-                std::string next;
-                const int bounded = running.create_spool(first_id, next);
-                need(bounded >= 0, "up to 64 private spools allowed");
-                ::close(bounded);
-            }
-            std::string refused_name;
-            need(running.create_spool(first_id, refused_name) < 0 && refused_name.empty(),
-                 "a 65th spool is refused before it can brick restart");
+            const auto body = std::string(16, 'x');
+            need(running.create_spool(first_id, body + "!", spool_name) == Result::body_limit &&
+                     spool_name.empty(), "oversized directional body refused");
+            need(running.create_spool(first_id, body, spool_name) == Result::saved &&
+                     std::filesystem::file_size(runtime + "/projects/" + first_id + '/' +
+                                                spool_name) == 16,
+                 "one complete bounded range");
+            need(running.create_spool(first_id, "12345678", spool_name) == Result::saved &&
+                     running.create_spool(first_id, "!", spool_name) == Result::spool_limit &&
+                     spool_name.empty(), "no partial spool past project byte limit");
+            need(running.create_spool(second_id, body, spool_name) == Result::saved &&
+                     running.create_spool(second_id, "abcdefgh", spool_name) == Result::saved,
+                 "A cannot use B's reserved 24 bytes");
+            need(!budget->reserve(std::string(32, '9')), "both partitions occupied");
+            mapp::proxy::ListenerStatus status;
+            status.project_id = first_id;
+            status.capture_admission_failures = 5;
+            status.transfer_failures = 3;
+            status.capture_gaps = 2;
+            const auto report = running.resource_status(first_id, status);
+            need(report.find("spooled=24,admission_failures=5,transfer_failures=3,capture_gaps=2")
+                     != std::string::npos &&
+                     report.find("body_refusals=1,spool_refusals=1") != std::string::npos &&
+                     running.resource_status(second_id, status).find("spooled=24,admission_failures=0")
+                         != std::string::npos, "resource diagnostics are scoped by project");
+            need(running.cleanup_runtime_spools() &&
+                     std::filesystem::is_empty(runtime + "/projects/" + first_id) &&
+                     std::filesystem::is_empty(runtime + "/projects/" + second_id) &&
+                     budget->reserve(std::string(32, '9')), "stop cleans both reservations");
+            for (int index = 0; index < 64; ++index)
+                need(running.create_spool(first_id, "", spool_name) == Result::saved,
+                     "up to 64 private spools allowed");
+            need(running.create_spool(first_id, "", spool_name) == Result::spool_limit &&
+                     spool_name.empty(), "a 65th spool cannot brick restart");
         }
         {
             ProjectAcl recovered(legacy_fd, legacy, runtime_fd);
@@ -273,7 +298,10 @@ int main(int argc, char** argv) {
                      std::filesystem::is_empty(runtime + "/projects/" + first_id),
                  "restart removes all 64 owned transient spools");
             std::string oversized_name;
-            const int oversized = recovered.create_spool(first_id, oversized_name);
+            need(recovered.create_spool(first_id, "", oversized_name) == Result::saved,
+                 "create interrupted spool fixture");
+            const auto path = runtime + "/projects/" + first_id + '/' + oversized_name;
+            const int oversized = ::open(path.c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
             need(oversized >= 0 && ::ftruncate(oversized, 257LL * 1024 * 1024) == 0,
                  "sparse interrupted spool exceeds live capture limit");
             ::close(oversized);

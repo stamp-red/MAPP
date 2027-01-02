@@ -1258,7 +1258,9 @@ void validate_ws_content(std::uint64_t size, LiveWsAvailability availability,
         require(content.empty());
         break;
     case LiveWsAvailability::truncated_by_limit:
-        require(size > content.size() && content.size() == max_ws_retained_content);
+        // A service may configure a smaller per-direction retention limit.
+        // The durable row records only the retained prefix, not that setting.
+        require(size > content.size() && !content.empty());
         break;
     }
 }

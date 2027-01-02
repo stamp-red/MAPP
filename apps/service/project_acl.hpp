@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mapp/project.hpp"
+#include "mapp/proxy/resources.hpp"
 
 #include <cstdint>
 #include <map>
@@ -11,6 +12,8 @@
 #include <string_view>
 #include <sys/types.h>
 #include <vector>
+
+namespace mapp::proxy { struct ListenerStatus; }
 
 namespace mapp::service {
 
@@ -36,7 +39,8 @@ class ProjectAcl {
         [[nodiscard]] int release_lease() noexcept;
     };
     ProjectAcl(int state_directory_fd, std::string state_directory_path,
-               int runtime_directory_fd = -1);
+               int runtime_directory_fd = -1,
+               std::shared_ptr<proxy::ServiceBudget> budget = {});
     ~ProjectAcl();
     ProjectAcl(const ProjectAcl&) = delete;
     ProjectAcl& operator=(const ProjectAcl&) = delete;
@@ -56,9 +60,13 @@ class ProjectAcl {
     [[nodiscard]] bool matching_file(std::string_view id) const;
     [[nodiscard]] std::string path(std::string_view id) const;
     [[nodiscard]] int acquire_writer(std::string_view id) const;
-    // Spools are transient service-owned files. The returned descriptor is
-    // confined to one private runtime project directory; callers close it.
-    [[nodiscard]] int create_spool(std::string_view id, std::string& name) const;
+    // A spool is one complete, approved directional range. Never expose a
+    // writable descriptor that can grow after the quota check.
+    enum class SpoolResult { saved, body_limit, spool_limit, unavailable };
+    [[nodiscard]] SpoolResult create_spool(std::string_view id, std::string_view bytes,
+                                           std::string& name);
+    [[nodiscard]] std::string resource_status(std::string_view id,
+                                              const proxy::ListenerStatus& status) const;
     [[nodiscard]] bool cleanup_runtime_spools() const;
     struct Artifact {
         std::string category;
@@ -80,7 +88,8 @@ class ProjectAcl {
         std::int64_t now_ms) const;
     [[nodiscard]] bool purge_artifacts(const ArtifactPlan& plan) const;
     [[nodiscard]] std::string create_diagnostic(std::string_view id,
-                                                std::uint64_t policy_revision);
+                                                std::uint64_t policy_revision,
+                                                const proxy::ListenerStatus& status);
     [[nodiscard]] std::string create_backup(std::string_view id,
                                             const mapp::Project& project);
     [[nodiscard]] static bool valid_id(std::string_view id) noexcept;
@@ -135,7 +144,11 @@ class ProjectAcl {
     int registry_lease_ = -1;
     std::string directory_path_;
     std::map<std::string, Entry> entries_;
+    std::shared_ptr<proxy::ServiceBudget> budget_;
     mutable std::mutex spool_mutex_;
+    mutable std::map<std::string, std::shared_ptr<proxy::ServiceBudget::Partition>> spool_slots_;
+    struct SpoolCounts { std::size_t body = 0, spool = 0, failures = 0; };
+    std::map<std::string, SpoolCounts> spool_counts_;
     bool ready_ = false;
 };
 

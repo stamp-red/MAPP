@@ -37,8 +37,10 @@ journal reopen is available through the CLI.
 
 Content retention starts **off**. The private `--ws-retain-payload yes` option
 or desktop checkbox opts the project session in to at most 64 KiB of original
-and transmitted content per logical message. A longer authorized transfer
-continues in full, while history marks each truncated field
+and transmitted content per logical message. An installed service may set a
+smaller per-direction retained-byte limit; the smaller limit applies to both
+fields. A longer authorized transfer continues in full, while history marks
+each truncated field
 `truncated-by-limit` with its actual logical byte count. Capture exclusion
 forwards but stores no payload; request-capture exclusion creates no message
 rows. Default omission and response-capture exclusion use
@@ -53,8 +55,12 @@ with one in-flight read and write per direction. A slow consumer backs up its
 direction without an unbounded application output queue. The owned burst test
 observes origin TCP backpressure and bounded `STOP`; it does not measure a
 process RSS ceiling. The shared
-interception queue accepts 1–16 selected items, at most 1 MiB each; saturation
-drops the selected message and closes that connection. `INTERCEPT ON` pauses
+interception queue accepts 1–16 selected items in local mode, or up to the
+configured 64-item service ceiling. Each item is at most 1 MiB and no more
+than the configured service retained-byte limit per item. A selected message
+over that limit or a saturated queue is dropped before application payload
+reaches the origin. Unselected authorized messages still forward up to the
+1 MiB protocol limit. `INTERCEPT ON` pauses
 only messages included by an explicit project rule. `INTERCEPT VIEW ID REV`
 shows transient original and staged logical bytes. `INTERCEPT EDIT ID REV
 BODY VALUE_B64` or `REVERT` modifies only the selected message body. Text

@@ -892,21 +892,47 @@ void websocket_journal_is_project_scoped_and_durable() {
         pending.transmitted_size = 0;
         pending.transmitted_availability = LiveWsAvailability::none;
         (void)live.ws_begin(pending);
-        check(live.ws_snapshot().messages.size() == 3,
+        auto bounded = message;
+        bounded.id = 0;
+        bounded.ordinal = 4;
+        bounded.original_size = 33;
+        bounded.original_availability = LiveWsAvailability::truncated_by_limit;
+        bounded.original_content = std::string(16, 'x');
+        bounded.transmitted_size = 0;
+        bounded.transmitted_availability = LiveWsAvailability::none;
+        bounded.transmitted_content.clear();
+        bounded.outcome = LiveWsOutcome::in_flight;
+        bounded.duration_ms.reset();
+        auto invalid = bounded;
+        invalid.original_content.clear();
+        rejected([&] { (void)live.ws_begin(invalid); },
+                 "WS truncated content requires a nonempty retained prefix");
+        const auto bounded_id = live.ws_begin(bounded);
+        bounded.id = bounded_id;
+        bounded.transmitted_size = 33;
+        bounded.transmitted_availability = LiveWsAvailability::truncated_by_limit;
+        bounded.transmitted_content = std::string(16, 'y');
+        bounded.outcome = LiveWsOutcome::forwarded;
+        bounded.duration_ms = 1.0;
+        live.ws_finish(bounded_id, bounded);
+        check(live.ws_snapshot().messages.size() == 4,
               "WS live snapshot contains distinct ordered message rows");
         connection = parent;
     }
     Project reopened(temporary.file, Project::Open::existing);
     const auto persisted = reopened.live_ws_journal();
-    check(persisted.messages.size() == 3 &&
+    check(persisted.messages.size() == 4 &&
           persisted.messages[0].project_id == project_id &&
           persisted.messages[0].exchange_id == connection &&
           persisted.messages[0].original_content == std::string("a\0b!", 4) &&
           persisted.messages[0].transmitted_content == std::string("x\0y!", 4) &&
           persisted.messages[1].original_content.empty() &&
           persisted.messages[1].transmitted_content.empty() &&
-          persisted.messages[2].outcome == LiveWsOutcome::in_flight,
-          "WS binary original/sent, omission and incomplete state survive reopen");
+          persisted.messages[2].outcome == LiveWsOutcome::in_flight &&
+          persisted.messages[3].original_content == std::string(16, 'x') &&
+          persisted.messages[3].transmitted_content == std::string(16, 'y') &&
+          persisted.messages[3].original_availability == LiveWsAvailability::truncated_by_limit,
+          "WS binary, omission, incomplete and reduced-limit prefixes survive reopen");
     const auto next_generation = reopened.reserve_live_generation();
     LiveHistory recovered(reopened, next_generation);
     check(recovered.ws_snapshot().messages[2].outcome == LiveWsOutcome::incomplete,

@@ -107,15 +107,26 @@ def receive_message(connection: socket.socket) -> tuple[int, bytes]:
     return opcode, bytes(result)
 
 
+def expect_oversized_close(connection: socket.socket) -> None:
+    """Accept a WS close or socket termination, never a silent open socket."""
+    try:
+        kind, _, _ = receive_frame(connection)
+        assert kind == 8, "oversized message must not be forwarded"
+    except (EOFError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+        pass
+
+
 class OwnedEcho:
     def __init__(self, tls: bool, compress: bool = False,
                  tls_role: str = "inspection_origin_valid",
-                 subprotocol: str | None = None, burst: bool = False):
+                 subprotocol: str | None = None, burst: bool = False,
+                 response_padding: int = 0):
         self.tls = tls
         self.compress = compress
         self.tls_role = tls_role
         self.subprotocol = subprotocol
         self.burst = burst
+        self.response_padding = response_padding
         self.burst_blocked = threading.Event()
         self.burst_frames = 0
         self.listener = socket.socket()
@@ -179,10 +190,12 @@ class OwnedEcho:
                     if negotiated_compression else b""
                 protocol = (f"Sec-WebSocket-Protocol: {self.subprotocol}\r\n".encode("ascii")
                             if self.subprotocol else b"")
+                padding = (b"X-Owned-Padding: " + b"z" * self.response_padding + b"\r\n"
+                           if self.response_padding else b"")
                 connection.sendall(b"HTTP/1.1 101 Switching Protocols\r\n"
                                    b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
                                    b"Sec-WebSocket-Accept: " + accept + b"\r\n" +
-                                   extension + protocol + b"\r\n")
+                                   extension + protocol + padding + b"\r\n")
                 opcode = 0
                 parts = bytearray()
                 compressed = False
@@ -305,6 +318,14 @@ def encoded(payload: bytes) -> str:
 
 
 class ProductWebSocket(unittest.TestCase):
+    def test_oversized_close_probe_rejects_held_open_socket(self):
+        class HeldOpen:
+            def recv(self, _):
+                raise socket.timeout("owned held-open negative probe")
+
+        with self.assertRaises(socket.timeout):
+            expect_oversized_close(HeldOpen())
+
     def test_slow_consumer_backpressure_and_bounded_stop(self):
         with http_product.product_directory() as root, OwnedEcho(False, burst=True) as echo:
             token_file = root / "bearer"
@@ -384,11 +405,7 @@ class ProductWebSocket(unittest.TestCase):
                         connection.sendall(frame(2, b"X" * (1024 * 1024 + 1), masked=True))
                     except (BrokenPipeError, ConnectionResetError):
                         pass  # The size gate can terminate before the sender drains.
-                    try:
-                        kind, _, _ = receive_frame(connection)
-                        self.assertEqual(kind, 8, "oversized message must not be forwarded")
-                    except (EOFError, OSError):
-                        pass  # Explicit connection termination also fails closed.
+                    expect_oversized_close(connection)
                 self.assertTrue(echo.messages.empty())
                 self.assertEqual(product.command("WS HISTORY", "ws-history")["rows"], [])
                 deadline = time.monotonic() + TIMEOUT

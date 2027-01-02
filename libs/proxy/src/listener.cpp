@@ -444,14 +444,14 @@ bool valid_project_id(const std::string& id) {
            });
 }
 
-bool valid_limits(const ListenerConfig& config) {
+bool valid_limits(const ListenerConfig& config, bool service) {
     return config.connection_limit > 0 && config.connection_limit <= 4096 &&
            config.idle_timeout >= std::chrono::milliseconds{1} &&
            config.idle_timeout <= std::chrono::seconds{60} &&
            config.intercept_queue_limit > 0 &&
-           config.intercept_queue_limit <= max_buffered_forwarding_connections &&
+           config.intercept_queue_limit <= (service ? 64 : max_buffered_forwarding_connections) &&
            config.intercept_timeout >= std::chrono::milliseconds{100} &&
-           config.intercept_timeout <= std::chrono::seconds{30};
+           config.intercept_timeout <= std::chrono::seconds{service ? 120 : 30};
 }
 
 std::string lower_ascii(std::string_view value) {
@@ -507,7 +507,7 @@ std::vector<std::pair<std::string, std::string>> locked_fields(const http::field
 }
 
 template <class Message>
-bool valid_edited_header(Message& candidate, const Message& previous) {
+bool valid_edited_header(Message& candidate, const Message& previous, std::size_t limit) {
     if (candidate.version() != previous.version() ||
         locked_fields(candidate.base()) != locked_fields(previous.base()) ||
         !unambiguous_framing(candidate) || unsafe_connection_nominations(candidate.base()))
@@ -520,7 +520,7 @@ bool valid_edited_header(Message& candidate, const Message& previous) {
             return false;
     }
     std::string wire;
-    return serialize_queued_header(candidate, wire);
+    return serialize_queued_header(candidate, wire) && wire.size() <= limit;
 }
 
 // HTTP/1.1 framing fields are checked before any origin dial. Repeated
@@ -671,6 +671,13 @@ struct Session : std::enable_shared_from_this<Session> {
     asio::steady_timer timer;
     asio::steady_timer intercept_timer;
     const std::chrono::milliseconds idle_timeout;
+    const std::uint32_t header_limit;
+    const std::size_t body_limit;
+    bool origin_stream_counted = false;
+    bool transferring = false;
+    void release_origin_stream();
+    void limit_headers(detail::H2Wire& wire) const;
+    void check_header_error(const ErrorCode& error) const;
     std::optional<std::uint64_t> intercept_id;
     std::shared_ptr<WsBridge> ws_bridge;
     std::chrono::steady_clock::time_point paused_at{};
@@ -977,6 +984,8 @@ struct WsBridge : std::enable_shared_from_this<WsBridge> {
     std::shared_ptr<Session> transport_anchor;
     std::shared_ptr<WsPeer> client;
     std::shared_ptr<WsPeer> origin;
+    std::size_t retained_limit = max_ws_retained_bytes;
+    std::size_t edit_limit = max_ws_message_bytes;
     std::array<std::optional<mapp::LiveWsMessage>, 2> pending;
     std::string offered_subprotocols;
     std::array<std::optional<std::uint64_t>, 2> pause_ids;
@@ -1018,7 +1027,7 @@ struct WsBridge : std::enable_shared_from_this<WsBridge> {
     void finish(mapp::LiveOutcome outcome);
 };
 
-struct Run : std::enable_shared_from_this<Run> {
+struct Run : ServiceBudget::Source, std::enable_shared_from_this<Run> {
     asio::io_context context{1};
     tcp::acceptor acceptor{context};
     asio::executor_work_guard<asio::io_context::executor_type> work{asio::make_work_guard(context)};
@@ -1055,6 +1064,39 @@ struct Run : std::enable_shared_from_this<Run> {
     std::string inspection_ca_fingerprint;
     std::size_t connection_limit;
     std::chrono::milliseconds idle_timeout;
+    std::shared_ptr<ServiceBudget::Partition> partition;
+    ServiceLimits limits;
+    std::atomic<std::size_t> active_streams{0};
+    std::atomic<std::size_t> connection_refusals{0}, stream_refusals{0}, queue_refusals{0};
+    std::atomic<std::size_t> header_refusals{0}, idle_expiries{0}, intercept_expiries{0};
+    std::atomic<std::size_t> transfer_failures{0}, capture_gaps{0}, body_refusals{0};
+
+    // Admissions and removals are serialized on this project's worker.
+    bool admit_stream() {
+        if (active_streams >= limits.streams) {
+            ++stream_refusals;
+            return false;
+        }
+        ++active_streams;
+        return true;
+    }
+
+    void resource_status(ListenerStatus& status) const override {
+        status.active_connections = active.load();
+        status.pending_intercepts = pending_intercept_count.load();
+        status.capture_admission_failures = capture_admission_failures.load();
+        status.active_streams = active_streams.load();
+        status.connection_refusals = connection_refusals.load();
+        status.stream_refusals = stream_refusals.load();
+        status.queue_refusals = queue_refusals.load();
+        status.header_refusals = header_refusals.load();
+        status.body_refusals = body_refusals.load();
+        status.idle_expiries = idle_expiries.load();
+        status.intercept_expiries = intercept_expiries.load();
+        status.transfer_failures = transfer_failures.load();
+        status.capture_gaps = capture_gaps.load();
+    }
+
     std::atomic<std::size_t> active{0};
     std::atomic<std::size_t> active_tunnels{0};
     std::atomic<std::size_t> active_inspections{0};
@@ -1121,6 +1163,8 @@ struct Run : std::enable_shared_from_this<Run> {
             if (!error) {
                 if (!self->accepting ||
                     self->active.load(std::memory_order_relaxed) >= self->connection_limit) {
+                    if (self->accepting)
+                        ++self->connection_refusals;
                     ErrorCode ignored;
                     socket.close(ignored);
                 } else {
@@ -1286,6 +1330,7 @@ struct H2ClientConnection : std::enable_shared_from_this<H2ClientConnection> {
 struct H2Stream : std::enable_shared_from_this<H2Stream> {
     std::weak_ptr<H2ClientConnection> client;
     const std::int32_t client_id;
+    const std::size_t body_limit;
     std::int32_t origin_id = 0;
     std::optional<Authorization> authorized;
     std::unique_ptr<Request> request;
@@ -1323,6 +1368,7 @@ struct H2Stream : std::enable_shared_from_this<H2Stream> {
     bool client_response_submitted = false;
     bool request_body_final_submitted = false;
     bool response_body_final_submitted = false;
+    bool transferring = false;
     bool rejecting = false;
     bool feeding_request = false;
     bool feeding_response = false;
@@ -1401,7 +1447,7 @@ struct H2Stream : std::enable_shared_from_this<H2Stream> {
 };
 
 H2Stream::H2Stream(const std::shared_ptr<H2ClientConnection>& owner, std::int32_t id)
-    : client(owner), client_id(id),
+    : client(owner), client_id(id), body_limit(owner->session.lock()->body_limit),
       intercept_timer(owner->session.lock()->socket.get_executor()) {}
 
 bool H2Stream::maybe_pause(ScopePhase phase, const ScopeInput& input) {
@@ -1469,6 +1515,7 @@ void H2Stream::begin_pause(std::uint64_t queue_id, ScopePhase phase,
         if (auto connection = self->client.lock())
             if (auto session = connection->session.lock())
                 if (auto run = session->owner.lock()) {
+                    ++run->intercept_expiries;
                     if (!run->resolve_intercept(queue_id, InterceptDecision::drop,
                                                 mapp::LiveOutcome::cancelled))
                         self->close(mapp::LiveOutcome::cancelled);
@@ -1505,7 +1552,7 @@ void H2Stream::finish_prepared_body() {
     const auto expected = request_phase ? declared_content_length(*original_request)
                                         : declared_content_length(*original_response);
     if ((expected && *expected != observed) || source_body.size() != observed ||
-        source_body.size() > max_intercept_body_bytes ||
+        source_body.size() > body_limit ||
         (request_phase && !request_trailers.empty()) ||
         (!request_phase && (!response_trailers.empty() ||
                             !h1_response_trailer_names.empty()))) {
@@ -1558,7 +1605,7 @@ InterceptEditResult H2Stream::prepare_body() {
         return result;
     }
     const auto extent = expected.value_or(observed);
-    if (extent > max_intercept_body_bytes) {
+    if (extent > body_limit) {
         result.error = InterceptEditError::resource_limit;
         return result;
     }
@@ -1570,7 +1617,7 @@ InterceptEditResult H2Stream::prepare_body() {
         auto connection = client.lock();
         while (!pending.empty()) {
             const auto size = pending.front().size();
-            if (size > max_intercept_body_bytes - source_body.size())
+            if (size > body_limit - source_body.size())
                 throw std::runtime_error("H2 prepared body limit");
             source_body.append(pending.front());
             pending.pop_front();
@@ -1611,6 +1658,7 @@ void H2ClientConnection::start() {
             if (auto connection = weak.lock())
                 connection->on_event(std::move(event));
         });
+    owner->limit_headers(*wire);
     wire->start();
 }
 
@@ -1640,7 +1688,13 @@ bool H2ClientConnection::reject(std::int32_t id, unsigned status) {
     return true;
 }
 
-void H2ClientConnection::remove(std::int32_t id) { streams.erase(id); }
+void H2ClientConnection::remove(std::int32_t id) {
+    if (!streams.erase(id))
+        return;
+    auto owner = session.lock();
+    if (auto run = owner ? owner->owner.lock() : nullptr)
+        --run->active_streams;
+}
 
 void H2ClientConnection::on_event(detail::H2Wire::Event event) {
     auto owner = session.lock();
@@ -1663,12 +1717,27 @@ void H2ClientConnection::on_event(detail::H2Wire::Event event) {
     if (event.kind == detail::H2Wire::EventKind::headers &&
         found == streams.end()) {
         if (received_goaway || event.header_category != NGHTTP2_HCAT_REQUEST ||
-            event.stream_id % 2 == 0 || streams.size() >= 32) {
+            event.stream_id % 2 == 0) {
             (void)wire->reset(event.stream_id, NGHTTP2_REFUSED_STREAM);
             return;
         }
-        auto stream = std::make_shared<H2Stream>(shared_from_this(), event.stream_id);
-        streams.emplace(event.stream_id, stream);
+        auto run = owner->owner.lock();
+        if (!run || streams.size() >= 32 || !run->admit_stream()) {
+            if (run && streams.size() >= 32)
+                ++run->stream_refusals;
+            (void)wire->reset(event.stream_id, NGHTTP2_REFUSED_STREAM);
+            return;
+        }
+        std::shared_ptr<H2Stream> stream;
+        try {
+            stream = std::make_shared<H2Stream>(shared_from_this(), event.stream_id);
+            streams.emplace(event.stream_id, stream);
+        } catch (...) {
+            --run->active_streams;
+            ++run->stream_refusals;
+            (void)wire->reset(event.stream_id, NGHTTP2_REFUSED_STREAM);
+            return;
+        }
         stream->on_request_headers(std::move(event));
         return;
     }
@@ -1811,6 +1880,7 @@ void H2Stream::on_request_headers(detail::H2Wire::Event event) {
         }
         if (!admit_capture())
             return;
+        transferring = true;
         if (maybe_pause(ScopePhase::request,
                         {scoped_host, scoped_port, scoped_path, scoped_method, {}, {}}))
             return;
@@ -1834,7 +1904,7 @@ void H2Stream::on_request_data(std::string data) {
     }
     request_observed += data.size();
     if (body_preparing && intercept_phase == ScopePhase::request) {
-        if (data.size() > max_intercept_body_bytes - source_body.size()) {
+        if (data.size() > body_limit - source_body.size()) {
             close();
             return;
         }
@@ -2057,6 +2127,8 @@ void H2Stream::ready_origin() {
                     *exchange_id, mapp::LiveHopProtocol::http_1_1, 0,
                     mapp::LiveNormalization::h2_to_h1);
             } catch (...) {
+                transferring = false;
+                capture_gap = true;
                 note_capture_failure(false);
                 reject(503);
                 return;
@@ -2088,11 +2160,14 @@ void H2Stream::ready_origin() {
                     static_cast<std::uint32_t>(origin_id),
                     mapp::LiveNormalization::none);
             } catch (...) {
+                transferring = false;
+                capture_gap = true;
                 note_capture_failure(false);
                 reject(503);
                 return;
             }
         }
+        session->limit_headers(*origin_wire);
         origin_wire->start();
         auto run = session ? session->owner.lock() : nullptr;
         if (!session || !run) {
@@ -2130,9 +2205,10 @@ bool H2Stream::admit_capture() {
         start.original_request = capture_request(*original_request, request_observed,
                                                  request_ended);
         exchange_started = std::chrono::steady_clock::now();
-        exchange_id = session->capture->start(std::move(start));
-        if (!exchange_id || *exchange_id == 0)
+        const auto admitted = session->capture->start(std::move(start));
+        if (admitted == 0)
             throw std::runtime_error("Capture admission returned no ID");
+        exchange_id = admitted;
         return true;
     } catch (...) {
         note_capture_failure(true);
@@ -2148,6 +2224,8 @@ void H2Stream::note_capture_failure(bool admission) {
         run->capture_failures.fetch_add(1, std::memory_order_relaxed);
         if (admission)
             run->capture_admission_failures.fetch_add(1, std::memory_order_relaxed);
+        else
+            ++run->capture_gaps;
     }
 }
 
@@ -2480,7 +2558,10 @@ void H2Stream::read_h1_response_header() {
     if (closed || !origin_tls || h1_response_reading)
         return;
     h1_response_parser = std::make_unique<http::response_parser<http::buffer_body>>();
-    h1_response_parser->header_limit(max_header_bytes);
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    if (!session) { close(); return; }
+    h1_response_parser->header_limit(session->header_limit);
     h1_response_parser->body_limit(max_transfer_body_bytes);
     if (scoped_method == "HEAD")
         h1_response_parser->skip(true);
@@ -2492,6 +2573,9 @@ void H2Stream::read_h1_response_header() {
                 return;
             self->h1_response_reading = false;
             if (error) {
+                if (auto connection = self->client.lock())
+                    if (auto session = connection->session.lock())
+                        session->check_header_error(error);
                 self->reject(502);
                 return;
             }
@@ -2823,7 +2907,7 @@ void H2Stream::on_response_data(std::string data) {
     }
     response_observed += data.size();
     if (body_preparing && intercept_phase == ScopePhase::response) {
-        if (data.size() > max_intercept_body_bytes - source_body.size()) {
+        if (data.size() > body_limit - source_body.size()) {
             close();
             return;
         }
@@ -3059,6 +3143,9 @@ void H2Stream::close(mapp::LiveOutcome outcome) {
         (!request_ended || !origin_wire_finished || !response_ended ||
          !client_wire_finished))
         outcome = mapp::LiveOutcome::incomplete;
+    if (transferring && outcome == mapp::LiveOutcome::incomplete && session)
+        if (auto run = session->owner.lock())
+            ++run->transfer_failures;
     finish_capture(outcome);
     if (connection && connection->wire && !rejecting && !client_wire_finished)
         (void)connection->wire->reset(client_id, NGHTTP2_CANCEL);
@@ -3066,7 +3153,7 @@ void H2Stream::close(mapp::LiveOutcome outcome) {
         connection->remove(client_id);
 }
 
-InterceptEditResult edit_h2_intercept(H2Stream& stream, InterceptItem& item,
+InterceptEditResult edit_h2_intercept(H2Stream& stream, InterceptItem& item, std::uint32_t limit,
                                       const InterceptEdit& edit) {
     InterceptEditResult result;
     const bool is_request = item.phase == ScopePhase::request;
@@ -3130,10 +3217,10 @@ InterceptEditResult edit_h2_intercept(H2Stream& stream, InterceptItem& item,
         } else if (edit.kind == InterceptEditKind::raw_header) {
             if (edit.value.size() < 4 ||
                 edit.value.substr(edit.value.size() - 4) != "\r\n\r\n" ||
-                edit.value.size() > max_header_bytes)
+                edit.value.size() > limit)
                 return false;
             http::parser<std::is_same_v<Message, Request>, http::dynamic_body> parser;
-            parser.header_limit(max_header_bytes);
+            parser.header_limit(limit);
             ErrorCode error;
             const auto used = parser.put(asio::buffer(edit.value), error);
             if (error || used != edit.value.size() || !parser.is_header_done())
@@ -3164,11 +3251,11 @@ InterceptEditResult edit_h2_intercept(H2Stream& stream, InterceptItem& item,
             std::string wire;
             return unambiguous_framing(candidate) &&
                    !unsafe_connection_nominations(candidate.base()) &&
-                   serialize_queued_header(candidate, wire);
+                   serialize_queued_header(candidate, wire) && wire.size() <= limit;
         }
-        return valid_edited_header(candidate, previous) ||
+        return valid_edited_header(candidate, previous, limit) ||
                (edit.kind == InterceptEditKind::revert &&
-                [&] { std::string wire; return serialize_queued_header(candidate, wire); }());
+                [&] { std::string wire; return serialize_queued_header(candidate, wire) && wire.size() <= limit; }());
     };
     bool accepted = false;
     if (is_request) {
@@ -3207,8 +3294,11 @@ InterceptEditResult edit_h2_intercept(H2Stream& stream, InterceptItem& item,
 
 bool Run::enqueue_intercept(const std::shared_ptr<Session>& session, InterceptItem item) {
     if (!accepting || !interception_enabled.load(std::memory_order_relaxed) ||
-        pending_intercepts.size() >= intercept_queue_limit)
+        pending_intercepts.size() >= intercept_queue_limit) {
+        if (pending_intercepts.size() >= intercept_queue_limit)
+            ++queue_refusals;
         return false;
+    }
     const auto id = next_intercept_id.fetch_add(1, std::memory_order_relaxed);
     if (id == 0)
         return false;
@@ -3231,8 +3321,11 @@ bool Run::enqueue_intercept(const std::shared_ptr<H2Stream>& stream, InterceptIt
     auto session = connection ? connection->session.lock() : nullptr;
     if (!session || !accepting ||
         !interception_enabled.load(std::memory_order_relaxed) ||
-        pending_intercepts.size() >= intercept_queue_limit)
+        pending_intercepts.size() >= intercept_queue_limit) {
+        if (pending_intercepts.size() >= intercept_queue_limit)
+            ++queue_refusals;
         return false;
+    }
     const auto id = next_intercept_id.fetch_add(1, std::memory_order_relaxed);
     if (id == 0)
         return false;
@@ -3254,11 +3347,17 @@ bool Run::enqueue_ws_intercept(const std::shared_ptr<WsBridge>& bridge,
                                std::size_t direction,
                                std::shared_ptr<std::string> payload,
                                InterceptItem item) {
-    if (!accepting || !interception_enabled.load(std::memory_order_relaxed) ||
-        !payload || payload->size() > max_ws_message_bytes ||
-        pending_intercepts.size() >= intercept_queue_limit ||
-        ws_pending_bytes > intercept_queue_limit * max_ws_message_bytes - payload->size())
+    if (!accepting || !interception_enabled.load(std::memory_order_relaxed) || !payload)
         return false;
+    if (payload->size() > limits.retained_bytes) {
+        ++body_refusals;
+        return false;
+    }
+    if (pending_intercepts.size() >= intercept_queue_limit ||
+        ws_pending_bytes > intercept_queue_limit * limits.retained_bytes - payload->size()) {
+        ++queue_refusals;
+        return false;
+    }
     const auto id = next_intercept_id.fetch_add(1, std::memory_order_relaxed);
     if (id == 0)
         return false;
@@ -3356,6 +3455,8 @@ Session::Session(std::shared_ptr<Run> run, std::size_t session_id, tcp::socket a
     : owner(run), project_id(run->project_id), generation(run->generation), id(session_id),
       socket(std::move(accepted)), timer(socket.get_executor()),
       intercept_timer(socket.get_executor()), idle_timeout(idle_timeout),
+      header_limit(static_cast<std::uint32_t>(run->limits.header_bytes)),
+      body_limit(run->limits.retained_bytes),
       access(run->access), scope(run->scope), capture(run->capture),
       capture_source_label(run->capture_source_label),
       client_buffer(max_header_bytes + transfer_chunk_bytes),
@@ -3419,7 +3520,20 @@ void WsBridge::on_origin(const ErrorCode& error,
     const auto owner = session.lock();
     if (closed || !owner || owner->closed)
         return;
+    if (error == http::error::header_limit)
+        if (const auto run = owner->owner.lock()) ++run->header_refusals;
     if (error || origin_response.result() != http::status::switching_protocols) {
+        owner->send_error(http::status::bad_gateway);
+        return;
+    }
+    Response bounded_response;
+    bounded_response.base() = origin_response.base();
+    bounded_response.result(origin_response.result());
+    bounded_response.version(origin_response.version());
+    std::string response_header;
+    if (!serialize_queued_header(bounded_response, response_header) ||
+        response_header.size() > owner->header_limit) {
+        if (const auto run = owner->owner.lock()) ++run->header_refusals;
         owner->send_error(http::status::bad_gateway);
         return;
     }
@@ -3570,6 +3684,7 @@ void WsBridge::begin_pause(std::size_t direction, std::uint64_t id,
             return;
         if (const auto owner = self->session.lock()) {
             if (const auto run = owner->owner.lock()) {
+                ++run->intercept_expiries;
                 if (run->resolve_intercept(id, InterceptDecision::drop,
                                            mapp::LiveOutcome::cancelled))
                     return;
@@ -3619,7 +3734,7 @@ InterceptEditResult WsBridge::edit_pause(std::uint64_t id,
         return {.error = InterceptEditError::invalid_edit};
     const auto& next = edit.kind == InterceptEditKind::revert
         ? *source_payload[*direction] : edit.value;
-    if (next.size() > max_ws_message_bytes)
+    if (next.size() > max_ws_message_bytes || next.size() > edit_limit)
         return {.error = InterceptEditError::resource_limit};
     if (pause_text[*direction] && !valid_ws_text(next))
         return {.error = InterceptEditError::invalid_edit};
@@ -3685,6 +3800,8 @@ void WsBridge::on_read(std::size_t direction, const ErrorCode& error,
         on_control_close(direction, (direction == 0 ? client : origin)->close_reason());
         return;
     }
+    if (error == websocket::error::message_too_big || bytes.size() > max_ws_message_bytes)
+        if (const auto run = owner->owner.lock()) ++run->body_refusals;
     if (error || bytes.size() > max_ws_message_bytes) {
         finish(mapp::LiveOutcome::incomplete);
         return;
@@ -3703,8 +3820,8 @@ void WsBridge::on_read(std::size_t direction, const ErrorCode& error,
     message.started_at =
         std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now());
     if (run && run->ws_retain_payload && !owner->response_capture_excluded) {
-        message.original_content = bytes.substr(0, max_ws_retained_bytes);
-        message.original_availability = bytes.size() > max_ws_retained_bytes
+        message.original_content = bytes.substr(0, retained_limit);
+        message.original_availability = bytes.size() > retained_limit
             ? mapp::LiveWsAvailability::truncated_by_limit
             : mapp::LiveWsAvailability::retained;
     }
@@ -3753,8 +3870,8 @@ void WsBridge::on_write(std::size_t direction, const ErrorCode& error,
         message.transmitted_size = size;
         if (message.original_availability == mapp::LiveWsAvailability::retained ||
             message.original_availability == mapp::LiveWsAvailability::truncated_by_limit) {
-            message.transmitted_content = transmitted.substr(0, max_ws_retained_bytes);
-            message.transmitted_availability = size > max_ws_retained_bytes
+            message.transmitted_content = transmitted.substr(0, retained_limit);
+            message.transmitted_availability = size > retained_limit
                 ? mapp::LiveWsAvailability::truncated_by_limit
                 : mapp::LiveWsAvailability::retained;
         } else {
@@ -3817,6 +3934,7 @@ void Session::begin_websocket(const Authorization& authorized) {
     request->version(11);
     if (!admit_capture())
         return;
+    transferring = true;
     request->target(authorized.origin_target);
     request->base().erase(http::field::proxy_authorization);
     request->base().erase(http::field::proxy_connection);
@@ -3847,8 +3965,33 @@ void Session::handshake_websocket_origin() {
     }
     ws_bridge = std::make_shared<WsBridge>(shared_from_this(), std::move(client_peer),
                                            std::move(origin_peer));
+    if (const auto run = owner.lock()) {
+        ws_bridge->retained_limit = std::min(max_ws_retained_bytes, run->limits.retained_bytes);
+        ws_bridge->edit_limit = run->limits.retained_bytes;
+    }
     try { ws_bridge->start(); }
     catch (...) { send_error(http::status::bad_gateway); }
+}
+
+void Session::release_origin_stream() {
+    if (origin_stream_counted) {
+        if (auto run = owner.lock())
+            --run->active_streams;
+        origin_stream_counted = false;
+    }
+}
+
+void Session::limit_headers(detail::H2Wire& wire) const {
+    wire.set_header_limit(header_limit, [weak = owner] {
+        if (auto run = weak.lock())
+            ++run->header_refusals;
+    });
+}
+
+void Session::check_header_error(const ErrorCode& error) const {
+    if (error == http::error::header_limit)
+        if (auto run = owner.lock())
+            ++run->header_refusals;
 }
 
 bool Session::apply_request_scope(const Authorization& authorized, std::string_view method,
@@ -3930,6 +4073,8 @@ void Session::refresh_idle_timer() {
                     return;
                 }
             }
+        if (auto run = self->owner.lock())
+            ++run->idle_expiries;
         self->close();
     });
 }
@@ -3958,6 +4103,7 @@ void Session::begin_pause(std::uint64_t queue_id, ScopePhase phase,
         if (error || self->closed || self->intercept_id != queue_id)
             return;
         if (auto run = self->owner.lock()) {
+            ++run->intercept_expiries;
             if (!run->resolve_intercept(queue_id, InterceptDecision::drop,
                                         mapp::LiveOutcome::cancelled))
                 self->close();
@@ -4004,7 +4150,7 @@ bool Session::can_prepare_body() const {
         if (!request || !request_parser || request->chunked() || !trailer_names.empty())
             return false;
         const auto length = declared_content_length(*request);
-        return (length && *length <= max_intercept_body_bytes) || request_parser->is_done();
+        return length ? *length <= body_limit : request_parser->is_done();
     }
     if (!response || !response_origin_metadata || head_request ||
         !response_trailer_names.empty() || response->result() == http::status::no_content ||
@@ -4021,8 +4167,9 @@ bool Session::can_prepare_body() const {
         return false;
     const auto length = declared_content_length(origin_h2 ? *response_origin_metadata
                                                            : *response);
-    return (length && *length <= max_intercept_body_bytes) ||
-           (origin_h2 ? h2_response_ended : response_parser->is_done());
+    return length ? *length <= body_limit
+                  : (origin_h2 ? h2_response_ended && h2_response_queued <= body_limit
+                               : response_parser->is_done());
 }
 
 void Session::read_prepared_body() {
@@ -4038,7 +4185,7 @@ void Session::read_prepared_body() {
         }
         while (!h2_response_chunks.empty()) {
             const auto size = h2_response_chunks.front().size();
-            if (size > max_intercept_body_bytes - source_body.size() ||
+            if (size > body_limit - source_body.size() ||
                 size > h2_response_queued) {
                 pause_failure_outcome = mapp::LiveOutcome::incomplete;
                 close();
@@ -4091,7 +4238,7 @@ void Session::read_prepared_body() {
                         return;
                     const auto size = self->request_bytes.size() -
                                       self->request_parser->get().body().size;
-                    if (size > max_intercept_body_bytes - self->source_body.size()) {
+                    if (size > self->body_limit - self->source_body.size()) {
                         self->pause_failure_outcome = mapp::LiveOutcome::incomplete;
                         self->close();
                         return;
@@ -4118,7 +4265,7 @@ void Session::read_prepared_body() {
                         return;
                     const auto size = self->response_bytes.size() -
                                       self->response_parser->get().body().size;
-                    if (size > max_intercept_body_bytes - self->source_body.size()) {
+                    if (size > self->body_limit - self->source_body.size()) {
                         self->pause_failure_outcome = mapp::LiveOutcome::incomplete;
                         self->capture_received_response(*self->response, false);
                         self->close();
@@ -4189,7 +4336,7 @@ void Session::read_request() {
     last_request_capture = 0;
     request_header_sent = false;
     request_parser = std::make_unique<http::request_parser<http::buffer_body>>();
-    request_parser->header_limit(max_header_bytes);
+    request_parser->header_limit(header_limit);
     request_parser->body_limit(max_transfer_body_bytes);
     refresh_idle_timer();
     auto self = shared_from_this();
@@ -4197,6 +4344,7 @@ void Session::read_request() {
         socket, client_buffer, *request_parser, [self](const ErrorCode& error, std::size_t) {
             if (self->closed)
                 return;
+            self->check_header_error(error);
             if (error == http::error::end_of_stream || error == asio::error::eof) {
                 self->close();
             } else if (error == http::error::body_limit) {
@@ -4370,6 +4518,8 @@ void Session::note_capture_failure(bool admission) {
         run->capture_failures.fetch_add(1, std::memory_order_relaxed);
         if (admission)
             run->capture_admission_failures.fetch_add(1, std::memory_order_relaxed);
+        else
+            ++run->capture_gaps;
     }
 }
 
@@ -4512,6 +4662,10 @@ void Session::capture_delivered_error_response() {
 }
 
 void Session::finish_capture(mapp::LiveOutcome outcome) {
+    if (transferring && outcome == mapp::LiveOutcome::incomplete)
+        if (auto run = owner.lock())
+            ++run->transfer_failures;
+    transferring = false;
     if (!capture || !exchange_id)
         return;
     const auto admitted = *exchange_id;
@@ -4538,6 +4692,7 @@ void Session::finish_request() {
     }
     if (!admit_capture())
         return;
+    transferring = true;
     request->target(authorized_request->origin_target);
     if (generated_continue)
         request->base().erase(http::field::expect);
@@ -4757,6 +4912,7 @@ void Session::handshake_inspected_origin() {
                         if (auto session = weak.lock())
                             session->on_h2_origin(std::move(event));
                     });
+                self->limit_headers(*self->h2_origin_wire);
                 self->h2_origin_wire->start();
             } catch (...) {
                 self->send_error(http::status::bad_gateway);
@@ -4869,7 +5025,7 @@ void Session::read_inspected_request() {
     last_request_capture = 0;
     request_header_sent = false;
     request_parser = std::make_unique<http::request_parser<http::buffer_body>>();
-    request_parser->header_limit(max_header_bytes);
+    request_parser->header_limit(header_limit);
     request_parser->body_limit(max_transfer_body_bytes);
     refresh_idle_timer();
     auto self = shared_from_this();
@@ -4877,6 +5033,7 @@ void Session::read_inspected_request() {
         *client_tls, client_buffer, *request_parser, [self](const ErrorCode& error, std::size_t) {
             if (self->closed)
                 return;
+            self->check_header_error(error);
             if (error == http::error::end_of_stream || error == asio::error::eof ||
                 error == ssl::error::stream_truncated)
                 self->close();
@@ -5013,6 +5170,7 @@ void Session::finish_inspected_request() {
     }
     if (!admit_capture())
         return;
+    transferring = true;
     if (generated_continue)
         request->base().erase(http::field::expect);
     strip_hop_by_hop(request->base());
@@ -5216,6 +5374,13 @@ void Session::write_h2_origin_request() {
                 continue;
             headers.emplace_back(name, std::string(field.value().data(), field.value().size()));
         }
+        auto run = owner.lock();
+        if (!run || origin_stream_counted || !run->admit_stream()) {
+            transferring = false;
+            send_error(http::status::service_unavailable);
+            return;
+        }
+        origin_stream_counted = true;
         h2_origin_stream_id = h2_origin_wire->request(headers);
         if (h2_origin_stream_id <= 0 ||
             (exchange_id && h2_origin_stream_id != 1)) {
@@ -5476,7 +5641,7 @@ void Session::on_h2_origin(detail::H2Wire::Event event) {
         }
         response_observed += event.data.size();
         if (body_preparing && intercept_phase == ScopePhase::response) {
-            if (event.data.size() > max_intercept_body_bytes - source_body.size()) {
+            if (event.data.size() > body_limit - source_body.size()) {
                 pause_failure_outcome = mapp::LiveOutcome::incomplete;
                 close();
                 return;
@@ -5778,7 +5943,7 @@ void Session::read_response() {
     last_delivered_capture = 0;
     response_header_sent = false;
     response_parser = std::make_unique<http::response_parser<http::buffer_body>>();
-    response_parser->header_limit(max_header_bytes);
+    response_parser->header_limit(header_limit);
     response_parser->body_limit(max_transfer_body_bytes);
     if (head_request)
         response_parser->skip(true);
@@ -5789,6 +5954,7 @@ void Session::read_response() {
                                 [self](const ErrorCode& error, std::size_t) {
                                     if (self->closed)
                                         return;
+                                    self->check_header_error(error);
                                     if (error)
                                         self->send_error(http::status::bad_gateway);
                                     else
@@ -6050,6 +6216,7 @@ void Session::response_sent(bool interim) {
         return;
     }
     ErrorCode ignored;
+    release_origin_stream();
     if (h2_origin_wire) {
         h2_origin_wire->shutdown();
         h2_origin_wire.reset();
@@ -6146,6 +6313,7 @@ void Session::close() {
         h2_connection->shutdown();
         h2_connection.reset();
     }
+    release_origin_stream();
     if (h2_origin_wire) {
         h2_origin_wire->shutdown();
         h2_origin_wire.reset();
@@ -6206,6 +6374,7 @@ void Session::close() {
 } // namespace
 
 struct Listener::Impl {
+    std::shared_ptr<ServiceBudget> service;
     std::mutex operations;
     mutable std::mutex state_mutex;
     std::shared_ptr<Run> run;
@@ -6213,6 +6382,14 @@ struct Listener::Impl {
 };
 
 Listener::Listener() : impl_(std::make_unique<Impl>()) {}
+
+Listener::Listener(std::shared_ptr<ServiceBudget> service) : Listener() {
+    if (!service)
+        throw std::invalid_argument("Missing service budget");
+    impl_->service = std::move(service);
+}
+
+std::shared_ptr<ServiceBudget> Listener::service_budget() const { return impl_->service; }
 
 Listener::~Listener() noexcept {
     try {
@@ -6236,12 +6413,29 @@ Listener::~Listener() noexcept {
     }
 }
 
-StartResult Listener::start(const ListenerConfig& config) {
+StartResult Listener::start(const ListenerConfig& requested) {
+    // Only the service overrides local session ceilings.
+    std::optional<ListenerConfig> bounded;
+    if (impl_->service) {
+        try {
+            bounded.emplace(requested);
+        } catch (...) {
+            return {StartError::resource_failure, status()};
+        }
+        auto& config = *bounded;
+        const auto& limits = impl_->service->limits;
+        config.connection_limit = (std::min)(config.connection_limit, limits.connections);
+        config.intercept_queue_limit = (std::min)(config.intercept_queue_limit, limits.queued);
+        config.idle_timeout = (std::min)(config.idle_timeout, limits.idle);
+        config.intercept_timeout = (std::min)(config.intercept_timeout, limits.intercept);
+    }
+    const auto& config = bounded ? *bounded : requested;
     std::lock_guard operation_lock(impl_->operations);
     {
         std::lock_guard state_lock(impl_->state_mutex);
         if (impl_->run) {
             auto current = impl_->snapshot;
+            impl_->run->resource_status(current);
             current.active_connections = impl_->run->active.load(std::memory_order_acquire);
             current.active_tunnels = impl_->run->active_tunnels.load(std::memory_order_acquire);
             current.active_inspections =
@@ -6277,7 +6471,7 @@ StartResult Listener::start(const ListenerConfig& config) {
         return failed(StartError::invalid_project_id);
     if (config.generation == 0)
         return failed(StartError::invalid_generation);
-    if (!valid_limits(config))
+    if (!valid_limits(config, impl_->service != nullptr))
         return failed(StartError::invalid_limits);
 
     std::shared_ptr<const AccessGate> access;
@@ -6355,6 +6549,12 @@ StartResult Listener::start(const ListenerConfig& config) {
     std::shared_ptr<Run> run;
     try {
         run = std::make_shared<Run>(config, access, scope);
+        if (impl_->service) {
+            run->partition = impl_->service->reserve(config.project_id, run);
+            if (!run->partition)
+                return failed(StartError::resource_failure);
+            run->limits = impl_->service->limits;
+        }
     } catch (const std::runtime_error&) {
         return failed(StartError::invalid_access);
     } catch (...) {
@@ -6473,6 +6673,7 @@ ListenerStatus Listener::status() const {
     std::lock_guard state_lock(impl_->state_mutex);
     auto result = impl_->snapshot;
     if (impl_->run) {
+        impl_->run->resource_status(result);
         result.active_connections = impl_->run->active.load(std::memory_order_acquire);
         result.interception_enabled =
             impl_->run->interception_enabled.load(std::memory_order_acquire);
@@ -6853,6 +7054,8 @@ InterceptEditResult Listener::prepare_intercept_body(const std::string& project_
                     return;
                 }
                 *result = stream->prepare_body();
+                if (result->error == InterceptEditError::resource_limit)
+                    ++owned.body_refusals;
                 result->revision = found->second.item.revision;
                 return;
             }
@@ -6877,8 +7080,13 @@ InterceptEditResult Listener::prepare_intercept_body(const std::string& project_
                                               session->response_origin_metadata
                                                   ? *session->response_origin_metadata
                                                   : *session->response);
-                result->error = length && *length > max_intercept_body_bytes
-                    ? InterceptEditError::resource_limit : InterceptEditError::unavailable;
+                if ((length && *length > session->body_limit) ||
+                    (!length && session->h2_response_queued > session->body_limit)) {
+                    ++owned.body_refusals;
+                    result->error = InterceptEditError::resource_limit;
+                } else {
+                    result->error = InterceptEditError::unavailable;
+                }
                 return;
             }
             const auto expected = found->second.item.phase == ScopePhase::request
@@ -6918,6 +7126,11 @@ InterceptEditResult Listener::edit_interception(const std::string& project_id,
             impl_->snapshot.generation != generation)
             return {.error = InterceptEditError::stale_generation};
         run = impl_->run;
+    }
+    if (edit.kind == InterceptEditKind::replace_body &&
+        edit.value.size() > run->limits.retained_bytes) {
+        ++run->body_refusals;
+        return {.error = InterceptEditError::resource_limit};
     }
     auto result = std::make_shared<InterceptEditResult>();
     if (!run->intercept_on_worker([=](Run& owned) {
@@ -6964,7 +7177,7 @@ InterceptEditResult Listener::edit_interception(const std::string& project_id,
                     return;
                 }
                 try {
-                    *result = edit_h2_intercept(*stream, found->second.item, edit);
+                    *result = edit_h2_intercept(*stream, found->second.item, session->header_limit, edit);
                 } catch (...) {
                     result->error = InterceptEditError::invalid_edit;
                 }
@@ -7016,6 +7229,7 @@ InterceptEditResult Listener::edit_interception(const std::string& project_id,
                 result->error = InterceptEditError::invalid_edit;
                 return;
             }
+            const auto limit = session->header_limit;
             std::string next_body;
             if (edit.kind == InterceptEditKind::replace_body)
                 next_body = edit.value;
@@ -7046,10 +7260,10 @@ InterceptEditResult Listener::edit_interception(const std::string& project_id,
                 } else if (edit.kind == InterceptEditKind::raw_header) {
                     if (edit.value.size() < 4 ||
                         edit.value.substr(edit.value.size() - 4) != "\r\n\r\n" ||
-                        edit.value.size() > max_header_bytes)
+                        edit.value.size() > limit)
                         return false;
                     http::parser<std::is_same_v<Message, Request>, http::dynamic_body> parser;
-                    parser.header_limit(max_header_bytes);
+                    parser.header_limit(limit);
                     ErrorCode error;
                     const auto used = parser.put(asio::buffer(edit.value), error);
                     if (error || used != edit.value.size() || !parser.is_header_done())
@@ -7078,11 +7292,11 @@ InterceptEditResult Listener::edit_interception(const std::string& project_id,
                     std::string wire;
                     return unambiguous_framing(candidate) &&
                            !unsafe_connection_nominations(candidate.base()) &&
-                           serialize_queued_header(candidate, wire);
+                           serialize_queued_header(candidate, wire) && wire.size() <= limit;
                 }
-                return valid_edited_header(candidate, previous) ||
+                return valid_edited_header(candidate, previous, limit) ||
                        (edit.kind == InterceptEditKind::revert &&
-                        [&] { std::string wire; return serialize_queued_header(candidate, wire); }());
+                        [&] { std::string wire; return serialize_queued_header(candidate, wire) && wire.size() <= limit; }());
             };
             bool accepted = false;
             if (is_request) {
@@ -7234,6 +7448,8 @@ StopOutcome Listener::stop(std::chrono::milliseconds grace) {
         run->close_acceptor();
         run->close_sessions();
         std::lock_guard state_lock(impl_->state_mutex);
+        run->resource_status(impl_->snapshot);
+        impl_->snapshot.forced_drains = outcome == StopOutcome::forced ? 1 : 0;
         impl_->snapshot.state = ListenerState::stopped;
         impl_->snapshot.active_connections = 0;
         impl_->snapshot.interception_enabled = false;
@@ -7276,6 +7492,8 @@ StopOutcome Listener::stop(std::chrono::milliseconds grace) {
     };
     if (!run->on_worker([](Run& owned) { owned.close_acceptor(); }))
         return finish(StopOutcome::forced, true);
+    if (impl_->service)
+        grace = (std::min)(grace, run->limits.drain);
     grace = std::clamp(grace, std::chrono::milliseconds{0}, std::chrono::milliseconds{30000});
     {
         std::unique_lock active_lock(run->active_mutex);

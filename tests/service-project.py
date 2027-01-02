@@ -141,6 +141,15 @@ def main(binary, seed):
                 stale = project_result(exchange(client, request(13, "SetRetention", project,
                                                         argument="1:24:1:24:72")))
                 assert stale["code"] == "E_STALE_POLICY", stale
+                denied = project_result(exchange(client, request(18, "ResourceStatus", other)))
+                assert denied["code"] == "E_ACCESS_DENIED", denied
+                resources = project_result(exchange(client, request(19, "ResourceStatus", project)))
+                assert resources["code"] == "OK", resources
+                counts = dict(pair.split("=") for pair in resources["value"].split(","))
+                assert all(value.isdecimal() for value in counts.values())
+                assert list(map(int, list(counts.values())[:10])) == [
+                    2, 128, 1024, 64, 65536, 1048576, 268435456, 60000, 120000, 10000]
+                assert len(counts) == 27 and not any(map(int, list(counts.values())[10:]))
                 diagnostic = project_result(exchange(client, request(20, "CreateDiagnostic", project)))
                 backup = project_result(exchange(client, request(21, "CreateBackup", project)))
                 assert diagnostic["code"] == "OK" and diagnostic["value"].startswith("diag-")
@@ -148,6 +157,8 @@ def main(binary, seed):
                 project_dir = state / "projects" / project
                 diagnostic_file = project_dir / "diagnostics" / diagnostic["value"]
                 backup_file = project_dir / "backups" / backup["value"]
+                assert diagnostic_file.read_text().splitlines() == [
+                    "MAPP-DIAG/2", "project=" + project, "policy_revision=2", resources["value"]]
                 assert diagnostic_file.stat().st_mode & 0o777 == 0o600
                 assert backup_file.stat().st_mode & 0o777 == 0o600
                 for artifact in (diagnostic_file, backup_file):
