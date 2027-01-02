@@ -38,11 +38,11 @@ install(TARGETS mapp RUNTIME DESTINATION bin COMPONENT Desktop)
 # target locations: relative runtime directories resolve per CMake subdirectory.
 # This order-only edge also repairs a missing sibling without relinking the GUI.
 add_custom_target(mapp_desktop_cli
-    COMMAND "${CMAKE_COMMAND}" "-Dcli=$<TARGET_FILE:mapp>"
-        "-Dsibling_dir=$<TARGET_FILE_DIR:mapp_desktop>"
+    COMMAND "${CMAKE_COMMAND}" "$<OUTPUT_CONFIG:-Dcli=$<TARGET_FILE:mapp>>"
+        "$<OUTPUT_CONFIG:-Dsibling_dir=$<TARGET_FILE_DIR:mapp_desktop>>"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/stage-cli.cmake"
+    DEPENDS "$<OUTPUT_CONFIG:$<TARGET_FILE:mapp>>"
     VERBATIM)
-add_dependencies(mapp_desktop_cli mapp)
 add_dependencies(mapp_desktop mapp_desktop_cli)
 option(MAPP_DESKTOP_SMOKE "Enable the installed workspace's synthetic --smoke check" OFF)
 if(MAPP_DESKTOP_SMOKE)
