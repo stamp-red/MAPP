@@ -21,7 +21,7 @@ target_sources(desktop_ui PRIVATE diagnostics.cpp local_output.cpp export_dialog
 target_sources(desktop_ui PRIVATE export_receipts.cpp)
 target_compile_definitions(desktop_ui PRIVATE MAPP_VERSION="${PROJECT_VERSION}")
 target_sources(desktop_ui PRIVATE backup.cpp backup_dialog.cpp)
-target_sources(desktop_ui PRIVATE proxy_page.cpp)
+target_sources(desktop_ui PRIVATE proxy_page.cpp proxy_clients.cpp)
 target_sources(desktop_ui PRIVATE event_timeline.cpp)
 set_target_properties(desktop_ui PROPERTIES AUTOMOC ON)
 target_sources(desktop_ui PRIVATE project_tabs.cpp)

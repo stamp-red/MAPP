@@ -1,5 +1,7 @@
 #pragma once
 
+#include "proxy_clients.hpp"
+
 #include <QByteArray>
 #include <QJsonObject>
 #include <QList>
@@ -64,6 +66,8 @@ class ProxyPage final : public QWidget {
     QString selectedTarget;
 
     QTabWidget* views = nullptr;
+    ProxyClients* clients = nullptr;
+    ProxyClients::Session clientSession;
     QLabel *state = nullptr, *queueCount = nullptr, *message = nullptr;
     QLabel *interceptState = nullptr;
     QLabel *editState = nullptr, *sourceKind = nullptr, *historyLimit = nullptr;

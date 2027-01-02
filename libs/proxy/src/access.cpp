@@ -1,5 +1,7 @@
 #include "mapp/proxy/access.hpp"
 
+#include <openssl/evp.h>
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -51,6 +53,29 @@ namespace {
         difference |= static_cast<std::size_t>(actual ^ wanted);
     }
     return difference == 0;
+}
+
+// Browser Basic authentication carries the same fixed local token as Bearer.
+// This changes only its wire representation, never the project or route grant.
+[[nodiscard]] bool valid_credential(std::string_view field, std::string_view token) {
+    if (field.size() >= 7 && ascii_equal_ignore_case(field.substr(0, 7), "Bearer "))
+        return constant_time_token_equal(field.substr(7), token);
+    // "mapp:" plus the 64-byte token is exactly 69 bytes (92 base64 characters,
+    // no padding). Reject whitespace, alternate lengths and noncanonical input.
+    if (field.size() != 98 || !ascii_equal_ignore_case(field.substr(0, 6), "Basic "))
+        return false;
+    const auto encoded = field.substr(6);
+    for (const char c : encoded)
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+              (c >= '0' && c <= '9') || c == '+' || c == '/'))
+            return false;
+    std::array<unsigned char, 70> decoded{};
+    if (EVP_DecodeBlock(decoded.data(),
+                        reinterpret_cast<const unsigned char*>(encoded.data()), 92) != 69)
+        return false;
+    const std::string_view credentials(reinterpret_cast<const char*>(decoded.data()), 69);
+    const bool matches = constant_time_token_equal(credentials.substr(5), token);
+    return credentials.substr(0, 5) == "mapp:" && matches;
 }
 
 [[nodiscard]] bool canonical_ipv4(std::string_view address) {
@@ -458,8 +483,7 @@ AccessGate::authorize_http(std::string_view project_id, std::uint64_t generation
         return {AccessError::missing_or_duplicate_credential, {}, {}};
     }
     const std::string_view field = proxy_authorization_values.front();
-    if (field.size() < 7 || !ascii_equal_ignore_case(field.substr(0, 6), "Bearer") ||
-        field[6] != ' ' || !constant_time_token_equal(field.substr(7), impl_->token)) {
+    if (!valid_credential(field, impl_->token)) {
         return {AccessError::invalid_credential, {}, {}};
     }
     const std::optional<ParsedTarget> target = parse_absolute_http(absolute_target);
@@ -509,8 +533,7 @@ AccessGate::authorize_connect(std::string_view project_id, std::uint64_t generat
         return {AccessError::missing_or_duplicate_credential, {}, {}};
     }
     const std::string_view field = proxy_authorization_values.front();
-    if (field.size() < 7 || !ascii_equal_ignore_case(field.substr(0, 6), "Bearer") ||
-        field[6] != ' ' || !constant_time_token_equal(field.substr(7), impl_->token)) {
+    if (!valid_credential(field, impl_->token)) {
         return {AccessError::invalid_credential, {}, {}};
     }
     const auto target = parse_connect_authority(connect_authority);
