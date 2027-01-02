@@ -178,6 +178,13 @@ int main(int argc, char** argv) {
     }
 
     try {
+        mapp::proxy::ServiceLimits limits;
+        if (const char* value = ::getenv("MAPP_RESOURCE_LIMITS")) {
+            const auto parsed = mapp::proxy::ServiceLimits::parse(value);
+            if (!parsed) throw Failure{"E_RESOURCE_LIMITS", 0};
+            limits = *parsed;
+        }
+        auto budget = std::make_shared<mapp::proxy::ServiceBudget>(limits);
         sigset_t signals;
         ::sigemptyset(&signals);
         ::sigaddset(&signals, SIGTERM);
@@ -233,7 +240,7 @@ int main(int argc, char** argv) {
         if (old_schema > supported_schema_max ||
             old_schema > MAPP_SERVICE_READ_SCHEMA)
             throw Failure{"E_SCHEMA_UNSUPPORTED", 0};
-        mapp::proxy::Listener listener;
+        mapp::proxy::Listener listener(budget);
         if (listener.status().state != mapp::proxy::ListenerState::stopped)
             throw Failure{"E_LISTENER_STATE", 0};
         std::unique_ptr<mapp::service::AdminServer> admin;
@@ -249,7 +256,7 @@ int main(int argc, char** argv) {
                 throw Failure{"E_STATE_DIR", 0};
         } else {
             probe_acl = std::make_unique<mapp::service::ProjectAcl>(
-                state.get(), ::getenv("STATE_DIRECTORY"), runtime.get());
+                state.get(), ::getenv("STATE_DIRECTORY"), runtime.get(), budget);
             if (!probe_acl->ready())
                 throw Failure{"E_STATE_DIR", 0};
         }
@@ -270,6 +277,9 @@ int main(int argc, char** argv) {
             config.bind_address = "127.0.0.1";
             config.port = 0;
             config.connection_limit = 2;
+            config.idle_timeout = limits.idle;
+            config.intercept_timeout = limits.intercept;
+            config.intercept_queue_limit = limits.queued;
             const auto started = listener.start(config);
             if (!started)
                 throw Failure{"E_PROBE_START", 0};
@@ -288,7 +298,8 @@ int main(int argc, char** argv) {
             throw Failure{"E_SIGNAL", 0};
         if (admin)
             admin->stop_ingress();
-        const auto outcome = listener.stop(std::chrono::milliseconds(1500));
+        const auto outcome = listener.stop(lifecycle_probe ? std::chrono::milliseconds(1500)
+                                                            : limits.drain);
         const bool admin_clean = !admin || admin->stop();
         if (!runtime_group.restore())
             fail("E_ADMIN_RUNTIME_GROUP_RESTORE");

@@ -62,6 +62,11 @@ std::shared_ptr<H2Wire> H2Wire::create(std::shared_ptr<TlsStream> tls, bool serv
         new H2Wire(tls, server, std::move(socket_anchor), std::move(handler)));
 }
 
+void H2Wire::set_header_limit(std::size_t bytes, std::function<void()> refused) {
+    header_limit_ = (std::min)(bytes, max_header_bytes);
+    header_refused_ = std::move(refused);
+}
+
 void H2Wire::start() {
     auto lifetime = shared_from_this();
     if (started_ || stopped_)
@@ -97,14 +102,16 @@ std::vector<nghttp2_nv> H2Wire::name_values(const Headers& headers) {
     return values;
 }
 
-bool H2Wire::bounded_headers(const Headers& headers) {
+bool H2Wire::bounded_headers(const Headers& headers) const {
     if (headers.empty() || headers.size() > 256)
         return false;
     std::size_t total = 0;
     for (const auto& [name, value] : headers) {
         if (name.empty() || name.size() > 1024 || value.size() > 8192 ||
-            name.size() + value.size() > max_header_bytes - total)
+            name.size() + value.size() > header_limit_ - total) {
+            if (header_refused_) header_refused_();
             return false;
+        }
         total += name.size() + value.size();
     }
     return true;
@@ -236,10 +243,12 @@ int H2Wire::on_header(nghttp2_session*, const nghttp2_frame* frame,
     auto& self = *static_cast<H2Wire*>(user);
     auto it = self.headers_.find(frame->hd.stream_id);
     if (it == self.headers_.end() || it->second.fields.size() >= 256 ||
-        name_length > max_header_bytes ||
-        value_length > max_header_bytes - name_length ||
-        it->second.bytes > max_header_bytes - name_length - value_length)
+        name_length > self.header_limit_ ||
+        value_length > self.header_limit_ - name_length ||
+        it->second.bytes > self.header_limit_ - name_length - value_length) {
+        if (self.header_refused_) self.header_refused_();
         return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
+    }
     try {
         it->second.fields.emplace_back(std::string(reinterpret_cast<const char*>(name),
                                                     name_length),

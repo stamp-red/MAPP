@@ -552,7 +552,9 @@ void client(const char* proxy_port, const char* origin_port,
                                    mode == "client-route-excluded") && id == first &&
                                   (stream.status == "400" || stream.status == "403") &&
                                   stream.body.empty();
-        if (!local_failure && !denied_length && !denied_scope &&
+        const bool denied_admission = mode == "client-admission-denied" &&
+                                      stream.status == "503" && stream.body.empty();
+        if (!local_failure && !denied_length && !denied_scope && !denied_admission &&
             ((stream.status != "200" && stream.status != "202") || stream.body.empty()))
             throw std::runtime_error("owned HTTP/2 response mismatch stream " +
                                      std::to_string(id) + " status " + stream.status +
@@ -581,6 +583,7 @@ int main(int argc, char** argv) {
             origin(argv[2], argv[3]);
         else if (argc == 6 &&
                  (std::string_view(argv[1]) == "client" ||
+                  std::string_view(argv[1]) == "client-admission-denied" ||
                   std::string_view(argv[1]) == "client-drop" ||
                   std::string_view(argv[1]) == "client-rst" ||
                   std::string_view(argv[1]) == "client-goaway" ||

@@ -1,4 +1,4 @@
-# Installed Linux service and project control (MAP-205–208)
+# Installed Linux service and project control (MAP-205–208 and MAP-211)
 
 The `mapp-proxy-service` Debian package installs `/usr/sbin/mapp_proxyd`
 and `/usr/lib/systemd/system/mapp-proxyd.service`. It creates a dedicated
@@ -40,7 +40,7 @@ crash or package upgrade.
 
 An operator may invoke `--lifecycle-probe` manually with owned test directories.
 It opens one ephemeral `127.0.0.1` listener with no forwarding access to test
-bounded drain and port release. A held client is force-closed after 1.5 seconds
+bounded drain and port release. A held client is force-closed after at most 1.5 seconds
 with `E_DRAIN_FORCED`. The systemd unit never uses this flag. The separate
 `--lifecycle-only` mode is for the nonroot native process/schema test and opens
 neither admin nor data sockets. Both modes are test-only and cannot proxy data.
@@ -203,8 +203,9 @@ capture projection removes proxy authentication values and redacts application
 authorization and cookies by default. This service version has no command to
 retain those values or export a backup. Any later exception requires separate
 field-level private authorization and an independently reviewed export.
-`CreateDiagnostic` writes only the project ID and retention policy revision;
-it does not copy headers, bodies, credentials or machine-local paths.
+`CreateDiagnostic` writes the project ID, retention policy revision and the
+numeric resource snapshot described below. Headers, bodies, credentials and
+machine-local paths are excluded.
 
 The project operator grant is required for the following `MAPP/2` commands;
 each uses generation `0`. `ReadRetention` takes `-` and returns
@@ -245,3 +246,118 @@ traffic. The native Linux CTests `service_lifecycle`, `service_admin`,
 process/schema, ACL and protocol behavior without systemd; they do not replace the
 clean installed Debian VM test. Windows and macOS continue building the
 existing Qt-free core, with no service package for those platforms yet.
+
+## Resource limits and measurements
+
+MAP-211 reserves equal, non-borrowable partitions. The first active listener
+or transient spool for a project reserves one partition. A second listener
+for that ID or a new project beyond capacity fails before bind. A failed
+start returns its reservation. The last listener and last spool must both
+release their references before another project can use the partition.
+Dormant registered projects consume no slots. The registry still holds up
+to 64 IDs.
+
+| Setting in order | Default | Allowed range | Service ceiling at defaults |
+| --- | ---: | ---: | --- |
+| Active projects | 2 | 1–64 | 2 |
+| Client connections per project | 128 | 1–128 | 256 |
+| Active HTTP/2 streams per project | 1,024 | 1–1,024 | 2,048 |
+| Queued items per project | 64 | 1–64 | 128 |
+| Header bytes per block | 65,536 | 1–65,536 | 64 KiB per block |
+| Retained bytes per direction | 1,048,576 | 1–1,048,576 | 1 MiB per direction per message |
+| Temporary spool bytes per project | 268,435,456 | 1–268,435,456 | 512 MiB |
+| Idle milliseconds | 60,000 | 1–60,000 | 60 s per connection |
+| Queue wait milliseconds | 120,000 | 100–120,000 | 120 s per item |
+| Graceful drain milliseconds | 10,000 | 1–10,000 | 10 s grace |
+
+The service total for each count and the spool byte budget is the partition
+size times the number of slots. Two slots allow two active projects without
+allocating capacity for the entire registry. Per-message bounds and deadlines
+apply equally to every project. Existing tighter limits still apply, including
+16 connections for local forwarding, 32 streams per HTTP/2 client and the
+30-second raw display lifetime. An HTTP/2 exchange occupies one stream slot
+even when both legs use HTTP/2. For HTTP/1 to HTTP/2 translation, admission
+precedes application writes on the negotiated stream. The installed daemon
+keeps remote Start disabled pending client identity and destination policy.
+
+To reduce the limits, set a systemd service environment override and restart
+during a planned stop. The following example gives two projects four
+connections each, eight streams each and two queue entries each.
+
+```ini
+[Service]
+Environment=MAPP_RESOURCE_LIMITS=2,4,8,2,65536,1048576,8388608,30000,60000,5000
+```
+
+All ten fields are required in table order as canonical positive decimals
+without spaces. Invalid settings produce `E_RESOURCE_LIMITS` before state
+migration. Remove the override to restore defaults. The unit allows 15 seconds
+for the default drain plus teardown. A shutdown cancels outstanding queue
+entries, closes remaining sockets at the deadline and cleans runtime files.
+
+A temporary file contains one approved directional range. The service checks
+its size, the 64-file cap and the sum of existing logical file sizes while
+holding the spool lock. It writes the whole range or reports failure and
+attempts cleanup. File metadata and filesystem block rounding are additional
+disk costs. Capture still retains zero payload by default. A refusal to stage
+a body leaves the queued request unresolved until an explicit decision,
+cancellation or timeout. Capture failure after admission leaves incomplete
+evidence and lets unmodified endpoint bytes continue.
+
+### Reading counters
+
+A project reader can send `ResourceStatus` using the existing `MAPP/2`
+envelope, the project ID, generation 0 and argument `-`. The result value is
+a comma-separated list of named decimal values. The first ten fields report
+the configured ceilings. Current usage follows in `active_connections`,
+`active_streams`, `pending` and `spooled` (logical bytes). The remaining
+fields distinguish failed durable admissions, incomplete transfers, capture
+errors after admission, resource refusals, storage failures, expiries and
+forced drains. A single admin endpoint can sample each active project in
+the shared budget. After stop, the attached listener retains counts for its
+last generation until restart. Spool counters cover
+the daemon lifetime. No other project's activity is included.
+
+Operator-created diagnostics use `MAPP-DIAG/2` and include the same numeric
+snapshot. This reader also accepts original `MAPP-DIAG/1` files. Earlier
+readers cannot validate the new files, so retain a pre-upgrade state copy
+for rollback. No diagnostic is created automatically.
+
+### Reproducing the resource checks
+
+Run the headless build and the following tests as a nonroot Linux user in
+a local group with an explicit member entry.
+
+```sh
+cmake --preset core-debug
+cmake --build --preset core-debug
+ctest --test-dir build/core-debug -V -R 'service_|proxy_listener'
+```
+
+The Ubuntu 24.04 arm64 native fixture used two projects sharing one budget,
+two connections per project, one HTTP/2 stream, one queue entry, 512-byte
+headers, 16-byte retention, a 24-byte spool, 2 s idle, 1 s queue wait and
+40 ms grace. Observed results included the following.
+
+- A third connection closed. A second queued request and an expired item
+  produced no origin connection. B received its complete response during A's
+  saturation and again after A stopped. A refused HTTP/2 stream never reached
+  the origin. A subsequent connection reused the released slot.
+- The storage test filled both 24-byte reservations (48 logical bytes total),
+  rejected an extra byte and recovered empty directories after cleanup.
+  A separate synthetic capture sink failed after admission during a binary
+  download larger than 2 MiB. Every endpoint byte matched and the capture
+  ended incomplete. Failed initial admission produced zero origin connections.
+- With a 64 MiB response offered to a stalled client, the origin remained
+  backpressured. The warmed listener process showed 0 KiB RSS growth at the
+  250 ms sample against a 16 MiB growth budget. Stopping with a pending item
+  took 44 ms with a 40 ms grace period. The port was reusable, the queue was
+  empty and the origin observed cancellation. This sample measures neither
+  peak memory nor production capacity.
+- A separate cross-VM check used two host clients through isolated Docker
+  standard I/O to the fixture's loopback ports. With both A sockets held and
+  an excess connection refused, B completed a request. After two idle
+  expiries A served a fresh request. Only those two requests reached the
+  fictional origin. No port was published. These are operator-controlled
+  connections to the native service components. Direct remote mTLS ingress
+  and installed package acceptance remain MAP-209, MAP-210 and MAP-213.

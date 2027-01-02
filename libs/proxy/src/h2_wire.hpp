@@ -48,6 +48,7 @@ class H2Wire final : public std::enable_shared_from_this<H2Wire> {
     H2Wire(const H2Wire&) = delete;
     H2Wire& operator=(const H2Wire&) = delete;
 
+    void set_header_limit(std::size_t bytes, std::function<void()> refused);
     void start();
     void shutdown();
     // request() reserves the sole next local stream ID without submitting
@@ -90,7 +91,9 @@ class H2Wire final : public std::enable_shared_from_this<H2Wire> {
     static nghttp2_ssize read_body(nghttp2_session*, std::int32_t, std::uint8_t*,
                                    std::size_t, std::uint32_t*, nghttp2_data_source*, void*);
     static std::vector<nghttp2_nv> name_values(const Headers& headers);
-    static bool bounded_headers(const Headers& headers);
+    bool bounded_headers(const Headers& headers) const;
+    std::size_t header_limit_ = 65536;
+    std::function<void()> header_refused_;
     void read_next();
     void pump();
     void dispatch();

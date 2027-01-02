@@ -108,7 +108,9 @@ int main() {
         const int state_fd = ::open(state.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
         need(runtime_fd >= 0 && state_fd >= 0, "private state descriptors");
         const auto [gid, group] = local_admin_group();
-        mapp::proxy::Listener listener;
+        mapp::proxy::ServiceLimits limits;
+        limits.retained_bytes = 16;
+        mapp::proxy::Listener listener(std::make_shared<mapp::proxy::ServiceBudget>(limits));
         mapp::service::AdminServer admin(runtime_fd, runtime, gid, group, state_fd, state,
                                          &listener);
         need(admin.start() == mapp::service::AdminStartError::none, "start owned project admin");
@@ -171,6 +173,30 @@ int main() {
                  live_status[5] != "0" &&
                  live_status[8].find("fictional-marker") == std::string::npos,
              "project status reports actual listener without queued raw bytes");
+        const auto resources = fields(control.call(command(20, "ResourceStatus", id, 0, "-")), 8);
+        need(resources[3] == "OK" && resources[6].find("pending=1") != std::string::npos &&
+                 resources[6].find("retained_bytes=16,") != std::string::npos &&
+                 resources[6].find("fictional-marker") == std::string::npos &&
+                 resources[6].find(token) == std::string::npos, "redacted live resource status");
+        const auto created_b = fields(control.call(command(21, "CreateProject", zero, 0, "-")), 8);
+        need(created_b[3] == "OK" && created_b[6] != id, "second admin project");
+        mapp::proxy::Listener second(listener.service_budget());
+        mapp::proxy::ListenerConfig config_b;
+        config_b.project_id = created_b[6];
+        config_b.generation = 1;
+        const auto started_b = second.start(config_b);
+        need(static_cast<bool>(started_b), "second listener reserves its own partition");
+        tcp::socket held(origin_io);
+        held.connect({boost::asio::ip::address_v4::loopback(), started_b.status.port});
+        const auto limit = std::chrono::steady_clock::now() + 3s;
+        while (!second.status().active_connections && std::chrono::steady_clock::now() < limit)
+            std::this_thread::sleep_for(10ms);
+        const auto counts_b = fields(control.call(command(22, "ResourceStatus", created_b[6], 0, "-")), 8);
+        need(counts_b[3] == "OK" && counts_b[6].find("active_connections=1,") != std::string::npos &&
+                 counts_b[6].find("pending=0,") != std::string::npos,
+             "one admin endpoint samples B independently of paused A");
+        held.close();
+        need(second.stop() == mapp::proxy::StopOutcome::drained, "release second partition");
         const auto argument = std::to_string(item.id) + ":1:staged:0:65536";
         const auto raw_reply = control.call(command(2, "ReadQueuedRaw", id, 7, argument));
         const auto raw = fields(raw_reply, 8);

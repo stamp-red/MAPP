@@ -2,6 +2,7 @@
 
 #include "mapp/live_exchange.hpp"
 #include "mapp/proxy/access.hpp"
+#include "mapp/proxy/resources.hpp"
 #include "mapp/proxy/ca.hpp"
 #include "mapp/proxy/scope.hpp"
 #include "mapp/proxy/upstream.hpp"
@@ -118,6 +119,17 @@ struct ListenerStatus {
     std::size_t opaque_passthrough = 0;
     std::size_t capture_failures = 0;
     std::size_t capture_admission_failures = 0;
+    std::size_t active_streams = 0;
+    std::size_t connection_refusals = 0;
+    std::size_t stream_refusals = 0;
+    std::size_t queue_refusals = 0;
+    std::size_t header_refusals = 0;
+    std::size_t body_refusals = 0;
+    std::size_t idle_expiries = 0;
+    std::size_t intercept_expiries = 0;
+    std::size_t forced_drains = 0;
+    std::size_t transfer_failures = 0;
+    std::size_t capture_gaps = 0;
     // Opaque CONNECT never exposes an application's encrypted payload.
     bool tunnel_payload_available = false;
 };
@@ -232,6 +244,8 @@ struct InterceptSnapshot {
 class Listener {
   public:
     Listener();
+    explicit Listener(std::shared_ptr<ServiceBudget> service);
+    [[nodiscard]] std::shared_ptr<ServiceBudget> service_budget() const;
     ~Listener() noexcept;
     Listener(const Listener&) = delete;
     Listener& operator=(const Listener&) = delete;
