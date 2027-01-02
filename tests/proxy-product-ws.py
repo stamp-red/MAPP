@@ -382,7 +382,7 @@ class ProductWebSocket(unittest.TestCase):
                         f"127.0.0.1:{echo.port_number}", token=True).split(b"\r\n", 1)[0])
                     try:
                         connection.sendall(frame(2, b"X" * (1024 * 1024 + 1), masked=True))
-                    except BrokenPipeError:
+                    except (BrokenPipeError, ConnectionResetError):
                         pass  # The size gate can terminate before the sender drains.
                     try:
                         kind, _, _ = receive_frame(connection)
@@ -885,6 +885,105 @@ class ProductWebSocket(unittest.TestCase):
                 text=True))
             self.assertEqual(reopened["event"], "ws-reopened")
             self.assertEqual(reopened["rows"], ws_history["rows"])
+
+    def test_basic_client_ws_and_wss_still_require_authorization(self):
+        # MAP-188's browser credential must pass the same gate as Bearer before
+        # either MAP-190 WebSocket path can reach an owned origin.
+        with http_product.product_directory() as root, \
+             OwnedEcho(False) as plain, OwnedEcho(True) as secure:
+            token = root / "bearer"
+            token.write_text(TOKEN + "\n", encoding="ascii")
+            http_product.secure_token_file(token)
+            public_ca = root / "inspection-public.crt"
+            origin_ca = fixture.inspection_origin_roles()[
+                "inspection_origin_valid"]["trust_certificate"]
+
+            class Origins:
+                def port(self, kind: str) -> int:
+                    return plain.port_number if kind == "http" else secure.port_number
+
+            def basic(value: str) -> str:
+                return base64.b64encode(("mapp:" + value).encode("ascii")).decode("ascii")
+
+            def send_upgrade(connection: socket.socket, target: str, host: str,
+                             credential: str | None = None) -> bytes:
+                headers = [f"GET {target} HTTP/1.1", f"Host: {host}",
+                           "Connection: Upgrade", "Upgrade: websocket",
+                           "Sec-WebSocket-Key: MDEyMzQ1Njc4OWFiY2RlZg==",
+                           "Sec-WebSocket-Version: 13"]
+                if credential is not None:
+                    headers.append("Proxy-Authorization: Basic " + credential)
+                connection.sendall(("\r\n".join(headers) + "\r\n\r\n").encode("ascii"))
+                return receive_header(connection).split(b"\r\n", 1)[0]
+
+            with http_product.ProductProxy(root / "project.db", token, Origins(),
+                                           root / "inspection-ca", public_ca,
+                                           origin_ca) as product:
+                wrong = basic("f" * 64)
+                plain_target = f"ws://127.0.0.1:{plain.port_number}/echo"
+                plain_host = f"127.0.0.1:{plain.port_number}"
+                with socket.create_connection(("127.0.0.1", product.port), TIMEOUT) as client:
+                    client.settimeout(TIMEOUT)
+                    self.assertTrue(send_upgrade(client, plain_target, plain_host, wrong)
+                                    .startswith(b"HTTP/1.1 407"))
+                self.assertEqual(plain.accepts, 0)
+                self.assertTrue(plain.messages.empty())
+                self.assertEqual(product.command("WS HISTORY", "ws-history")["rows"], [])
+
+                with socket.create_connection(("127.0.0.1", product.port), TIMEOUT) as client:
+                    client.settimeout(TIMEOUT)
+                    self.assertTrue(send_upgrade(client, plain_target, plain_host,
+                                                 basic(TOKEN))
+                                    .startswith(b"HTTP/1.1 101 "))
+                    client.sendall(frame(1, b"basic-ws-owned", masked=True))
+                    self.assertEqual(receive_frame(client), (1, True, b"basic-ws-owned"))
+                    self.assertEqual(plain.messages.get(timeout=TIMEOUT),
+                                     (1, b"basic-ws-owned"))
+                    client.sendall(frame(8, b"\x03\xe8", masked=True))
+                    self.assertEqual(receive_frame(client)[0], 8)
+
+                with socket.create_connection(("127.0.0.1", product.port), TIMEOUT) as raw:
+                    raw.settimeout(TIMEOUT)
+                    raw.sendall((f"CONNECT localhost:{secure.port_number} HTTP/1.1\r\n"
+                                 f"Host: localhost:{secure.port_number}\r\n"
+                                 f"Proxy-Authorization: Basic {wrong}\r\n\r\n").encode("ascii"))
+                    self.assertTrue(receive_header(raw).split(b"\r\n", 1)[0]
+                                    .startswith(b"HTTP/1.1 407"))
+                self.assertEqual(secure.accepts, 0)
+                self.assertTrue(secure.messages.empty())
+                self.assertEqual(len(product.command("WS HISTORY", "ws-history")["rows"]), 2)
+
+                with socket.create_connection(("127.0.0.1", product.port), TIMEOUT) as raw:
+                    raw.settimeout(TIMEOUT)
+                    raw.sendall((f"CONNECT localhost:{secure.port_number} HTTP/1.1\r\n"
+                                 f"Host: localhost:{secure.port_number}\r\n"
+                                 f"Proxy-Authorization: Basic {basic(TOKEN)}\r\n\r\n")
+                                .encode("ascii"))
+                    self.assertTrue(receive_header(raw).split(b"\r\n", 1)[0]
+                                    .startswith(b"HTTP/1.1 200 "))
+                    context = ssl.create_default_context(cafile=str(public_ca))
+                    with context.wrap_socket(raw, server_hostname="localhost") as client:
+                        client.settimeout(TIMEOUT)
+                        self.assertTrue(send_upgrade(client, "/echo",
+                                                     f"localhost:{secure.port_number}")
+                                        .startswith(b"HTTP/1.1 101 "))
+                        client.sendall(frame(2, b"basic-wss-owned", masked=True))
+                        self.assertEqual(receive_frame(client), (2, True, b"basic-wss-owned"))
+                        self.assertEqual(secure.messages.get(timeout=TIMEOUT),
+                                         (2, b"basic-wss-owned"))
+                        client.sendall(frame(8, b"\x03\xe8", masked=True))
+                        self.assertEqual(receive_frame(client)[0], 8)
+
+                rows = product.command("WS HISTORY", "ws-history")["rows"]
+                self.assertEqual([row["direction"] for row in rows],
+                                 ["client-to-origin", "origin-to-client"] * 2)
+                self.assertTrue(all(row["outcome"] == "forwarded" and
+                                    row["original_availability"] == "omitted-by-policy"
+                                    for row in rows))
+                self.assertTrue(plain.errors.empty() and secure.errors.empty())
+                output = "".join(product.output)
+                self.assertNotIn(TOKEN, output)
+                self.assertNotIn(basic(TOKEN), output)
 
     def test_scoped_ws_message_edit_drop_and_retained_evidence(self):
         with http_product.product_directory() as root, OwnedEcho(False) as echo:

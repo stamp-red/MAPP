@@ -99,7 +99,7 @@ class ProxyPage final : public QWidget {
     void jumpToHistory();
     void setMessage(QString text);
     void clearRaw();
-    void clearLive(QString reason = {}, bool preserveHistory = false);
+    bool clearLive(QString reason = {}, bool preserveHistory = false);
     void restoreWriter();
     void processOutput();
     void processExit(int code, QProcess::ExitStatus status);

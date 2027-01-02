@@ -546,10 +546,8 @@ void ProxyPage::stop() {
 bool ProxyPage::shutdownForProjectChange(bool preserveHistory) {
     if (busyClosing)
         return child.state() == QProcess::NotRunning;
-    if (!clients->clearSession()) {
-        setMessage("Close the dedicated browser and remove its profile before changing project.");
-        return false;
-    }
+    // Stop the listener before attempting browser cleanup. A retained profile
+    // still blocks a project switch, but cannot keep authorized traffic live.
     busyClosing = true;
     ++epoch;
     poll->stop();
@@ -578,10 +576,14 @@ bool ProxyPage::shutdownForProjectChange(bool preserveHistory) {
     }
     starting = false;
     const bool abnormal = child.exitStatus() != QProcess::NormalExit || child.exitCode() != 0;
-    clearLive(forced || abnormal
+    const bool profileCleared = clearLive(forced || abnormal
                   ? QString("Proxy required a forced or abnormal stop; queued traffic was cancelled.")
                   : QString{}, preserveHistory);
     restoreWriter();
+    if (!profileCleared) {
+        setMessage("Listener stopped; dedicated browser profile retained. Remove only that profile before changing project.");
+        return false;
+    }
     return true;
 }
 
@@ -640,8 +642,8 @@ void ProxyPage::clearRaw() {
             action->setEnabled(true);
 }
 
-void ProxyPage::clearLive(QString reason, bool preserveHistory) {
-    (void)clients->clearSession();
+bool ProxyPage::clearLive(QString reason, bool preserveHistory) {
+    const bool profileCleared = clients->clearSession();
     clientSession = {};
     poll->stop();
     watchdog->stop();
@@ -669,6 +671,7 @@ void ProxyPage::clearLive(QString reason, bool preserveHistory) {
     stopButton->setEnabled(false);
     if (!reason.isEmpty())
         setMessage(reason);
+    return profileCleared;
 }
 
 void ProxyPage::processExit(int code, QProcess::ExitStatus status) {

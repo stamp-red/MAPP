@@ -28,6 +28,14 @@
 #include <QTimer>
 #include <QtTest>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
 namespace {
 constexpr auto token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -215,6 +223,65 @@ void DesktopProxyProductTest::connectClientsAndProfileCleanup() {
     const auto second = clients->profilePath();
     QVERIFY(second != first);
     QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(second + "/launched.json"), 5000);
+    const auto port = page->clientSession.port;
+#ifdef _WIN32
+    // A Windows file handle without FILE_SHARE_DELETE makes profile cleanup
+    // fail while keeping this owned profile intact for explicit retry.
+    struct HoldProfileFile {
+        HANDLE file = INVALID_HANDLE_VALUE;
+        ~HoldProfileFile() { close(); }
+        void close() {
+            if (file != INVALID_HANDLE_VALUE) {
+                CloseHandle(file);
+                file = INVALID_HANDLE_VALUE;
+            }
+        }
+    } hold;
+    const auto userPath = second + "/user.js";
+    hold.file = CreateFileW(reinterpret_cast<LPCWSTR>(userPath.utf16()), GENERIC_READ,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                            FILE_ATTRIBUTE_NORMAL, nullptr);
+    QVERIFY(hold.file != INVALID_HANDLE_VALUE);
+#else
+    // A replaced profile root must be retained rather than followed or
+    // deleted. The original owned directory remains private for retry.
+    const auto moved = root.filePath("moved-owned-browser-profile");
+    QVERIFY(QDir().rename(second, moved));
+    QVERIFY(QFile::link(moved, second));
+    struct RestoreProfile {
+        QString path;
+        QString moved;
+        ~RestoreProfile() {
+            if (QFileInfo(path).isSymLink())
+                QFile::remove(path);
+            if (QFileInfo(moved).isDir())
+                QDir().rename(moved, path);
+        }
+    } restore{second, moved};
+    QVERIFY(QFileInfo(second).isSymLink());
+#endif
+    press(page->findChild<QPushButton*>("proxyStop"));
+    QTRY_COMPARE_WITH_TIMEOUT(page->state->text(), QString("Stopped"), 10000);
+    QCOMPARE(page->child.state(), QProcess::NotRunning);
+    QVERIFY(page->message->text().contains("profile retained"));
+    QTcpSocket closed;
+    closed.connectToHost(QHostAddress::LocalHost, port);
+    QTRY_COMPARE_WITH_TIMEOUT(closed.state(), QAbstractSocket::UnconnectedState, 5000);
+    QCOMPARE(closed.error(), QAbstractSocket::ConnectionRefusedError);
+    QCOMPARE(origin.received.size(), 1);
+    QVERIFY(!workspace.createProject(root.filePath("blocked.db")));
+    QVERIFY(!QFileInfo::exists(root.filePath("blocked.db")));
+    QCOMPARE(clients->profilePath(), second);
+#ifdef _WIN32
+    QVERIFY(QFileInfo(second).isDir());
+    hold.close();
+#else
+    QVERIFY(QFileInfo(second).isSymLink());
+    QVERIFY(QFileInfo(moved).isDir());
+    QVERIFY(QFile::remove(second));
+    QVERIFY(QDir().rename(moved, second));
+#endif
+    QVERIFY(clients->removeProfile());
     QVERIFY(workspace.createProject(root.filePath("two.db")));
     QVERIFY(!QFileInfo::exists(second));
     QVERIFY(!launch->isEnabled() && !test->isEnabled());

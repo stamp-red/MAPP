@@ -581,7 +581,7 @@ Authorization AccessGate::authorize_inspected_http(
         outer.inspection_rule_index_ >= impl_->tls_inspection.size()) {
         return {AccessError::destination_denied, {}, {}};
     }
-    // The CONNECT bearer is the only proxy credential in an inspected flow.
+    // The outer CONNECT credential is the only proxy credential in an inspected flow.
     // Never forward a nested proxy credential to the origin.
     if (!inner_proxy_authorization_values.empty()) {
         return {AccessError::invalid_credential, {}, {}};
