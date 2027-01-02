@@ -29,12 +29,14 @@ TOKEN = "0123456789abcdef" * 4
 class OwnedOrigin(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self):
+    def __init__(self, upload_timeout=4):
         self.accepts = 0
         self.requests = []
+        self.upload_timeout = upload_timeout
         self.upload_started = threading.Event()
         self.upload_closed = threading.Event()
         self.upload_bytes = bytearray()
+        self.upload_close_reason = None
         super().__init__(("127.0.0.1", 0), OwnedHandler)
 
     def get_request(self):
@@ -59,17 +61,24 @@ class OwnedHandler(http.server.BaseHTTPRequestHandler):
         assert self.path == "/slow-upload", self.path
         self.server.requests.append((self.path, dict(self.headers)))
         expected = int(self.headers["Content-Length"])
-        self.connection.settimeout(4)
+        self.connection.settimeout(self.server.upload_timeout)
+        reason = "complete"
         try:
             while len(self.server.upload_bytes) < expected:
                 piece = self.rfile.read(min(4096, expected - len(self.server.upload_bytes)))
                 if not piece:
+                    reason = "eof"
                     break
                 self.server.upload_bytes.extend(piece)
                 self.server.upload_started.set()
-        except (socket.timeout, ConnectionResetError, ConnectionAbortedError):
-            pass
+        except socket.timeout:
+            reason = "timeout"
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+            reason = "reset"
+        except OSError:
+            reason = "other-error"
         finally:
+            self.server.upload_close_reason = reason
             self.server.upload_closed.set()
         if len(self.server.upload_bytes) == expected:
             self.send_response(200)
@@ -269,11 +278,30 @@ def denied_exchange(port, server_cert, origin_port, client_cert=None, client_key
     assert denied, "denied certificate received an HTTP response"
 
 
+def assert_stalled_origin_is_not_a_closed_leg():
+    held = OwnedOrigin(upload_timeout=0.2)
+    worker = threading.Thread(target=held.serve_forever, daemon=True)
+    worker.start()
+    try:
+        with socket.create_connection(("127.0.0.1", held.server_port), timeout=2) as client:
+            client.sendall(
+                ("POST /slow-upload HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                 "Content-Length: 1048576\r\n\r\n").encode("ascii") + b"u" * 4096)
+            assert held.upload_started.wait(1)
+            assert held.upload_closed.wait(2)
+            assert held.upload_close_reason == "timeout", held.upload_close_reason
+            assert held.upload_close_reason not in {"eof", "reset"}
+    finally:
+        held.shutdown()
+        held.server_close()
+
+
 def main(admin_binary, remote_binary, h2_peer_binary):
     import grp
     import os
     import pwd
     assert os.geteuid() != 0
+    assert_stalled_origin_is_not_a_closed_leg()
     user = pwd.getpwuid(os.getuid()).pw_name
     group = next(item for item in grp.getgrall() if item.gr_gid > 0 and user in item.gr_mem)
     with tempfile.TemporaryDirectory(prefix="mapp-remote-") as temp:
@@ -620,6 +648,8 @@ def main(admin_binary, remote_binary, h2_peer_binary):
                 except (ssl.SSLError, OSError):
                     pass
                 assert origin.upload_closed.wait(3), "origin upload leg remained open"
+                assert origin.upload_close_reason in {"eof", "reset"}, \
+                    ("origin upload closed without a transport terminal", origin.upload_close_reason)
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline:
                 upload_row = command(remote, "ROWS").split()
