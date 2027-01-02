@@ -48,15 +48,25 @@ class ProjectAcl {
     [[nodiscard]] bool ready() const noexcept { return ready_; }
     [[nodiscard]] CreatedProject create(uid_t owner, std::string_view owner_name);
     [[nodiscard]] bool grant(std::string_view id, uid_t actor, std::string_view actor_name,
-                             uid_t subject, std::string_view subject_name, ProjectGrant role);
+                             uid_t subject, std::string_view subject_name, ProjectGrant role,
+                             const mapp::Project* pinned_writer = nullptr);
     [[nodiscard]] bool revoke(std::string_view id, uid_t actor, std::string_view actor_name,
-                              uid_t subject);
+                              uid_t subject, const mapp::Project* pinned_writer = nullptr);
     [[nodiscard]] bool permits(std::string_view id, uid_t subject, std::string_view subject_name,
                                ProjectGrant role) const;
+    // While the service's own validated writer is active, opening a second
+    // SQLite connection just to inspect its ID may report BUSY. Keep the
+    // same ACL and private file identity checks against that pinned writer.
+    [[nodiscard]] bool permits_pinned(std::string_view id, uid_t subject,
+                                      std::string_view subject_name, ProjectGrant role,
+                                      const mapp::Project& writer) const;
     [[nodiscard]] bool known(std::string_view id) const;
     [[nodiscard]] std::vector<std::string> ids() const;
     [[nodiscard]] bool owner(std::string_view id, uid_t subject,
                              std::string_view subject_name) const;
+    [[nodiscard]] bool owner_pinned(std::string_view id, uid_t subject,
+                                    std::string_view subject_name,
+                                    const mapp::Project& writer) const;
     [[nodiscard]] bool matching_file(std::string_view id) const;
     [[nodiscard]] std::string path(std::string_view id) const;
     [[nodiscard]] int acquire_writer(std::string_view id) const;

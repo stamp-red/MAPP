@@ -1,12 +1,18 @@
 #pragma once
 
+#include <functional>
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <sys/types.h>
+#include "remote_ingress.hpp"
 
 namespace mapp::proxy { class Listener; }
+namespace mapp { class LiveHistory; }
 
 namespace mapp::service {
+class ClientAuthRegistry;
 
 // The local administrative transport is separate from proxy ingress. The
 // caller keeps runtime_directory_fd open for the lifetime of this object.
@@ -56,7 +62,10 @@ class AdminServer {
   public:
     AdminServer(int runtime_directory_fd, std::string runtime_directory_path, gid_t admin_group,
                 std::string admin_group_name, int state_directory_fd = -1,
-                std::string state_directory_path = {}, mapp::proxy::Listener* listener = nullptr);
+                std::string state_directory_path = {}, mapp::proxy::Listener* listener = nullptr,
+                int prior_schema = 3,
+                std::function<bool(std::string_view)> close_remote_client = {},
+                std::function<RemoteIngressStatus()> remote_status = {});
     ~AdminServer() noexcept;
     AdminServer(const AdminServer&) = delete;
     AdminServer& operator=(const AdminServer&) = delete;
@@ -68,6 +77,11 @@ class AdminServer {
     void stop_ingress() noexcept;
     [[nodiscard]] bool stop() noexcept;
     [[nodiscard]] bool running() const noexcept;
+    [[nodiscard]] std::shared_ptr<ClientAuthRegistry> client_auth_registry() const noexcept;
+    // The caller must stop the listener before stopping administration. The
+    // returned capture shares this server's one project writer and lease.
+    [[nodiscard]] std::shared_ptr<mapp::LiveHistory>
+    capture_for_project(std::string_view project_id, std::uint64_t generation);
 
   private:
     struct Impl;

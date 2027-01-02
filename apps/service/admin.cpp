@@ -3,8 +3,10 @@
 #endif
 
 #include "admin.hpp"
+#include "client_auth.hpp"
 #include "project_acl.hpp"
 #include "mapp/project.hpp"
+#include "mapp/live_history.hpp"
 #include "mapp/proxy/listener.hpp"
 
 #include <algorithm>
@@ -13,6 +15,7 @@
 #include <cerrno>
 #include <charconv>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -24,6 +27,8 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <openssl/evp.h>
+#include <openssl/sha.h>
 #include <poll.h>
 #include <pwd.h>
 #include <string>
@@ -45,6 +50,8 @@ constexpr std::size_t max_raw_response = 65536 + 512;
 constexpr std::size_t max_clients = 16;
 constexpr std::size_t max_receipts = 256;
 constexpr std::size_t max_events = 32;
+constexpr std::size_t max_pending_enrollments = 4;
+constexpr std::size_t max_pending_public_bytes = 65536;
 constexpr std::chrono::milliseconds subscription_wait{1000};
 constexpr std::chrono::seconds idle_timeout{15};
 constexpr std::string_view service_project = "00000000000000000000000000000000";
@@ -55,6 +62,65 @@ bool canonical_hex_id(std::string_view value) {
         return false;
     return std::all_of(value.begin(), value.end(),
                        [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+
+bool canonical_hex_digest(std::string_view value) {
+    return value.size() == 64 && std::all_of(value.begin(), value.end(), [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    });
+}
+
+bool bounded_base64(std::string_view value) {
+    if (value.empty() || value.size() > 3072 || value.size() % 4 != 0)
+        return false;
+    const auto first_pad = value.find('=');
+    if (first_pad != std::string_view::npos &&
+        (first_pad < value.size() - 2 ||
+         !std::all_of(value.begin() + static_cast<std::ptrdiff_t>(first_pad), value.end(),
+                      [](char c) { return c == '='; })))
+        return false;
+    return std::all_of(value.begin(), value.begin() +
+                       static_cast<std::ptrdiff_t>(first_pad == std::string_view::npos
+                                                      ? value.size() : first_pad), [](char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+               (c >= '0' && c <= '9') || c == '+' || c == '/';
+    });
+}
+
+std::optional<std::string> decode_public_chunk(std::string_view encoded) {
+    if (!bounded_base64(encoded)) return std::nullopt;
+    std::string decoded(encoded.size() / 4 * 3, '\0');
+    const int length = EVP_DecodeBlock(
+        reinterpret_cast<unsigned char*>(decoded.data()),
+        reinterpret_cast<const unsigned char*>(encoded.data()),
+        static_cast<int>(encoded.size()));
+    if (length < 0) return std::nullopt;
+    const auto padding = encoded.back() == '=' ?
+        static_cast<std::size_t>(1 + (encoded[encoded.size() - 2] == '=')) : 0;
+    if (static_cast<std::size_t>(length) < padding ||
+        static_cast<std::size_t>(length) - padding > 2048)
+        return std::nullopt;
+    decoded.resize(static_cast<std::size_t>(length) - padding);
+    std::string canonical(encoded.size(), '\0');
+    const int reconstructed = EVP_EncodeBlock(
+        reinterpret_cast<unsigned char*>(canonical.data()),
+        reinterpret_cast<const unsigned char*>(decoded.data()),
+        static_cast<int>(decoded.size()));
+    return reconstructed == static_cast<int>(encoded.size()) && canonical == encoded
+        ? std::optional<std::string>(std::move(decoded)) : std::nullopt;
+}
+
+std::string sha256_hex(std::string_view bytes) {
+    unsigned char digest[SHA256_DIGEST_LENGTH]{};
+    SHA256(reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size(), digest);
+    constexpr char alphabet[] = "0123456789abcdef";
+    std::string text;
+    text.reserve(64);
+    for (unsigned char byte : digest) {
+        text.push_back(alphabet[byte >> 4]);
+        text.push_back(alphabet[byte & 15]);
+    }
+    return text;
 }
 
 bool canonical_unsigned(std::string_view value, std::uint64_t& output) {
@@ -94,7 +160,8 @@ enum class Operation { status, start, stop, subscribe };
 enum class ProjectOperation {
     create, grant, revoke, status, resources, history, subscribe, raw,
     read_retention, set_retention, preview_expiry, purge_expired,
-    diagnostic, backup
+    diagnostic, backup, client_begin, client_chunk, client_commit, client_revoke,
+    client_status
 };
 
 struct ProjectRequest {
@@ -111,6 +178,11 @@ struct ProjectRequest {
     ProjectGrant role = ProjectGrant::read;
     mapp::Project::ServiceRetentionPolicy retention;
     std::string preview_token;
+    std::string transaction_id;
+    std::string chain_digest;
+    std::string public_chunk;
+    std::string client_id;
+    std::uint64_t expected_bytes = 0;
     mapp::proxy::QueuedRawRepresentation representation =
         mapp::proxy::QueuedRawRepresentation::original;
     std::string epoch;
@@ -303,6 +375,61 @@ ParseError parse_project_request(std::string_view packet, ProjectRequest& reques
             return ParseError::invalid;
         request.preview_token = fields[5];
         return ParseError::none;
+    }
+    if (fields[2] == "BeginClientEnroll") {
+        request.operation = ProjectOperation::client_begin;
+        if (request.generation != 0 || !fields[5].starts_with("1:"))
+            return ParseError::invalid;
+        const auto first = fields[5].find(':', 2);
+        const auto second = first == std::string_view::npos
+            ? first : fields[5].find(':', first + 1);
+        if (first == std::string_view::npos || second == std::string_view::npos ||
+            fields[5].find(':', second + 1) != std::string_view::npos ||
+            !canonical_hex_id(fields[5].substr(2, first - 2)) ||
+            !canonical_unsigned(fields[5].substr(first + 1, second - first - 1),
+                                request.expected_bytes) ||
+            request.expected_bytes == 0 || request.expected_bytes > 32768 ||
+            !canonical_hex_digest(fields[5].substr(second + 1)))
+            return ParseError::invalid;
+        request.transaction_id = fields[5].substr(2, first - 2);
+        request.chain_digest = fields[5].substr(second + 1);
+        return ParseError::none;
+    }
+    if (fields[2] == "ChunkClientEnroll") {
+        request.operation = ProjectOperation::client_chunk;
+        if (request.generation != 0) return ParseError::invalid;
+        const auto first = fields[5].find(':');
+        const auto second = first == std::string_view::npos
+            ? first : fields[5].find(':', first + 1);
+        if (first != 32 || second == std::string_view::npos ||
+            fields[5].find(':', second + 1) != std::string_view::npos ||
+            !canonical_hex_id(fields[5].substr(0, first)) ||
+            !canonical_unsigned(fields[5].substr(first + 1, second - first - 1),
+                                request.offset) ||
+            !bounded_base64(fields[5].substr(second + 1)))
+            return ParseError::invalid;
+        request.transaction_id = fields[5].substr(0, first);
+        request.public_chunk = fields[5].substr(second + 1);
+        return ParseError::none;
+    }
+    if (fields[2] == "CommitClientEnroll") {
+        request.operation = ProjectOperation::client_commit;
+        if (request.generation != 0 || !canonical_hex_id(fields[5]))
+            return ParseError::invalid;
+        request.transaction_id = fields[5];
+        return ParseError::none;
+    }
+    if (fields[2] == "RevokeClient") {
+        request.operation = ProjectOperation::client_revoke;
+        if (request.generation != 0 || !canonical_hex_digest(fields[5]))
+            return ParseError::invalid;
+        request.client_id = fields[5];
+        return ParseError::none;
+    }
+    if (fields[2] == "ClientIngressStatus") {
+        request.operation = ProjectOperation::client_status;
+        return request.generation == 0 && fields[5] == "-"
+            ? ParseError::none : ParseError::invalid;
     }
     if (fields[2] == "SetRetention") {
         request.operation = ProjectOperation::set_retention;
@@ -575,14 +702,31 @@ struct AdminServer::Impl {
         std::uint64_t stop_denials = 0;
     };
 
+    struct Enrollment {
+        uid_t principal = 0;
+        std::string project_id;
+        std::string transaction_id;
+        std::string digest;
+        std::size_t expected = 0;
+        std::string public_chain;
+        std::chrono::steady_clock::time_point deadline{};
+    };
+
     Impl(int directory, std::string path, gid_t group, std::string group_name,
-         int state_directory, std::string state_path, mapp::proxy::Listener* proxy_listener)
+         int state_directory, std::string state_path, mapp::proxy::Listener* proxy_listener,
+         int prior_schema, std::function<bool(std::string_view)> close_remote,
+         std::function<RemoteIngressStatus()> remote_state)
         : runtime_directory(directory), runtime_path(std::move(path)), admin_group(group),
-          admin_group_name(std::move(group_name)), listener(proxy_listener) {
-        if (state_directory >= 0)
+          admin_group_name(std::move(group_name)), listener(proxy_listener),
+          close_remote_client(std::move(close_remote)),
+          remote_status(std::move(remote_state)) {
+        if (state_directory >= 0) {
             acl = std::make_unique<ProjectAcl>(state_directory, std::move(state_path),
                                                runtime_directory, listener
                                                    ? listener->service_budget() : nullptr);
+            if (acl && acl->ready())
+                client_auth = std::make_shared<ClientAuthRegistry>(state_directory, prior_schema);
+        }
     }
 
     int runtime_directory;
@@ -591,8 +735,12 @@ struct AdminServer::Impl {
     std::string admin_group_name;
     mapp::proxy::Listener* listener = nullptr;
     std::unique_ptr<ProjectAcl> acl;
+    std::shared_ptr<ClientAuthRegistry> client_auth;
+    std::function<bool(std::string_view)> close_remote_client;
+    std::function<RemoteIngressStatus()> remote_status;
     std::map<std::string, int> writer_leases;
     std::map<std::string, std::unique_ptr<mapp::Project>> project_writers;
+    std::mutex writer_map_mutex;
     std::map<std::string, std::uint64_t> project_cursors;
     struct ObservedListener {
         std::string project_id;
@@ -614,12 +762,24 @@ struct AdminServer::Impl {
     std::mutex lifecycle;
     std::vector<Client> clients;
     std::deque<Receipt> receipts;
+    std::vector<Enrollment> enrollments;
     std::map<std::string, ExpiryPreview> expiry_previews;
     std::deque<Event> events;
     std::uint64_t cursor = 0;
     std::uint64_t start_denials = 0;
     std::uint64_t stop_denials = 0;
     std::string epoch;
+
+    std::shared_ptr<mapp::LiveHistory> capture_for_project(
+        std::string_view id, std::uint64_t generation) {
+        if (!running.load() || !acl || !acl->ready() || generation == 0)
+            return {};
+        std::lock_guard guard(writer_map_mutex);
+        const auto writer = project_writers.find(std::string(id));
+        if (writer == project_writers.end() || !writer->second ||
+            writer->second->id() != id) return {};
+        return std::make_shared<mapp::LiveHistory>(*writer->second, generation);
+    }
 
     [[nodiscard]] std::uint64_t oldest_cursor() const {
         return events.empty() ? 0 : events.front().cursor;
@@ -654,7 +814,10 @@ struct AdminServer::Impl {
 
     void cleanup_descriptors() noexcept {
         cleanup_transport();
-        project_writers.clear();
+        {
+            std::lock_guard guard(writer_map_mutex);
+            project_writers.clear();
+        }
         for (const auto& [id, descriptor] : writer_leases)
             (void)::close(descriptor);
         writer_leases.clear();
@@ -764,7 +927,7 @@ struct AdminServer::Impl {
                 return AdminStartError::listen_failed;
             }
             if (acl) {
-                if (!acl->ready()) {
+                if (!acl->ready() || !client_auth || !client_auth->ready()) {
                     cleanup_descriptors();
                     return AdminStartError::unsafe_state_directory;
                 }
@@ -784,7 +947,10 @@ struct AdminServer::Impl {
                             cleanup_descriptors();
                             return AdminStartError::unsafe_state_directory;
                         }
-                        project_writers.emplace(id, std::move(writer));
+                        {
+                            std::lock_guard guard(writer_map_mutex);
+                            project_writers.emplace(id, std::move(writer));
+                        }
                     } catch (...) {
                         cleanup_descriptors();
                         return AdminStartError::unsafe_state_directory;
@@ -800,6 +966,7 @@ struct AdminServer::Impl {
             wake_write = wake[1];
             epoch = std::move(new_epoch);
             receipts.clear();
+            enrollments.clear();
             expiry_previews.clear();
             events.clear();
             cursor = 0;
@@ -1024,12 +1191,233 @@ struct AdminServer::Impl {
         const auto required = request.operation == ProjectOperation::raw ? ProjectGrant::edit
                               : request.operation == ProjectOperation::status ||
                                         request.operation == ProjectOperation::resources ||
+                                        request.operation == ProjectOperation::client_status ||
                                         request.operation == ProjectOperation::history ||
                                         request.operation == ProjectOperation::subscribe
                                   ? ProjectGrant::read : ProjectGrant::operate;
-        if (!create && !(owner_action ? acl->owner(id, client.peer_uid, username)
-                                     : acl->permits(id, client.peer_uid, username, required))) {
+        bool permitted = create;
+        const mapp::Project* pinned_writer = nullptr;
+        if (!create && listener) {
+            const auto active = listener->status();
+            if (active.project_id == id && active.state == proxy::ListenerState::running) {
+                const auto writer = project_writers.find(id);
+                if (writer != project_writers.end()) {
+                    pinned_writer = writer->second.get();
+                    permitted = owner_action
+                        ? acl->owner_pinned(id, client.peer_uid, username, *writer->second)
+                        : acl->permits_pinned(id, client.peer_uid, username,
+                                              required, *writer->second);
+                }
+            }
+        }
+        if (!permitted && !create)
+            permitted = owner_action ? acl->owner(id, client.peer_uid, username)
+                                     : acl->permits(id, client.peer_uid, username, required);
+        if (!permitted) {
             reply("E_ACCESS_DENIED");
+            return;
+        }
+        if (request.operation == ProjectOperation::client_status) {
+            const auto selected = listener ? listener->status() : proxy::ListenerStatus{};
+            const auto current = selected.project_id == id && remote_status
+                ? remote_status() : RemoteIngressStatus{};
+            const auto value = std::string("pending=") +
+                std::to_string(current.pending_handshakes) + ",active=" +
+                std::to_string(current.active_bridges) + ",tls_denied=" +
+                std::to_string(current.tls_denials) + ",identity_denied=" +
+                std::to_string(current.identity_denials) + ",handoff_denied=" +
+                std::to_string(current.handoff_denials) + ",capacity_denied=" +
+                std::to_string(current.capacity_denials) + ",current_closed=" +
+                std::to_string(current.current_closures) + ",worker_faults=" +
+                std::to_string(current.worker_faults);
+            reply("OK", value);
+            return;
+        }
+        if (listener && (request.operation == ProjectOperation::read_retention ||
+                         request.operation == ProjectOperation::set_retention ||
+                         request.operation == ProjectOperation::preview_expiry ||
+                         request.operation == ProjectOperation::purge_expired ||
+                         request.operation == ProjectOperation::diagnostic ||
+                         request.operation == ProjectOperation::backup)) {
+            const auto active = listener->status();
+            if (active.project_id == id && active.state != proxy::ListenerState::stopped) {
+                reply("E_LISTENER_ACTIVE");
+                return;
+            }
+        }
+        const bool client_auth_command =
+            request.operation == ProjectOperation::client_begin ||
+            request.operation == ProjectOperation::client_chunk ||
+            request.operation == ProjectOperation::client_commit ||
+            request.operation == ProjectOperation::client_revoke;
+        if (client_auth_command) {
+            if (!client_auth || !client_auth->ready()) { reply("E_TRUST_UNAVAILABLE"); return; }
+            // ACL and packet credentials were checked before any volatile or
+            // durable receipt. A revoked operator cannot replay an old grant.
+            const auto prior = std::find_if(receipts.begin(), receipts.end(),
+                [&request, &client](const Receipt& item) {
+                    return item.principal == client.peer_uid &&
+                           item.project_id == request.project_id &&
+                           item.command_id == request.command_id;
+                });
+            if (prior != receipts.end()) {
+                if (prior->canonical_payload != canonical_payload) {
+                    reply("E_COMMAND_CONFLICT");
+                    return;
+                }
+                // An exact revoke replay must repeat both active close
+                // barriers, including after a lost acknowledgement.
+                if (request.operation != ProjectOperation::client_revoke) {
+                    (void)send_packet(client, prior->result);
+                    return;
+                }
+            }
+            if (request.operation != ProjectOperation::client_revoke) {
+                const auto durable_command = client_auth->enrollment_receipt(
+                    id, request.command_id);
+                const bool own_transaction_replay =
+                    (request.operation == ProjectOperation::client_begin ||
+                     request.operation == ProjectOperation::client_commit) &&
+                    request.command_id == request.transaction_id && durable_command;
+                if (durable_command.error != ClientAuthRegistry::Error::not_found &&
+                    !own_transaction_replay) {
+                    reply("E_COMMAND_CONFLICT");
+                    return;
+                }
+                if (receipts.size() >= max_receipts) {
+                    if (request.operation == ProjectOperation::client_commit) {
+                        const auto durable = client_auth->enrollment_receipt(
+                            id, request.transaction_id);
+                        if (durable) { reply("OK", durable.client_id); return; }
+                    }
+                    reply("E_RESOURCE_LIMIT");
+                    return;
+                }
+            }
+            const auto now = std::chrono::steady_clock::now();
+            std::erase_if(enrollments, [now](const Enrollment& item) {
+                return item.deadline <= now;
+            });
+            std::string code = "OK";
+            std::string value = "-";
+            if (request.operation == ProjectOperation::client_begin) {
+                const auto durable = client_auth->enrollment_receipt(
+                    id, request.transaction_id, request.chain_digest);
+                if (durable) value = durable.client_id;
+                else if (durable.error != ClientAuthRegistry::Error::not_found)
+                    code = client_auth_error_code(durable.error);
+                else {
+                    const auto existing = std::find_if(enrollments.begin(), enrollments.end(),
+                        [&request](const Enrollment& item) {
+                            return item.transaction_id == request.transaction_id;
+                        });
+                    if (existing != enrollments.end()) {
+                        if (existing->principal != client.peer_uid ||
+                            existing->project_id != id ||
+                            existing->digest != request.chain_digest ||
+                            existing->expected != request.expected_bytes)
+                            code = "E_COMMAND_CONFLICT";
+                        else
+                            value = std::to_string(existing->public_chain.size());
+                    } else {
+                        std::size_t pending = 0;
+                        for (const auto& item : enrollments) pending += item.expected;
+                        if (enrollments.size() >= max_pending_enrollments ||
+                            request.expected_bytes > max_pending_public_bytes - pending ||
+                            std::count_if(enrollments.begin(), enrollments.end(),
+                                [&request, &client](const Enrollment& item) {
+                                    return item.principal == client.peer_uid &&
+                                           item.project_id == request.project_id;
+                                }) >= 2)
+                            code = "E_RESOURCE_LIMIT";
+                        else
+                            enrollments.push_back(Enrollment{
+                                client.peer_uid, id, request.transaction_id,
+                                request.chain_digest,
+                                static_cast<std::size_t>(request.expected_bytes), {},
+                                now + idle_timeout});
+                    }
+                }
+            } else if (request.operation == ProjectOperation::client_chunk) {
+                const auto existing = std::find_if(enrollments.begin(), enrollments.end(),
+                    [&request](const Enrollment& item) {
+                        return item.transaction_id == request.transaction_id;
+                    });
+                if (existing == enrollments.end()) code = "E_TRANSACTION_UNKNOWN";
+                else if (existing->principal != client.peer_uid || existing->project_id != id)
+                    code = "E_ACCESS_DENIED";
+                else {
+                    const auto decoded = decode_public_chunk(request.public_chunk);
+                    if (!decoded || decoded->empty() ||
+                        request.offset > existing->public_chain.size() ||
+                        decoded->size() > existing->expected -
+                                           static_cast<std::size_t>(request.offset))
+                        code = "E_CERT_INVALID";
+                    else if (request.offset < existing->public_chain.size()) {
+                        const auto offset = static_cast<std::size_t>(request.offset);
+                        if (decoded->size() > existing->public_chain.size() - offset ||
+                            existing->public_chain.compare(offset, decoded->size(), *decoded) != 0)
+                            code = "E_COMMAND_CONFLICT";
+                        else
+                            value = std::to_string(existing->public_chain.size());
+                    } else {
+                        existing->public_chain += *decoded;
+                        existing->deadline = now + idle_timeout;
+                        value = std::to_string(existing->public_chain.size());
+                    }
+                }
+            } else if (request.operation == ProjectOperation::client_commit) {
+                const auto existing = std::find_if(enrollments.begin(), enrollments.end(),
+                    [&request](const Enrollment& item) {
+                        return item.transaction_id == request.transaction_id;
+                    });
+                if (existing == enrollments.end()) {
+                    const auto durable = client_auth->enrollment_receipt(id, request.transaction_id);
+                    if (durable) value = durable.client_id;
+                    else code = durable.error == ClientAuthRegistry::Error::not_found
+                        ? "E_TRANSACTION_UNKNOWN" : client_auth_error_code(durable.error);
+                } else if (existing->principal != client.peer_uid || existing->project_id != id)
+                    code = "E_ACCESS_DENIED";
+                else if (existing->public_chain.size() != existing->expected ||
+                         sha256_hex(existing->public_chain) != existing->digest)
+                    code = "E_CERT_INVALID";
+                else {
+                    const auto durable = client_auth->enroll(id, existing->public_chain,
+                        request.transaction_id, existing->digest);
+                    if (durable) {
+                        value = durable.client_id;
+                        enrollments.erase(existing);
+                        if (durable.changed) ++project_cursors[id];
+                    } else code = client_auth_error_code(durable.error);
+                }
+            } else {
+                const auto durable = client_auth->revoke(id, request.client_id,
+                                                          request.command_id);
+                if (!durable) code = client_auth_error_code(durable.error);
+                else {
+                    // The tombstone is durable before either close barrier.
+                    // Replays must repeat both barriers, even if the first
+                    // acknowledgement was lost.
+                    const bool ingress_closed = !close_remote_client ||
+                        close_remote_client(request.client_id);
+                    const bool backend_closed = !listener ||
+                        listener->close_authenticated(request.client_id);
+                    if (!ingress_closed || !backend_closed) code = "E_CLOSE_PENDING";
+                    else {
+                        value = request.client_id;
+                        if (durable.changed) ++project_cursors[id];
+                    }
+                }
+            }
+            const auto response = project_packet("RESULT", request.command_id, code, id,
+                                                 cursor_for(), value);
+            if (code == "OK" && prior == receipts.end() &&
+                receipts.size() < max_receipts)
+                receipts.push_back(Receipt{client.peer_uid, id, request.generation,
+                                           request.command_id, std::string(canonical_payload),
+                                           response});
+            (void)send_packet(client, response);
+            if (code == "OK") deliver_pending();
             return;
         }
         if (request.operation == ProjectOperation::resources) {
@@ -1248,7 +1636,10 @@ struct AdminServer::Impl {
                 return;
             }
             writer_leases.emplace(result_id, lease);
-            project_writers.emplace(result_id, std::move(created.writer));
+            {
+                std::lock_guard guard(writer_map_mutex);
+                project_writers.emplace(result_id, std::move(created.writer));
+            }
             project_cursors.emplace(result_id, 0);
             result_value = result_id;
         } else if (request.operation == ProjectOperation::grant) {
@@ -1260,14 +1651,14 @@ struct AdminServer::Impl {
                 return;
             }
             if (!acl->grant(id, client.peer_uid, username, static_cast<uid_t>(request.subject),
-                            subject_name, request.role)) {
+                            subject_name, request.role, pinned_writer)) {
                 reply("E_STORAGE");
                 return;
             }
             ++project_cursors[id];
         } else if (request.operation == ProjectOperation::revoke) {
             if (!acl->revoke(id, client.peer_uid, username,
-                             static_cast<uid_t>(request.subject))) {
+                             static_cast<uid_t>(request.subject), pinned_writer)) {
                 reply("E_STORAGE");
                 return;
             }
@@ -1657,10 +2048,13 @@ const char* admin_error_code(AdminStartError error) noexcept {
 AdminServer::AdminServer(int runtime_directory_fd, std::string runtime_directory_path,
                          gid_t admin_group, std::string admin_group_name,
                          int state_directory_fd, std::string state_directory_path,
-                         mapp::proxy::Listener* listener)
+                         mapp::proxy::Listener* listener, int prior_schema,
+                         std::function<bool(std::string_view)> close_remote_client,
+                         std::function<RemoteIngressStatus()> remote_status)
     : impl_(std::make_unique<Impl>(runtime_directory_fd, std::move(runtime_directory_path),
                                    admin_group, std::move(admin_group_name), state_directory_fd,
-                                   std::move(state_directory_path), listener)) {}
+                                   std::move(state_directory_path), listener, prior_schema,
+                                   std::move(close_remote_client), std::move(remote_status))) {}
 
 AdminServer::~AdminServer() noexcept {
     (void)stop();
@@ -1671,7 +2065,17 @@ AdminStartError AdminServer::start() noexcept {
 }
 
 bool AdminServer::state_ready() const noexcept {
-    return impl_->acl && impl_->acl->ready();
+    return impl_->acl && impl_->acl->ready() && impl_->client_auth &&
+           impl_->client_auth->ready();
+}
+
+std::shared_ptr<ClientAuthRegistry> AdminServer::client_auth_registry() const noexcept {
+    return impl_->client_auth;
+}
+
+std::shared_ptr<mapp::LiveHistory> AdminServer::capture_for_project(
+    std::string_view project_id, std::uint64_t generation) {
+    return impl_->capture_for_project(project_id, generation);
 }
 
 bool AdminServer::stop() noexcept {

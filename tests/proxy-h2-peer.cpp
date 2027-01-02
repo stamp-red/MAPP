@@ -242,6 +242,8 @@ struct Peer {
         }
         if (stream.path == "/bad-length")
             stream.outgoing.bytes = "X";
+        else if (stream.path == "/large-binary")
+            stream.outgoing.bytes.assign(2 * 1024 * 1024, 'L');
         else
             stream.outgoing.bytes.assign(origin_body.data(), origin_body.size());
         if (stream.path == "/with-trailer") {
@@ -310,7 +312,7 @@ struct Peer {
         ended_requests.clear();
     }
 
-    void send(Tls& tls) {
+    template <class Stream> void send(Stream& tls) {
         while (true) {
             const std::uint8_t* bytes = nullptr;
             const auto length = nghttp2_session_mem_send2(session, &bytes);
@@ -388,11 +390,9 @@ std::string read_token(const char* path) {
     return token;
 }
 
-void client(const char* proxy_port, const char* origin_port,
-            const char* token_path, const char* ca_path, std::string_view mode) {
-    asio::io_context context;
-    tcp::socket socket(context);
-    socket.connect({asio::ip::make_address("127.0.0.1"), port(proxy_port)});
+template <class Transport>
+void client_over(Transport& socket, const char* origin_port,
+                 const char* token_path, const char* ca_path, std::string_view mode) {
     const auto authority = std::string("localhost:") + origin_port;
     const auto request = "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority +
                          "\r\nProxy-Authorization: Bearer " + read_token(token_path) +
@@ -406,10 +406,12 @@ void client(const char* proxy_port, const char* origin_port,
     }
     if (!response.starts_with("HTTP/1.1 200 ") || !response.ends_with("\r\n\r\n"))
         throw std::runtime_error("authorized CONNECT was denied");
+    if (mode == "client-remote-slow-revoke")
+        std::cout << "VERIFIED outer CONNECT" << std::endl;
     ssl::context tls_context(ssl::context::tls_client);
     tls_context.load_verify_file(ca_path);
     tls_context.set_verify_mode(ssl::verify_peer);
-    Tls tls(socket, tls_context);
+    ssl::stream<Transport&> tls(socket, tls_context);
     if (SSL_set1_host(tls.native_handle(), "localhost") != 1 ||
         SSL_set_tlsext_host_name(tls.native_handle(), "localhost") != 1)
         throw std::runtime_error("client TLS identity setup failed");
@@ -420,7 +422,10 @@ void client(const char* proxy_port, const char* origin_port,
     require_h2(tls.native_handle());
     if (SSL_get_verify_result(tls.native_handle()) != X509_V_OK)
         throw std::runtime_error("client TLS verification failed");
-    const bool slow_flow = mode == "client-slow" || mode == "client-slow-stop";
+    if (mode == "client-remote-slow-revoke")
+        std::cout << "VERIFIED nested TLS h2" << std::endl;
+    const bool slow_flow = mode == "client-slow" || mode == "client-slow-stop" ||
+                           mode == "client-remote-slow-revoke";
     Peer peer(false, slow_flow);
     const auto first = peer.submit_request(
         "GET", mode == "client-origin-reset" ? "/abort" :
@@ -444,6 +449,8 @@ void client(const char* proxy_port, const char* origin_port,
                                             mode == "client-trailers" ||
                                             mode == "client-h2-trailers");
     peer.send(tls);
+    if (mode == "client-remote-slow-revoke")
+        std::cout << "SENT nested H2 streams" << std::endl;
     if (mode == "client-rst" || mode == "client-goaway") {
         std::cout << "READY" << std::endl;
         std::string command;
@@ -474,8 +481,8 @@ void client(const char* proxy_port, const char* origin_port,
                       << peer.streams[first].body.size() << std::endl;
             std::string command;
             std::getline(std::cin, command);
-            if (mode == "client-slow-stop") {
-                if (command != "STOP")
+            if (mode == "client-slow-stop" || mode == "client-remote-slow-revoke") {
+                if (command != (mode == "client-slow-stop" ? "STOP" : "REVOKE"))
                     throw std::runtime_error("owned H2 stop barrier missing");
                 // The proxy has returned stopped and closed its socket, but TLS
                 // plaintext already in flight can require multiple reads before
@@ -521,7 +528,8 @@ void client(const char* proxy_port, const char* origin_port,
                                              terminal.message());
                 std::cout << "STOP_DRAIN " << stop_reads << ' ' << stop_bytes << ' '
                           << elapsed.count() << ' ' << terminal.value() << std::endl;
-                std::cout << "STOPPED_FLOW " << first << ' '
+                std::cout << (mode == "client-slow-stop" ? "STOPPED_FLOW " : "REVOKED_FLOW ")
+                          << first << ' '
                           << peer.streams[first].body.size() << std::endl;
                 std::cout << "VERIFIED TLS h2 localhost" << std::endl;
                 return;
@@ -575,6 +583,45 @@ void client(const char* proxy_port, const char* origin_port,
         throw std::runtime_error("owned client close barrier missing");
 }
 
+void client(const char* proxy_port, const char* origin_port,
+            const char* token_path, const char* ca_path, std::string_view mode) {
+    asio::io_context context;
+    tcp::socket socket(context);
+    socket.connect({asio::ip::make_address("127.0.0.1"), port(proxy_port)});
+    client_over(socket, origin_port, token_path, ca_path, mode);
+}
+
+void remote_client(const char* proxy_port, const char* origin_port,
+                   const char* token_path, const char* inspected_ca_path,
+                   const char* outer_ca_path, const char* client_cert_path,
+                   const char* client_key_path, std::string_view mode) {
+    asio::io_context context;
+    tcp::socket socket(context);
+    socket.connect({asio::ip::make_address("127.0.0.1"), port(proxy_port)});
+    ssl::context outer_context(ssl::context::tls_client);
+    outer_context.load_verify_file(outer_ca_path);
+    outer_context.use_certificate_chain_file(client_cert_path);
+    outer_context.use_private_key_file(client_key_path, ssl::context::pem);
+    outer_context.set_verify_mode(ssl::verify_peer);
+    ssl::stream<tcp::socket> outer(std::move(socket), outer_context);
+    if (SSL_set1_host(outer.native_handle(), "localhost") != 1 ||
+        SSL_set_tlsext_host_name(outer.native_handle(), "localhost") != 1)
+        throw std::runtime_error("outer TLS server identity setup failed");
+    static constexpr unsigned char http11[] = {8, 'h', 't', 't', 'p', '/', '1', '.', '1'};
+    if (SSL_set_alpn_protos(outer.native_handle(), http11, sizeof(http11)) != 0)
+        throw std::runtime_error("outer TLS ALPN setup failed");
+    outer.handshake(ssl::stream_base::client);
+    const unsigned char* selected = nullptr;
+    unsigned int size = 0;
+    SSL_get0_alpn_selected(outer.native_handle(), &selected, &size);
+    if (size != 8 || std::string_view(reinterpret_cast<const char*>(selected), size) !=
+                         "http/1.1" ||
+        SSL_get_verify_result(outer.native_handle()) != X509_V_OK)
+        throw std::runtime_error("outer TLS verification or ALPN failed");
+    std::cout << "VERIFIED outer mTLS http/1.1 localhost" << std::endl;
+    client_over(outer, origin_port, token_path, inspected_ca_path, mode);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -600,6 +647,9 @@ int main(int argc, char** argv) {
                   std::string_view(argv[1]) == "client-wrong-authority" ||
                   std::string_view(argv[1]) == "client-route-excluded"))
             client(argv[2], argv[3], argv[4], argv[5], argv[1]);
+        else if (argc == 9 && std::string_view(argv[1]) == "client-remote-slow-revoke")
+            remote_client(argv[2], argv[3], argv[4], argv[5], argv[6], argv[7],
+                          argv[8], argv[1]);
         else
             throw std::runtime_error("usage: proxy-h2-peer origin cert key | client proxy_port origin_port token_file ca_file");
     } catch (const std::exception& error) {

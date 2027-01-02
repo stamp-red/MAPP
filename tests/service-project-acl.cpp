@@ -122,6 +122,35 @@ int main(int argc, char** argv) {
                      !acl.permits(id, 10002, "beta", ProjectGrant::read) &&
                      !acl.permits(id, 10002, "beta", ProjectGrant::edit),
                  "revocation invalidates all grants immediately");
+            need(acl.permits_pinned(id, 10001, "alpha", ProjectGrant::operate,
+                                    *created.writer) &&
+                     acl.owner_pinned(id, 10001, "alpha", *created.writer) &&
+                     !acl.permits_pinned(id, 10002, "beta", ProjectGrant::read,
+                                         *created.writer),
+                 "active writer retains exact project grant boundaries");
+            need(acl.grant(id, 10001, "alpha", 10002, "beta", ProjectGrant::read,
+                           created.writer.get()) &&
+                     acl.permits_pinned(id, 10002, "beta", ProjectGrant::read,
+                                        *created.writer),
+                 "owner grants a real reader while its writer is active");
+            need(acl.revoke(id, 10001, "alpha", 10002, created.writer.get()) &&
+                     !acl.permits_pinned(id, 10002, "beta", ProjectGrant::read,
+                                         *created.writer),
+                 "active owner revoke removes the real reader grant");
+            const auto held_file = project_file + ".held";
+            std::filesystem::rename(project_file, held_file);
+            std::filesystem::copy_file(held_file, project_file);
+            std::filesystem::permissions(project_file,
+                std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
+            need(!acl.permits_pinned(id, 10001, "alpha", ProjectGrant::operate,
+                                     *created.writer) &&
+                     !acl.owner_pinned(id, 10001, "alpha", *created.writer),
+                 "replaced project inode denies active writer grant replay");
+            std::filesystem::remove(project_file);
+            std::filesystem::rename(held_file, project_file);
+            need(acl.permits_pinned(id, 10001, "alpha", ProjectGrant::operate,
+                                    *created.writer),
+                 "restored original inode permits validated writer");
             mapp::Project detached_a(project_file, mapp::Project::Open::read_only);
             mapp::Project detached_b(project_file, mapp::Project::Open::read_only);
             need(detached_a.id() == id && detached_b.id() == id,

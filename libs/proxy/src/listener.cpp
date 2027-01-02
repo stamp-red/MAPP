@@ -39,6 +39,8 @@
 
 #ifdef _WIN32
 #include <winsock2.h>
+#else
+#include <unistd.h>
 #endif
 
 namespace mapp::proxy {
@@ -670,6 +672,8 @@ struct Session : std::enable_shared_from_this<Session> {
     tcp::socket socket;
     asio::steady_timer timer;
     asio::steady_timer intercept_timer;
+    asio::steady_timer remote_expiry_timer;
+    std::shared_ptr<const RemoteClientPrincipal> remote_principal;
     const std::chrono::milliseconds idle_timeout;
     const std::uint32_t header_limit;
     const std::size_t body_limit;
@@ -775,7 +779,10 @@ struct Session : std::enable_shared_from_this<Session> {
     bool closed = false;
 
     Session(std::shared_ptr<Run> run, std::size_t session_id, tcp::socket accepted,
-            std::chrono::milliseconds idle_timeout);
+            std::chrono::milliseconds idle_timeout,
+            std::shared_ptr<const RemoteClientPrincipal> principal = {});
+    [[nodiscard]] bool remote_current() const noexcept;
+    void arm_remote_expiry();
     void start();
     void refresh_idle_timer();
     void read_request();
@@ -1193,6 +1200,7 @@ struct Run : ServiceBudget::Source, std::enable_shared_from_this<Run> {
     std::atomic<std::size_t> pending_intercept_count{0};
     const std::string project_id;
     const std::uint64_t generation;
+    const bool service_internal_only;
     std::shared_ptr<const AccessGate> access;
     std::shared_ptr<const ScopePolicy> scope;
     std::optional<UpstreamConfig> upstream_config;
@@ -1267,7 +1275,8 @@ struct Run : ServiceBudget::Source, std::enable_shared_from_this<Run> {
         std::shared_ptr<const ScopePolicy> policy)
         : intercept_queue_limit(config.intercept_queue_limit),
           intercept_timeout(config.intercept_timeout),
-          project_id(config.project_id), generation(config.generation), access(std::move(gate)),
+          project_id(config.project_id), generation(config.generation),
+          service_internal_only(config.service_internal_only), access(std::move(gate)),
           scope(std::move(policy)), upstream_config(config.upstream),
           credential_provider(config.credential_provider),
           capture(config.capture), capture_source_label(config.capture_source_label),
@@ -1293,6 +1302,41 @@ struct Run : ServiceBudget::Source, std::enable_shared_from_this<Run> {
             worker.join();
     }
 
+    bool admit_session(tcp::socket socket,
+                       std::shared_ptr<const RemoteClientPrincipal> principal = {}) {
+        ErrorCode ignored;
+        if (!accepting || service_internal_only != static_cast<bool>(principal) ||
+            active.load(std::memory_order_relaxed) >= connection_limit ||
+            (principal && (principal->project_id() != project_id || !principal->current()))) {
+            if (accepting) ++connection_refusals;
+            socket.close(ignored);
+            return false;
+        }
+        auto id = next_session_id++;
+        auto session = std::make_shared<Session>(shared_from_this(), id, std::move(socket),
+                                                 idle_timeout, std::move(principal));
+        sessions.emplace(id, session);
+        active.fetch_add(1, std::memory_order_release);
+        try {
+            session->start();
+        } catch (...) {
+            session->close();
+            return false;
+        }
+        return true;
+    }
+
+    void close_authenticated(std::string_view client_id) {
+        std::vector<std::shared_ptr<Session>> matching;
+        for (const auto& [id, session] : sessions) {
+            (void)id;
+            if (session->remote_principal && session->remote_principal->client_id() == client_id)
+                matching.push_back(session);
+        }
+        for (const auto& session : matching)
+            session->close();
+    }
+
     void accept_next() {
         if (!accepting || !acceptor.is_open())
             return;
@@ -1304,20 +1348,7 @@ struct Run : ServiceBudget::Source, std::enable_shared_from_this<Run> {
             if (error && self->accepting)
                 self->fail_accept();
             if (!error) {
-                if (!self->accepting ||
-                    self->active.load(std::memory_order_relaxed) >= self->connection_limit) {
-                    if (self->accepting)
-                        ++self->connection_refusals;
-                    ErrorCode ignored;
-                    socket.close(ignored);
-                } else {
-                    auto id = self->next_session_id++;
-                    auto session =
-                        std::make_shared<Session>(self, id, std::move(socket), self->idle_timeout);
-                    self->sessions.emplace(id, session);
-                    self->active.fetch_add(1, std::memory_order_release);
-                    session->start();
-                }
+                self->admit_session(std::move(socket));
             }
             if (self->accepting && self->acceptor.is_open())
                 self->accept_next();
@@ -1843,6 +1874,10 @@ void H2ClientConnection::on_event(detail::H2Wire::Event event) {
     auto owner = session.lock();
     if (stopped || !owner)
         return;
+    if (!owner->remote_current()) {
+        owner->close();
+        return;
+    }
     if (event.kind == detail::H2Wire::EventKind::failure) {
         owner->close();
         return;
@@ -1918,7 +1953,7 @@ void H2ClientConnection::on_event(detail::H2Wire::Event event) {
 void H2Stream::on_request_headers(detail::H2Wire::Event event) {
     auto connection = client.lock();
     auto session = connection ? connection->session.lock() : nullptr;
-    if (closed || !session || !session->authorized_request ||
+    if (closed || !session || !session->remote_current() || !session->authorized_request ||
         !session->inspection_ca_unchanged()) {
         close();
         return;
@@ -2034,6 +2069,9 @@ void H2Stream::on_request_headers(detail::H2Wire::Event event) {
 }
 
 void H2Stream::on_request_data(std::string data) {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    if (!session || !session->remote_current()) { close(); return; }
     if (rejecting)
         return;
     if (closed || request_ended ||
@@ -2127,7 +2165,8 @@ void H2Stream::connect_origin() {
     auto connection = client.lock();
     auto session = connection ? connection->session.lock() : nullptr;
     auto run = session ? session->owner.lock() : nullptr;
-    if (closed || !run || !authorized || !session->inspection_ca_unchanged()) {
+    if (closed || !run || !authorized || !session->remote_current() ||
+        !session->inspection_ca_unchanged()) {
         reject(502);
         return;
     }
@@ -2474,8 +2513,11 @@ void H2Stream::finish_capture(mapp::LiveOutcome outcome) {
 }
 
 void H2Stream::forward_request() {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
     if (closed || origin_request_submitted || !origin_wire || !request)
         return;
+    if (!session || !session->remote_current()) { close(); return; }
     try {
         detail::H2Wire::Headers headers;
         const auto method = std::string(request->method_string().data(),
@@ -2509,6 +2551,9 @@ void H2Stream::forward_request() {
 }
 
 void H2Stream::feed_request() {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    if (!session || !session->remote_current()) { close(); return; }
     if (!origin_h2) {
         feed_h1_request();
         return;
@@ -2518,6 +2563,7 @@ void H2Stream::feed_request() {
     feeding_request = true;
     if (body_ready && intercept_phase == ScopePhase::request) {
         while (prepared_offset < staged_body.size()) {
+            if (!session->remote_current()) { close(); break; }
             const auto size = (std::min)(static_cast<std::size_t>(transfer_chunk_bytes),
                                          staged_body.size() - prepared_offset);
             if (!origin_wire->queue_data(origin_id,
@@ -2529,6 +2575,7 @@ void H2Stream::feed_request() {
         }
     }
     while (!pending_request.empty()) {
+        if (!session->remote_current()) { close(); break; }
         const auto size = pending_request.front().size();
         if (!origin_wire->queue_data(origin_id, pending_request.front()))
             break;
@@ -2549,8 +2596,11 @@ void H2Stream::feed_request() {
 }
 
 void H2Stream::forward_h1_request() {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
     if (closed || origin_request_submitted || !origin_tls || !request)
         return;
+    if (!session || !session->remote_current()) { close(); return; }
     try {
         if (request_ended && request_trailers.empty()) {
             if (const auto advertised = declared_content_length(*original_request);
@@ -2594,6 +2644,9 @@ void H2Stream::forward_h1_request() {
 }
 
 void H2Stream::feed_h1_request() {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    if (!session || !session->remote_current()) { close(); return; }
     if (closed || !origin_request_submitted || !origin_headers_sent ||
         h1_request_writing || !origin_tls)
         return;
@@ -2664,6 +2717,9 @@ void H2Stream::feed_h1_request() {
 }
 
 void H2Stream::finish_h1_request() {
+    auto connection = client.lock();
+    auto session = connection ? connection->session.lock() : nullptr;
+    if (!session || !session->remote_current()) { close(); return; }
     if (closed || !origin_tls || request_body_final_submitted)
         return;
     if (const auto advertised = declared_content_length(*original_request);
@@ -3594,10 +3650,12 @@ std::size_t Run::resolve_all_intercepts(InterceptDecision decision,
 }
 
 Session::Session(std::shared_ptr<Run> run, std::size_t session_id, tcp::socket accepted,
-                 std::chrono::milliseconds idle_timeout)
+                 std::chrono::milliseconds idle_timeout,
+                 std::shared_ptr<const RemoteClientPrincipal> principal)
     : owner(run), project_id(run->project_id), generation(run->generation), id(session_id),
       socket(std::move(accepted)), timer(socket.get_executor()),
-      intercept_timer(socket.get_executor()), idle_timeout(idle_timeout),
+      intercept_timer(socket.get_executor()), remote_expiry_timer(socket.get_executor()),
+      remote_principal(std::move(principal)), idle_timeout(idle_timeout),
       header_limit(static_cast<std::uint32_t>(run->limits.header_bytes)),
       body_limit(run->limits.retained_bytes),
       access(run->access), scope(run->scope), capture(run->capture),
@@ -3607,7 +3665,8 @@ Session::Session(std::shared_ptr<Run> run, std::size_t session_id, tcp::socket a
 
 void WsBridge::start() {
     const auto owner = session.lock();
-    if (!owner || owner->closed || !owner->request || !owner->authorized_request) {
+    if (!owner || owner->closed || !owner->remote_current() || !owner->request ||
+        !owner->authorized_request) {
         finish(mapp::LiveOutcome::incomplete);
         return;
     }
@@ -3664,6 +3723,7 @@ void WsBridge::on_origin(const ErrorCode& error,
     const auto owner = session.lock();
     if (closed || !owner || owner->closed)
         return;
+    if (!owner->remote_current()) { owner->close(); return; }
     if (error == http::error::header_limit)
         if (const auto run = owner->owner.lock()) ++run->header_refusals;
     if (error || origin_response.result() != http::status::switching_protocols) {
@@ -3746,6 +3806,7 @@ void WsBridge::on_client(const ErrorCode& error,
     const auto owner = session.lock();
     if (closed || !owner || owner->closed)
         return;
+    if (!owner->remote_current()) { owner->close(); return; }
     if (error) {
         finish(mapp::LiveOutcome::incomplete);
         return;
@@ -3926,6 +3987,10 @@ void WsBridge::write(std::size_t direction, std::shared_ptr<std::string> payload
                      bool text) {
     if (closed || !payload)
         return;
+    if (const auto owner = session.lock(); !owner || !owner->remote_current()) {
+        if (owner) owner->close();
+        return;
+    }
     auto self = shared_from_this();
     (direction == 0 ? origin : client)->write(payload, text,
         [self, direction, payload](const ErrorCode& written) {
@@ -3946,6 +4011,7 @@ void WsBridge::on_read(std::size_t direction, const ErrorCode& error,
     const auto owner = session.lock();
     if (closed || !owner || owner->closed)
         return;
+    if (!owner->remote_current()) { owner->close(); return; }
     note_idle_timeout(error);
     if (error == websocket::error::closed) {
         if (close_started)
@@ -4014,6 +4080,7 @@ void WsBridge::on_write(std::size_t direction, const ErrorCode& error,
     const auto owner = session.lock();
     if (closed || !owner || owner->closed)
         return;
+    if (!owner->remote_current()) { owner->close(); return; }
     note_idle_timeout(error);
     if (error) {
         finish(mapp::LiveOutcome::incomplete);
@@ -4104,7 +4171,7 @@ void Session::begin_websocket(const Authorization& authorized) {
 }
 
 void Session::handshake_websocket_origin() {
-    if (closed || !upstream || (inspection_active && !upstream_tls)) {
+    if (closed || !remote_current() || !upstream || (inspection_active && !upstream_tls)) {
         send_error(http::status::bad_gateway);
         return;
     }
@@ -4199,6 +4266,11 @@ ScopeInput Session::response_scope_input(const Response& origin) {
 }
 
 void Session::start() {
+    if (!remote_current()) {
+        close();
+        return;
+    }
+    arm_remote_expiry();
     refresh_idle_timer();
     if (access) {
         read_request();
@@ -4209,6 +4281,29 @@ void Session::start() {
     auto self = shared_from_this();
     socket.async_read_some(asio::buffer(first_byte),
                            [self](const ErrorCode&, std::size_t) { self->close(); });
+}
+
+bool Session::remote_current() const noexcept {
+    return !remote_principal ||
+           (remote_principal->project_id() == project_id && remote_principal->current() &&
+            std::chrono::system_clock::now() < remote_principal->expires_at());
+}
+
+void Session::arm_remote_expiry() {
+    if (!remote_principal || closed) return;
+    if (!remote_current()) {
+        close();
+        return;
+    }
+    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+        remote_principal->expires_at() - std::chrono::system_clock::now());
+    remote_expiry_timer.expires_after((std::min)(remaining, std::chrono::milliseconds{1000}));
+    auto self = shared_from_this();
+    remote_expiry_timer.async_wait([self](const ErrorCode& error) {
+        if (error || self->closed) return;
+        if (!self->remote_current()) self->close();
+        else self->arm_remote_expiry();
+    });
 }
 
 void Session::refresh_idle_timer() {
@@ -4475,6 +4570,7 @@ bool Session::maybe_pause(ScopePhase phase, const ScopeInput& input) {
 void Session::read_request() {
     if (closed)
         return;
+    if (!remote_current()) { close(); return; }
     authorized_request.reset();
     trailer_names.clear();
     outbound_trailers.clear();
@@ -4512,6 +4608,7 @@ void Session::read_request() {
 }
 
 void Session::handle_request_header() {
+    if (!remote_current()) { close(); return; }
     const auto& header = request_parser->get();
     if (header.version() != 11 || !unambiguous_framing(header) ||
         unsafe_connection_nominations(header.base())) {
@@ -4863,6 +4960,7 @@ void Session::connect_origin() {
 }
 
 void Session::connect_authorized_origin(void (Session::*on_ready)()) {
+    if (!remote_current()) { close(); return; }
     auto run = owner.lock();
     if (!run || !authorized_request) {
         send_error(http::status::bad_gateway);
@@ -4908,6 +5006,7 @@ void Session::connect_authorized_origin(void (Session::*on_ready)()) {
                 const auto self = weak.lock();
                 if (!self || self->closed)
                     return;
+                if (!self->remote_current()) { self->close(); return; }
                 self->upstream_operation.reset();
                 if (result != UpstreamError::none) {
                     if (const auto owned = self->owner.lock())
@@ -5161,7 +5260,7 @@ void Session::handshake_inspection_client() {
 }
 
 void Session::read_inspected_request() {
-    if (closed || !inspection_ca_unchanged()) {
+    if (closed || !remote_current() || !inspection_ca_unchanged()) {
         close();
         return;
     }
@@ -5201,6 +5300,7 @@ void Session::read_inspected_request() {
 }
 
 void Session::handle_inspected_header() {
+    if (!remote_current()) { close(); return; }
     const auto& header = request_parser->get();
     if (header.version() != 11 || header.method() == http::verb::connect ||
         !unambiguous_framing(header) || unsafe_connection_nominations(header.base())) {
@@ -5343,6 +5443,7 @@ void Session::connect_tunnel() {
 }
 
 void Session::send_tunnel_established() {
+    if (!remote_current()) { close(); return; }
     refresh_idle_timer();
     auto self = shared_from_this();
     asio::async_write(socket, asio::buffer(tunnel_established, sizeof(tunnel_established) - 1),
@@ -5365,6 +5466,7 @@ void Session::send_tunnel_established() {
 }
 
 void Session::flush_tunnel_prefix() {
+    if (!remote_current()) { close(); return; }
     if (client_buffer.size() == 0) {
         start_tunnel_relay();
         return;
@@ -5393,6 +5495,7 @@ void Session::start_tunnel_relay() {
 void Session::read_tunnel_client() {
     if (closed || client_tunnel_eof)
         return;
+    if (!remote_current()) { close(); return; }
     auto self = shared_from_this();
     socket.async_read_some(
         asio::buffer(client_tunnel_bytes), [self](const ErrorCode& error, std::size_t bytes) {
@@ -5406,6 +5509,7 @@ void Session::read_tunnel_client() {
                 self->finish_tunnel_leg(true);
                 return;
             }
+            if (!self->remote_current()) { self->close(); return; }
             self->refresh_idle_timer();
             asio::async_write(
                 *self->upstream, asio::buffer(self->client_tunnel_bytes.data(), bytes),
@@ -5474,6 +5578,7 @@ void Session::finish_tunnel_leg(bool client_leg) {
 }
 
 void Session::write_origin_request() {
+    if (!remote_current()) { close(); return; }
     // The origin's ALPN is authoritative. A later keep-alive request or
     // resumed interception must never serialize HTTP/1.1 onto an h2 socket.
     if (origin_h2) {
@@ -5506,7 +5611,7 @@ void Session::write_origin_request() {
 
 void Session::write_h2_origin_request() {
     if (closed || !h2_origin_wire || !request || !authorized_request ||
-        !inspection_ca_unchanged()) {
+        !remote_current() || !inspection_ca_unchanged()) {
         send_error(http::status::bad_gateway);
         return;
     }
@@ -5556,6 +5661,7 @@ void Session::write_h2_origin_request() {
 }
 
 void Session::feed_h2_prepared_body() {
+    if (!remote_current()) { close(); return; }
     if (closed || !h2_origin_wire)
         return;
     if (h2_prepared_offset == staged_body.size()) {
@@ -5581,7 +5687,7 @@ void Session::feed_h2_prepared_body() {
 
 void Session::forward_h2_request_chunk(std::size_t size, ErrorCode terminal_error) {
     h2_request_terminal_error = terminal_error;
-    if (closed || !h2_origin_wire || size > transfer_chunk_bytes ||
+    if (closed || !remote_current() || !h2_origin_wire || size > transfer_chunk_bytes ||
         !h2_origin_wire->queue_data(h2_origin_stream_id,
                                     std::string(request_bytes.data(), size))) {
         close();
@@ -5590,6 +5696,7 @@ void Session::forward_h2_request_chunk(std::size_t size, ErrorCode terminal_erro
 }
 
 void Session::finish_h2_request_stream() {
+    if (!remote_current()) { close(); return; }
     const auto& parsed = request_parser->get();
     detail::H2Wire::Headers trailers;
     for (const auto& name : trailer_names) {
@@ -5940,6 +6047,7 @@ void Session::write_h2_response_chunk() {
 }
 
 void Session::write_prepared_request_body() {
+    if (!remote_current()) { close(); return; }
     auto self = shared_from_this();
     const auto complete = [self](const ErrorCode& error, std::size_t transferred) {
         if (self->closed)
@@ -5980,6 +6088,7 @@ void Session::stream_request_body() {
                               [self](const ErrorCode& error, std::size_t) {
                                   if (self->closed)
                                       return;
+                                  if (!self->remote_current()) { self->close(); return; }
                                   const auto size = self->request_bytes.size() -
                                                     self->request_parser->get().body().size;
                                   self->request_observed += size;
@@ -6006,6 +6115,7 @@ void Session::stream_request_body() {
 }
 
 void Session::forward_request_chunk(std::size_t size, ErrorCode terminal_error) {
+    if (!remote_current()) { close(); return; }
     refresh_idle_timer();
     auto self = shared_from_this();
     const auto complete = [self, size, terminal_error](const ErrorCode& error, std::size_t) {
@@ -6035,6 +6145,7 @@ void Session::forward_request_chunk(std::size_t size, ErrorCode terminal_error) 
 }
 
 void Session::finish_request_stream() {
+    if (!remote_current()) { close(); return; }
     if (origin_h2) {
         finish_h2_request_stream();
         return;
@@ -6508,6 +6619,7 @@ void Session::close() {
     try {
         timer.cancel();
         intercept_timer.cancel();
+        remote_expiry_timer.cancel();
     } catch (...) {
         // Socket close below is still required if timer cancellation fails.
     }
@@ -6627,6 +6739,13 @@ StartResult Listener::start(const ListenerConfig& requested) {
         return failed(StartError::invalid_generation);
     if (!valid_limits(config, impl_->service != nullptr))
         return failed(StartError::invalid_limits);
+#ifndef __linux__
+    if (config.service_internal_only)
+        return failed(StartError::remote_auth_unavailable);
+#endif
+    if (config.service_internal_only && (config.port != 0 || !config.forwarding_access ||
+                                         !config.scope))
+        return failed(StartError::invalid_access);
 
     std::shared_ptr<const AccessGate> access;
     if (config.forwarding_access) {
@@ -6714,6 +6833,8 @@ StartResult Listener::start(const ListenerConfig& requested) {
     } catch (...) {
         return failed(StartError::resource_failure);
     }
+    tcp::endpoint actual(address, 0);
+    if (!config.service_internal_only) {
     const tcp::endpoint endpoint(address, config.port);
     run->acceptor.open(endpoint.protocol(), error);
     if (error)
@@ -6744,9 +6865,10 @@ StartResult Listener::start(const ListenerConfig& requested) {
     run->acceptor.listen(backlog, error);
     if (error)
         return failed(StartError::bind_failed);
-    const auto actual = run->acceptor.local_endpoint(error);
+    actual = run->acceptor.local_endpoint(error);
     if (error)
         return failed(StartError::bind_failed);
+    }
     run->listener_endpoint = {actual.address().to_string(), actual.port()};
     if (config.upstream) {
         try {
@@ -6779,7 +6901,8 @@ StartResult Listener::start(const ListenerConfig& requested) {
             access && !config.forwarding_access->tls_inspection.empty();
         started.capture_enabled = static_cast<bool>(config.capture);
         started.scope_enabled = static_cast<bool>(scope);
-        run->accept_next();
+        if (!config.service_internal_only)
+            run->accept_next();
         {
             std::lock_guard state_lock(impl_->state_mutex);
             impl_->snapshot = started;
@@ -6822,6 +6945,60 @@ StartResult Listener::start(const ListenerConfig& requested) {
         return {StartError::resource_failure, impl_->snapshot};
     }
 }
+
+#ifdef __linux__
+bool Listener::admit_authenticated(
+    int connected_fd, std::shared_ptr<const RemoteClientPrincipal> principal) {
+    if (connected_fd < 0) return false;
+    struct OwnedFd {
+        int value;
+        ~OwnedFd() { if (value >= 0) (void)::close(value); }
+    } descriptor{connected_fd};
+    try {
+    std::shared_ptr<Run> run;
+    {
+        std::lock_guard state_lock(impl_->state_mutex);
+        if (impl_->snapshot.state == ListenerState::running && impl_->run &&
+            impl_->run->service_internal_only && principal &&
+            principal->project_id() == impl_->snapshot.project_id && principal->current())
+            run = impl_->run;
+    }
+    if (!run) return false;
+    auto socket = std::make_shared<tcp::socket>(run->context);
+    ErrorCode error;
+    socket->assign(tcp::v4(), descriptor.value, error);
+    if (error) return false;
+    descriptor.value = -1;
+    const auto local = socket->local_endpoint(error);
+    if (error || !local.address().is_loopback()) return false;
+    const auto peer = socket->remote_endpoint(error);
+    if (error || !peer.address().is_loopback() || local.port() == 0 || peer.port() == 0)
+        return false;
+    auto admitted = std::make_shared<bool>(false);
+    const bool completed = run->intercept_on_worker(
+        [socket, principal = std::move(principal), admitted](Run& owned) mutable {
+            *admitted = owned.service_internal_only &&
+                        owned.admit_session(std::move(*socket), std::move(principal));
+        });
+    return completed && *admitted;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool Listener::close_authenticated(std::string_view client_id) {
+    std::shared_ptr<Run> run;
+    {
+        std::lock_guard state_lock(impl_->state_mutex);
+        run = impl_->run;
+    }
+    if (!run) return true;
+    const std::string identity(client_id);
+    return run->intercept_on_worker([identity](Run& owned) {
+        owned.close_authenticated(identity);
+    });
+}
+#endif
 
 ListenerStatus Listener::status() const {
     std::lock_guard state_lock(impl_->state_mutex);
