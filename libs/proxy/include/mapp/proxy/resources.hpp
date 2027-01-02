@@ -1,6 +1,5 @@
 #pragma once
 
-#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <map>
@@ -30,10 +29,17 @@ struct ServiceLimits {
     [[nodiscard]] static std::optional<ServiceLimits> parse(std::string_view text);
 };
 
+struct ListenerStatus;
+
 class ServiceBudget {
   public:
-    struct Partition {
-        std::atomic<bool> listening{false};
+    struct Source {
+        virtual ~Source() = default;
+        virtual void resource_status(ListenerStatus& status) const = 0;
+    };
+    class Partition {
+        friend class ServiceBudget;
+        std::weak_ptr<Source> listener_;
     };
 
     explicit ServiceBudget(ServiceLimits limits = {});
@@ -41,7 +47,9 @@ class ServiceBudget {
 
     // The listener and its temporary files share one slot. A failed bind,
     // a stopped listener or the last cleaned spool releases its reference.
-    [[nodiscard]] std::shared_ptr<Partition> reserve(const std::string& project);
+    [[nodiscard]] std::shared_ptr<Partition> reserve(const std::string& project,
+                                                     const std::shared_ptr<Source>& listener = {});
+    [[nodiscard]] bool sample(const std::string& project, ListenerStatus& status);
 
   private:
     std::mutex mutex_;

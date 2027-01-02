@@ -527,8 +527,11 @@ std::string ProjectAcl::resource_status(std::string_view id,
     const auto found = spool_counts_.find(std::string(id));
     const auto counts = found == spool_counts_.end() ? SpoolCounts{} : found->second;
     const auto& limits = budget_->limits;
-    const proxy::ListenerStatus empty;
-    const auto& live = status.project_id == id ? status : empty;
+    proxy::ListenerStatus current;
+    // The administrative listener can belong to another project. Only a
+    // matching stopped generation can supply fallback counters.
+    const bool active_listener = budget_->sample(std::string(id), current);
+    const auto& live = active_listener || status.project_id != id ? current : status;
     const std::uint64_t values[] = {
         limits.projects, limits.connections, limits.streams, limits.queued, limits.header_bytes,
         limits.retained_bytes, limits.spool_bytes, static_cast<std::uint64_t>(limits.idle.count()),

@@ -50,17 +50,39 @@ ServiceBudget::ServiceBudget(ServiceLimits value) : limits(value) {
         throw std::invalid_argument("Invalid service resource limits");
 }
 
-std::shared_ptr<ServiceBudget::Partition> ServiceBudget::reserve(const std::string& project) {
+std::shared_ptr<ServiceBudget::Partition>
+ServiceBudget::reserve(const std::string& project, const std::shared_ptr<Source>& listener) {
     std::lock_guard lock(mutex_);
     std::erase_if(slots_, [](const auto& entry) { return entry.second.expired(); });
-    if (const auto found = slots_.find(project); found != slots_.end())
-        if (auto held = found->second.lock())
-            return held;
-    if (slots_.size() >= limits.projects)
-        return {};
-    auto slot = std::make_shared<Partition>();
-    slots_[project] = slot;
+    const auto found = slots_.find(project);
+    auto slot = found == slots_.end() ? nullptr : found->second.lock();
+    if (!slot) {
+        if (found == slots_.end() && slots_.size() >= limits.projects)
+            return {};
+        slot = std::make_shared<Partition>();
+        slots_[project] = slot;
+    }
+    if (listener) {
+        if (!slot->listener_.expired())
+            return {};
+        slot->listener_ = listener;
+    }
     return slot;
+}
+
+bool ServiceBudget::sample(const std::string& project, ListenerStatus& status) {
+    std::shared_ptr<Source> source;
+    {
+        std::lock_guard lock(mutex_);
+        const auto found = slots_.find(project);
+        if (found != slots_.end())
+            if (auto slot = found->second.lock())
+                source = slot->listener_.lock();
+    }
+    if (!source)
+        return false;
+    source->resource_status(status);
+    return true;
 }
 
 } // namespace mapp::proxy

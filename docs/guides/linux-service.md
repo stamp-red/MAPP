@@ -313,8 +313,9 @@ the configured ceilings. Current usage follows in `active_connections`,
 `active_streams`, `pending` and `spooled` (logical bytes). The remaining
 fields distinguish failed durable admissions, incomplete transfers, capture
 errors after admission, resource refusals, storage failures, expiries and
-forced drains. Listener counts cover the current or most recently stopped
-generation of that project on the service listener. Spool counters cover
+forced drains. A single admin endpoint can sample each active project in
+the shared budget. After stop, the attached listener retains counts for its
+last generation until restart. Spool counters cover
 the daemon lifetime. No other project's activity is included.
 
 Operator-created diagnostics use `MAPP-DIAG/2` and include the same numeric

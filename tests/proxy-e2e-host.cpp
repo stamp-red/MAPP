@@ -28,7 +28,11 @@ struct ExhaustedCapture final : mapp::LiveCapture {
     std::uint64_t failed = 0;
     std::atomic<bool> incomplete{false};
 
-    std::uint64_t start(mapp::LiveExchangeStart) override { return ++next; }
+    std::atomic<bool> deny{false};
+    std::atomic<bool> invalid_callback{false};
+    std::uint64_t start(mapp::LiveExchangeStart) override {
+        return deny.load() ? 0 : ++next;
+    }
     void origin_negotiated(std::uint64_t, mapp::LiveHopProtocol, std::uint32_t,
                            mapp::LiveNormalization) override {}
     void request_observed(std::uint64_t, mapp::LiveBody) override {}
@@ -42,6 +46,7 @@ struct ExhaustedCapture final : mapp::LiveCapture {
     void response_delivered(std::uint64_t, mapp::LiveResponse) override {}
     void mark_response_capture_excluded(std::uint64_t) override {}
     void finish(std::uint64_t id, mapp::LiveOutcome outcome, std::optional<double>) override {
+        if (!id) invalid_callback = true;
         if (id == failed) incomplete = outcome == mapp::LiveOutcome::incomplete;
     }
 };
@@ -226,7 +231,12 @@ int main(int argc, char** argv) {
                       << ' ' << s.intercept_expiries << ' ' << s.header_refusals
                       << ' ' << s.idle_expiries << ' ' << s.forced_drains
                       << ' ' << s.transfer_failures << ' ' << s.capture_gaps
-                      << ' ' << sink->incomplete.load() << ' ' << s.body_refusals << std::endl;
+                      << ' ' << sink->incomplete.load() << ' ' << s.body_refusals
+                      << ' ' << s.capture_admission_failures << ' ' << sink->invalid_callback.load()
+                      << std::endl;
+        } else if (reduced && (command == "DENY" || command == "ALLOW")) {
+            sink->deny = command == "DENY";
+            std::cout << "OK" << std::endl;
         } else if (reduced && command == "CHECK_BODY_LIMIT") {
             const auto items = listener.interceptions().pending;
             if (items.size() != 1) return 1;

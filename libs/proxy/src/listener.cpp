@@ -701,7 +701,7 @@ struct Session : std::enable_shared_from_this<Session> {
     }
 };
 
-struct Run : std::enable_shared_from_this<Run> {
+struct Run : ServiceBudget::Source, std::enable_shared_from_this<Run> {
     asio::io_context context{1};
     tcp::acceptor acceptor{context};
     asio::executor_work_guard<asio::io_context::executor_type> work{asio::make_work_guard(context)};
@@ -751,7 +751,10 @@ struct Run : std::enable_shared_from_this<Run> {
         return true;
     }
 
-    void resource_status(ListenerStatus& status) const {
+    void resource_status(ListenerStatus& status) const override {
+        status.active_connections = active.load();
+        status.pending_intercepts = pending_intercept_count.load();
+        status.capture_admission_failures = capture_admission_failures.load();
         status.active_streams = active_streams.load();
         status.connection_refusals = connection_refusals.load();
         status.stream_refusals = stream_refusals.load();
@@ -814,8 +817,6 @@ struct Run : std::enable_shared_from_this<Run> {
         context.stop();
         if (worker.joinable())
             worker.join();
-        if (partition)
-            partition->listening = false;
     }
 
     void accept_next() {
@@ -1033,6 +1034,7 @@ struct H2Stream : std::enable_shared_from_this<H2Stream> {
     bool client_response_submitted = false;
     bool request_body_final_submitted = false;
     bool response_body_final_submitted = false;
+    bool transferring = false;
     bool rejecting = false;
     bool feeding_request = false;
     bool feeding_response = false;
@@ -1544,6 +1546,7 @@ void H2Stream::on_request_headers(detail::H2Wire::Event event) {
         }
         if (!admit_capture())
             return;
+        transferring = true;
         if (maybe_pause(ScopePhase::request,
                         {scoped_host, scoped_port, scoped_path, scoped_method, {}, {}}))
             return;
@@ -1790,6 +1793,8 @@ void H2Stream::ready_origin() {
                     *exchange_id, mapp::LiveHopProtocol::http_1_1, 0,
                     mapp::LiveNormalization::h2_to_h1);
             } catch (...) {
+                transferring = false;
+                capture_gap = true;
                 note_capture_failure(false);
                 reject(503);
                 return;
@@ -1821,6 +1826,8 @@ void H2Stream::ready_origin() {
                     static_cast<std::uint32_t>(origin_id),
                     mapp::LiveNormalization::none);
             } catch (...) {
+                transferring = false;
+                capture_gap = true;
                 note_capture_failure(false);
                 reject(503);
                 return;
@@ -1864,9 +1871,10 @@ bool H2Stream::admit_capture() {
         start.original_request = capture_request(*original_request, request_observed,
                                                  request_ended);
         exchange_started = std::chrono::steady_clock::now();
-        exchange_id = session->capture->start(std::move(start));
-        if (!exchange_id || *exchange_id == 0)
+        const auto admitted = session->capture->start(std::move(start));
+        if (admitted == 0)
             throw std::runtime_error("Capture admission returned no ID");
+        exchange_id = admitted;
         return true;
     } catch (...) {
         note_capture_failure(true);
@@ -2801,7 +2809,7 @@ void H2Stream::close(mapp::LiveOutcome outcome) {
         (!request_ended || !origin_wire_finished || !response_ended ||
          !client_wire_finished))
         outcome = mapp::LiveOutcome::incomplete;
-    if (outcome == mapp::LiveOutcome::incomplete && session)
+    if (transferring && outcome == mapp::LiveOutcome::incomplete && session)
         if (auto run = session->owner.lock())
             ++run->transfer_failures;
     finish_capture(outcome);
@@ -4449,6 +4457,7 @@ void Session::write_h2_origin_request() {
         }
         auto run = owner.lock();
         if (!run || origin_stream_counted || !run->admit_stream()) {
+            transferring = false;
             send_error(http::status::service_unavailable);
             return;
         }
@@ -5615,10 +5624,9 @@ StartResult Listener::start(const ListenerConfig& requested) {
     try {
         run = std::make_shared<Run>(config, access, scope);
         if (impl_->service) {
-            auto slot = impl_->service->reserve(config.project_id);
-            if (!slot || slot->listening.exchange(true))
+            run->partition = impl_->service->reserve(config.project_id, run);
+            if (!run->partition)
                 return failed(StartError::resource_failure);
-            run->partition = std::move(slot);
             run->limits = impl_->service->limits;
         }
     } catch (const std::runtime_error&) {
