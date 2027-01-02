@@ -1,0 +1,12 @@
+# With a shared runtime directory the CLI is already its own sibling.
+get_filename_component(cli_name "${cli}" NAME)
+set(sibling "${sibling_dir}/${cli_name}")
+if(EXISTS "${sibling}")
+    file(REAL_PATH "${cli}" source)
+    file(REAL_PATH "${sibling}" destination)
+    if(source STREQUAL destination)
+        return()
+    endif()
+endif()
+file(MAKE_DIRECTORY "${sibling_dir}")
+file(COPY_FILE "${cli}" "${sibling}" ONLY_IF_DIFFERENT)
